@@ -1,11 +1,13 @@
 // What the Tilt Hub adds to the host board (firmware/blinds_matter/test/host_esp/host_board.h): the headers in this
-// folder are the SDK ones only the hub includes (lwip/sockets.h, app/server/Server.h for the one Matter call
-// hub_store.h makes, and esp_tls.h, esp_crt_bundle.h, esp_heap_caps.h for push alerts: main/cloud.h), and their state
-// is here. Random bytes, the MAC and the free memory (heapFree, heapMin) are the shared board's.
+// folder are the SDK ones only the hub includes (lwip/sockets.h; esp_tls.h, esp_crt_bundle.h, esp_heap_caps.h for push
+// alerts: main/cloud.h; mdns.h and bootloader_random.h for main/hub_matter.h), and their state is here. Matter itself
+// is not stood in for: it is behind the hub's own seam (hub_matter.h MatterChip), faked in the test program. Random bytes, the MAC and the free memory (heapFree, heapMin) are the shared board's.
 // This folder comes first on the include path of firmware/tilt_hub/test/hub_board_test.cpp. Tests only.
 //
 // What a test can do (namespace hubhost):
-//   Matter         setFailSafe: a home app is adding the hub right now (off after a restart)
+//   Bonjour        services: each one announced (mdns.h), by "<instance>.<type>.<proto>": its port, its text
+//                  record, and how many times it was added and its text set
+//   random source  randomSourceOn: bootloader_random_enable was called and not yet disabled
 //   a fake iCloud  answer / answerWith: what happens to each next request (esp_tls.h), in order: an answer with a
 //                  status and a body, given whole or `piece` bytes at a time with "try again" between; no connection;
 //                  esp_tls_init fails; the write stops halfway; a write that says "try again" once; no answer at all;
@@ -19,6 +21,7 @@
 #pragma once
 #include <deque>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 #include "host_board.h"
@@ -36,8 +39,11 @@ struct TlsPlan {
 };
 struct TlsRequest { std::string host; int port = 0; std::string text; size_t read = 0; };   // read: answer bytes taken
 
+struct Service { int port = 0; std::map<std::string, std::string> txt; int adds = 0, sets = 0; };   // on Bonjour (mdns.h)
+
 struct HubBoard {
-  bool failSafeArmed = false;
+  std::map<std::string, Service> services;
+  bool randomSourceOn = false;
   std::deque<TlsPlan> plans;
   std::vector<TlsRequest> requests;
   std::function<void()> duringRequest;
@@ -47,7 +53,7 @@ struct HubBoard {
 };
 inline HubBoard &hubBoard() { static HubBoard b; return b; }
 
-inline void setFailSafe(bool armed) { hubBoard().failSafeArmed = armed; }
+inline const Service *service(const std::string &name) { auto it = hubBoard().services.find(name); return it == hubBoard().services.end() ? nullptr : &it->second; }
 
 // An HTTP answer with this status and body (as iCloud sends it).
 inline std::string httpText(int status, const std::string &body) {

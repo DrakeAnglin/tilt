@@ -82,15 +82,7 @@ static void careTask(void *) {
     }
     static uint32_t lastScan = 0;
     if (ms() - lastScan > 30000) { lastScan = ms(); bleScan(); }
-    // Not in a home yet: Apple Home can add the hub in its first 15 minutes after power-on, and for 15 minutes after the
-    // owner opens "Add Tilt Hub to Apple Home" in the app (sealed /api/homecode). Not open all the time.
-    if (matterUp && (ms() < 900000 || (int32_t)(homeWindowUntil - ms()) > 0)) chip::DeviceLayer::PlatformMgr().ScheduleWork([](intptr_t) {
-      auto &mgr = chip::Server::GetInstance().GetCommissioningWindowManager();
-      if (chip::Server::GetInstance().GetFabricTable().FabricCount() == 0 && !mgr.IsCommissioningWindowOpen()) {
-        mgr.OpenBasicCommissioningWindow(chip::System::Clock::Seconds16(900), chip::CommissioningWindowAdvertisement::kAllSupported);
-        ESP_LOGI(TAG, "pairing window open again (not in a home yet)");
-      }
-    }, 0);
+    homeWindowCare();                            // the automatic Commissioning window (hub_matter.h)
     {                                            // who is on the Thread network (USB log)
       esp_openthread_lock_acquire(portMAX_DELAY);
       otInstance *ot = esp_openthread_get_instance();
@@ -140,7 +132,7 @@ static void careTask(void *) {
       if (ctrls[c].s.keyState == KEY_IN && ms() - ctrls[c].seen < 30000) peopleJobs(c);   // it checked in: a removal or role change waiting for it
       if (ctrls[c].s.keyState == KEY_NONE) askToJoin(c);
       else if (ctrls[c].s.keyState == KEY_ASKED) ctrlCommand(c, "/api/s");   // let in yet? (also tells us at once)
-      if (matterUp) chip::DeviceLayer::PlatformMgr().ScheduleWork(applyStatus, (intptr_t)c);
+      homeShow(c);
     }
     alertsCare();
   }

@@ -91,21 +91,24 @@ Not needed to build a hub: the code, the API, push alerts, updates from the Mac 
 
 One compiled file: `main/hub.cpp` includes the parts below once, in this order (each uses what the ones before it
 hold). The pure rules beside them are tested on the Mac (`test/`). The hub's own code is tested on the Mac too, on
-the stand-in board (`test/hub_board_test.cpp`, `test/host_esp`, with a fake iCloud in place of the TLS connection):
-`hub_store.h`, `hub_pair.h`, `cloud.h` and `hub_alerts.h` so far, each including what it uses by its SDK name, so the
-test program includes them in its own order (`hub_store.h`, `hub_pair.h`, `cloud.h`, then `hub_alerts.h`).
+the stand-in board (`test/hub_board_test.cpp`, `test/host_esp`, with a fake iCloud in place of the TLS connection and
+a fake Matter behind `hub_matter.h`'s seam): `hub_store.h`, `hub_pair.h`, `cloud.h`, `hub_alerts.h` and
+`hub_matter.h` so far, each including what it uses by its SDK name, so the test program includes them in its own
+order (`hub_store.h`, `hub_pair.h`, `cloud.h`, `hub_alerts.h`, then `hub_matter.h`).
 
 - `hub.cpp`: the includes, Thread start, the status light, factory reset, `app_main`.
 - `hub_store.h`: what the hub keeps about each controller, in memory and in flash.
-- `hub_matter.h`: Matter: one Window covering per blind, the Apple Home setup code, the homes the hub is in.
+- `hub_matter.h`: Matter's decisions: one Window covering per blind, the Apple Home setup code, the homes the hub is
+  in, the Commissioning window (the automatic one, `/api/homecode`, and the one-time code for another home app).
+  One pass of the move task is `movePass()`; its loop is in `hub.cpp`.
+- `hub_chip_matter.h`: the Matter SDK's calls for it (`MatterChip`), and nothing else: no test runs it.
 - `hub_ctrl.h`: the link to the controllers over Thread (on `ctrl_link.h` and `tilt_link.h`).
 - `hub_alerts.h`: when the hub tells Owners (on `alert_rules.h`), and `cloud.h`, which it includes: push alerts
   through iCloud (one pass of the iCloud task is `cloudPass()`; its loop is in `hub.cpp`).
 - `hub_care.h`: settings backups, the care task, new controllers nearby on Bluetooth.
 - `hub_update.h`: firmware for a controller through the hub, and the hub's own (on `hub_file.h`).
 - `hub_pair.h`: the hub's people: keys, setup code, the hub's id, pairing (on `hub_people.h`; the key exchange is the controller's `tilt_pair.h`).
-- `hub_api.h`: what the app asks the hub: the relay to a controller, the hub's commands, the HTTP handlers, and
-  the one-time code for another home app (last, after its one caller, so the binary stays the same).
+- `hub_api.h`: what the app asks the hub: the relay to a controller, the hub's commands, the HTTP handlers.
 - `lights.h`: the color light.
 
 ### The hub's HTTP API
