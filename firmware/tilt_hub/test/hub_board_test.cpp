@@ -52,6 +52,15 @@ static std::string ctrlCommand(int c, const std::string &cmd) {
   return ctrlAnswer;
 }
 static void cloudTask(void *) {}
+// hub_ctrl.h's ask, until that file joins: it records the Join request and gives a set status and answer.
+static int askCalls = 0, askSlot = -1, askStatus = 200;
+static uint32_t askWait = 0;
+static std::string askGot, askAnswer;
+static int ask(int c, char type, const std::string &payload, std::string &ans, uint32_t waitMs) {
+  askCalls++; askSlot = c; askWait = waitMs; askGot = std::string(1, type) + payload; ans = askAnswer;
+  ctrlLockFree = ctrlLockFree && !host::held(stateMx) && !host::held(keyMx);
+  return askStatus;
+}
 
 // hub_api.h's hubCommand, until that file joins (#277): it records the command and gives a set answer.
 static int cmdCalls = 0, cmdSlot = -1;
@@ -294,6 +303,42 @@ static void testPeopleFromFlash() {
   host::putFlashBlob("hub", "hkeys", keys, sizeof keys - 1);
   start();
   CHECK(!people.keys[0].used, "saved people of another size: no people");
+}
+
+// The people commands' real way to the controllers (hub_pair.h HubReach): which controllers are ready, the Join
+// request and the hub's commands to the right one, and the locks: keyMx only around the people, never while asking.
+static void testHubReach() {
+  firstStart();
+  const char *A = "aaaaaaaaaaaa", *B = "bbbbbbbbbbbb";
+  strlcpy(ctrls[0].s.id, A, 13); ctrls[0].used = true; ctrls[0].s.keyState = KEY_IN; ctrls[0].addrOk = true; ctrls[0].seen = ms();
+  strlcpy(ctrls[1].s.id, B, 13); ctrls[1].used = true; ctrls[1].s.keyState = KEY_NONE;
+  HubReach r;
+  CHECK(r.reach(A) == CR_IN && r.reach(B) == CR_NOT_IN && r.reach("cccccccccccc") == CR_UNKNOWN, "ready, the hub not let in, not on this hub");
+  host::advanceMs(31000);
+  CHECK(r.reach(A) == CR_QUIET && !host::held(stateMx), "not heard from in 30 s: quiet; stateMx given back");
+  std::string ans;
+  askAnswer = "{\"cid\":\"x\"}"; askStatus = 200;
+  CHECK(r.ask(A, "{\"pub\":\"P\"}", ans) == 200 && askSlot == 0 && askGot == "A{\"pub\":\"P\"}" && askWait == 4000 && ans == askAnswer, "a Join request to that controller, 4 s to answer");
+  int asks = askCalls;
+  CHECK(r.ask("cccccccccccc", "{}", ans) == 0 && askCalls == asks, "an unknown controller: no answer, nothing sent");
+  ctrlAnswer = "{\"ok\":1}";
+  CHECK(r.command(B, "/api/s") == ctrlAnswer && ctrlSlot == 1 && ctrlGot == "/api/s", "a command with the hub's key, to that controller");
+  CHECK(r.command("cccccccccccc", "/api/s").empty(), "an unknown controller: no answer");
+  r.lock();
+  CHECK(host::held(keyMx), "lock: keyMx");
+  r.unlock();
+  CHECK(!host::held(keyMx), "unlock: given back");
+  r.told("let into the hub", "Ann");
+  r.told("people reset", "");
+  // The care task's retry for one controller: its job sent with the hub's key, and settled.
+  int o = 0;
+  people.keys[o].used = HK_IN; people.keys[o].role = 1; people.keys[o].id[0] = 1;
+  uint8_t cid[8] = {0x42};
+  people.grantAdd(people.keys[o].id, A, cid, 0, GP_REVOKE);
+  ctrls[0].seen = ms();
+  ctrlLockFree = true;
+  peopleJobs(0);
+  CHECK(ctrlGot == "/api/revoke?cid=4200000000000000" && people.jobs().empty() && ctrlLockFree && !host::held(keyMx), "the job sent and done, no lock held while asking");
 }
 
 // Hub access and grants live in their own blob ("hacc"): a hub updated from 0.3.20 has "hkeys" only and keeps every
@@ -1521,6 +1566,7 @@ int main(int argc, char **argv) {
   testHomeBeingAdded();
   testPeopleFromFlash();
   testAccessFromFlash();
+  testHubReach();
   testSetupCode();
   testHubId();
   testHubOwned();

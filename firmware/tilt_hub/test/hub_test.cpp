@@ -460,7 +460,8 @@ static void accessTests() {
     lost.ctrls = h.ctrls;
     CHECK(why(cmdOf(p, lost, s, "/api/join?id=" + std::string(A) + "&pub=KEY")) == "asleep" && grantsOf(p, 2, GP_REVOKE) == 1, "approve not answered: asleep, the key a job");
     for (int g = 0; g < HUB_GRANTS; g++) if (!p.access.grants[g].used) p.access.grants[g].used = 9;
-    CHECK(why(cmdOf(p, h, s, "/api/join?id=" + std::string(B) + "&pub=KEY")) == "full", "no room for another grant: full"); }
+    CHECK(why(cmdOf(p, h, s, "/api/join?id=" + std::string(B) + "&pub=KEY")) == "full", "no room for another grant: full");
+    CHECK(!p.grantAdd(p.keys[s].id, B, p.keys[s].id, 0, GP_NONE), "and grantAdd says so"); }
 
   // /api/have: an Owner's own key, noted and made an Owner there.
   { HubPeople p = fresh(); FakeHub h; int o = addIn(p, 1, true);

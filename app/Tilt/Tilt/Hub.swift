@@ -190,9 +190,6 @@ final class HubWatch {
     }
 
     // ---- what a connected iPhone can ask that changes what the app shows (the rest: client(), owner-only on the hub)
-    /// Let someone in, or change them (the Let In sheet, HubLetIn), then read the hub again.
-    func letIn(_ plan: HubLetIn) async throws { try await plan.go(on: client()); await refresh() }
-    func decline(cid: String) async throws { try await client().decline(cid: cid); await refresh() }
     /// The hub restarted (its own update): ask afresh.
     func restarted() async { conn = nil; await refresh() }
     /// In Alexa: the hub has a Matter home connection made by Amazon.

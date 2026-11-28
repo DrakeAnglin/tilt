@@ -120,7 +120,7 @@ struct JoinSheet: View {
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(minHeight: 34)
             HStack(spacing: 12) {
                 Button(role: .destructive) { answer(false) } label: { Text("Decline").frame(maxWidth: .infinity) }.buttonStyle(.bordered)
-                Button { answer(true) } label: { Text("Let In").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
+                Button { answer(true) } label: { Text(TiltWords.letIn).frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
             }
             .controlSize(.large).disabled(busy)
         }

@@ -89,7 +89,7 @@ struct ControllerSettingsView: View {
                         }
                     }
                 } header: { Text("People") } footer: {
-                    Text("Tap a name to change it. To add someone: on your home Wi-Fi, they open Tilt and ask to join the Tilt Hub. You let them in on the hub." + (controller.record.owner ? " Swipe left on someone to remove them or change their role." : ""))
+                    Text(TiltWords.controllerPeopleFooter(owner: controller.record.owner))
                 }
               if controller.record.owner {
                 Section {

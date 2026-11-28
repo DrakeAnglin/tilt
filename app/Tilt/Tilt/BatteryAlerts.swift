@@ -133,7 +133,7 @@ enum JoinAlerts {
         UserDefaults.standard.set(true, forKey: key)
         let c = UNMutableNotificationContent()
         c.title = "\(who) wants to join \(room)"
-        c.body = "Open Tilt to let them in or decline."
+        c.body = TiltWords.joinNoticeBody
         c.sound = .default
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: c, trigger: nil))
     }

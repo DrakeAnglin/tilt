@@ -1592,16 +1592,19 @@ let wd = UserDefaults(suiteName: "tilt-tests-welcome")!; wd.removePersistentDoma
 let clock = Cell(w0)
 let keeper = await MainActor.run { HubRoomKeeper(defaults: wd, now: { clock.value }) }
 let kHub = ScriptedHub(["c1", "c2"]); kHub.why["c2"] = "asleep"
-let keptRooms = Cell<[ControllerRecord]>([]), toldIds = Cell<[String]>([]), dropped = Cell(0)
-await MainActor.run {
-    keeper.adopt = { h, _, p in var r = record(h.id, p); r.viaHub = true; keptRooms.value.append(r) }
+let keptRooms = Cell<[ControllerRecord]>([]), dropped = Cell(0)
+let defaultHeld = await MainActor.run { keeper.held().map(\.id) }
+check(defaultHeld == TiltActions.records().map(\.id), "by default the rooms held are the app's published list")
+let addBefore = await MainActor.run {
+    keeper.attach(adopt: { h, host, p in keptRooms.value.append(ControllerRecord(adopting: h, host: host, paired: p)) }, drop: { dropped.value += 1 })
     keeper.held = { keptRooms.value }
-    keeper.markTold = { toldIds.value.append($0) }
-    keeper.dropHubRooms = { dropped.value += 1 }
+    return keeper.showsAddCard && !keeper.inHub
 }
+check(addBefore, "not in a hub yet: the Add a New Device card")
 await keeper.run(hub: kHub.client, info: kHub.info(), hubId: "hubA", hubHost: "10.0.0.2", owner: false, phoneName: "Sam")
 var w1 = await MainActor.run { (keeper.welcome, keeper.listed, keptRooms.value.count) }
 check(w1.0 == .missing([.init(name: "Room c2", why: .asleep)]) && w1.1 == ["c1", "c2"] && w1.2 == 1, "c1 kept, c2 asleep: the card names it")
+check(await MainActor.run { keeper.inHub && !keeper.owner && !keeper.showsAddCard }, "in a hub as a Guest: never the Add card")
 kHub.why = [:]
 await keeper.run(hub: kHub.client, info: kHub.info(), hubId: "hubA", hubHost: "10.0.0.2", owner: false, phoneName: "Sam")
 w1 = await MainActor.run { (keeper.welcome, keeper.listed, keptRooms.value.count) }
@@ -1617,10 +1620,31 @@ check(await MainActor.run { keeper.dropsQuietly(keptRooms.value.first { $0.id ==
 await MainActor.run { keeper.forgotten() }
 let cleared = await MainActor.run { keeper.listed == nil && keeper.welcome == nil && keeper.gaps.isEmpty }
 check(dropped.value == 1 && cleared, "the hub forgot this phone: its rooms go together")
+check(await MainActor.run { keeper.showsAddCard && !keeper.inHub }, "out of the hub: the Add card again")
+let emptyHub = ScriptedHub([])
+await keeper.run(hub: emptyHub.client, info: emptyHub.info(), hubId: "hubE", hubHost: "10.0.0.2", owner: true, phoneName: "Sam")
+check(await MainActor.run { keeper.showsAddCard && keeper.owner && keeper.welcome == nil }, "an Owner's hub with no controllers: the Add card, nothing else")
+await MainActor.run { keeper.reset() }
 let oHub = ScriptedHub(["c1"])
 await MainActor.run { keptRooms.value = [ControllerRecord(id: "c1", name: "c1", host: "x", cid: "0a", owner: true)] }
 await keeper.run(hub: oHub.client, info: oHub.info(), hubId: "hubB", hubHost: "10.0.0.2", owner: true, phoneName: "Sam")
-check(toldIds.value == ["c1"], "an Owner's key told to the hub is marked")
+await keeper.run(hub: oHub.client, info: oHub.info(), hubId: "hubB", hubHost: "10.0.0.2", owner: true, phoneName: "Sam")
+check(wd.stringArray(forKey: "hub.told.hubB") == ["c1"] && oHub.sent("/api/have") == 1, "an Owner's key told to the hub once, and kept for that hub")
+check(keptRooms.value.map(\.id) == ["c1"] && oHub.sent("/api/join") == 0, "nothing joined for a held key")
+// The record a joined room is kept as: in, not waiting, viaHub; a waiting one keeps its code.
+let joinedRec = ControllerRecord(adopting: fakeHello("c9", boot: "", net: "thread"), host: "10.0.0.2/c/c9", paired: Paired(cid: Data([1, 2]), key: fkey, owner: false, topic: "t", viaHub: true))
+check(joinedRec.viaHub == true && joinedRec.waiting == nil && joinedRec.code == nil && joinedRec.topic == "t" && joinedRec.cid == "0102" && joinedRec.onHub, "a room from the hub: in, viaHub")
+let waitRec = ControllerRecord(adopting: fakeHello("c9", boot: "", net: nil), host: "h", paired: Paired(cid: Data([1]), key: fkey, owner: false, waiting: true))
+check(waitRec.waiting == true && waitRec.code?.count == 4 && waitRec.viaHub == nil && waitRec.topic == nil, "a request to join: waiting, its code, not viaHub")
+// Words for letting people in (the glossary's "let in").
+check([TiltWords.letIn, TiltWords.waitingToBeLetIn, TiltWords.howYouAreLetIn, TiltWords.noOwnerToLetIn, TiltWords.joinNoticeBody, TiltWords.sameCode, TiltWords.rooms, TiltWords.changeRole,
+       TiltWords.asksToJoin("Kim"), TiltWords.roomGone("Den")].allSatisfy { !$0.lowercased().contains("approv") && !$0.isEmpty }, "never \"approve\"")
+check(TiltWords.asksToJoin("Kim") == "Kim asks to join" && TiltWords.roomGone("Den").hasPrefix("Den is no longer on this iPhone"), "the names go in")
+check(TiltWords.controllerPeopleFooter(owner: true).hasSuffix("change their role.") && !TiltWords.controllerPeopleFooter(owner: false).contains("Swipe") &&
+      TiltWords.controllerPeopleFooter(owner: false).contains("ask to join the Tilt Hub"), "a controller's People footer: people join through the hub")
+check(TiltWords.hubPeopleFooter(owner: true).contains("role and rooms") && !TiltWords.hubPeopleFooter(owner: false).contains("Swipe"), "the hub's People footer")
+// The slow channel is the real one, with its own longer wait (an address that is not one fails before sending).
+check(await thrown { try await Secure.slowSend("not a host", "/x", nil) } == "That address is not valid.", "the slow channel sends as the normal one does")
 
 // The Let In sheet (HubLetIn).
 let members = sh.info().c

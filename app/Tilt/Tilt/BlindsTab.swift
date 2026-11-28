@@ -36,7 +36,7 @@ struct BlindsTab: View {
                             HubCard()
                             if hub.showBanner(added: Set(model.controllers.map(\.id))) { NewControllerBanner(setUp: { adding = true }, notNow: { hub.quietUntil = Date().addingTimeInterval(600) }) }
                             if let w = hub.rooms.welcome { HubWelcomeCard(welcome: w) }
-                            if model.controllers.isEmpty && model.waiting.isEmpty && HubWelcome.showsAddCard(inHub: hub.status == .connected, owner: hub.isOwner, listed: hub.rooms.listed) {
+                            if model.controllers.isEmpty && model.waiting.isEmpty && hub.rooms.showsAddCard {
                                 VStack(spacing: 16) {
                                     SlatView(tilt: 30).frame(width: 150, height: 170)
                                     Text("Bring your blinds to life").font(.title2.weight(.semibold))
@@ -144,7 +144,6 @@ struct HubCard: View {
     @State private var problem: String?
     @State private var askingCode = false
     @State private var code = ""
-    @State private var letting: PhoneKey?
     var body: some View {
         switch hub.status {
         case .newHub:
@@ -167,12 +166,8 @@ struct HubCard: View {
         case .connected:
             if hub.isOwner, let a = hub.asks.first {
                 card("\(a.name) asks to join your Tilt Hub", "Their phone shows the code \(a.code ?? ""). Let them in if it matches.") {
-                    HStack {
-                        Button("Let In") { letting = a }.buttonStyle(.glassProminent).disabled(busy)
-                        Button("Decline") { run { try await hub.decline(cid: a.cid) } }.buttonStyle(.glass).disabled(busy)
-                    }
+                    HubAskButtons(person: a)
                 }
-                .sheet(item: $letting) { HubLetInSheet(plan: HubLetIn(person: $0, controllers: hub.info?.c ?? [])) }
             }
         case .none:
             EmptyView()

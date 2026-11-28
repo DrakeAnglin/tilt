@@ -341,8 +341,8 @@ struct HubPeople {
 // hub's locks); the Mac tests a scripted one.
 enum CtrlReach { CR_UNKNOWN, CR_NOT_IN, CR_QUIET, CR_IN };   // not on the hub; the hub not let in there; not heard from lately; ready
 struct PeopleSeam {
-  virtual void lock() {}                         // keyMx: held while the people change, never while a controller is asked
-  virtual void unlock() {}
+  virtual void lock() = 0;                       // keyMx: held while the people change, never while a controller is asked
+  virtual void unlock() = 0;
   virtual CtrlReach reach(const std::string &ctrl) = 0;
   virtual int ask(const std::string &ctrl, const std::string &body, std::string &ans) = 0;   // a Join request ('A'): status, 0 none
   virtual std::string command(const std::string &ctrl, const std::string &cmd) = 0;          // with the hub's key: the answer, "" none

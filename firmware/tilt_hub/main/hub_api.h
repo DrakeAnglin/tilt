@@ -90,24 +90,6 @@ static void childSignal(const Ctrl &k, int &rssi, int &lqi) {
   esp_openthread_lock_release();
 }
 static void announceHub();
-// ---- the people commands' way to the controllers (hub_people.h PeopleSeam; the rules and the join run on the Mac).
-// keyMx is a leaf: it is held only while the people change, never while stateMx is taken or a controller is asked.
-struct HubReach : PeopleSeam {
-  void lock() override { xSemaphoreTake(keyMx, portMAX_DELAY); }
-  void unlock() override { xSemaphoreGive(keyMx); }
-  static int ctrlOf(const std::string &id) { xSemaphoreTake(stateMx, portMAX_DELAY); int c = findCtrl(id.c_str()); xSemaphoreGive(stateMx); return c; }
-  CtrlReach reach(const std::string &id) override {   // ready: let in there, and heard from in the last 30 s
-    xSemaphoreTake(stateMx, portMAX_DELAY);
-    int c = findCtrl(id.c_str());
-    CtrlReach r = c < 0 ? CR_UNKNOWN : ctrls[c].s.keyState != KEY_IN ? CR_NOT_IN : ctrls[c].addrOk && ms() - ctrls[c].seen < 30000 ? CR_IN : CR_QUIET;
-    xSemaphoreGive(stateMx);
-    return r;
-  }
-  int ask(const std::string &id, const std::string &body, std::string &ans) override { int c = ctrlOf(id); return c < 0 ? 0 : ::ask(c, 'A', body, ans, 4000); }
-  std::string command(const std::string &id, const std::string &cmd) override { int c = ctrlOf(id); return c < 0 ? "" : ctrlCommand(c, cmd); }
-  void told(const char *what, const char *name) override { ESP_LOGI(TAG, "%s%s%s", name, *name ? " " : "", what); }
-};
-static void peopleJobs(int c) { HubReach r; runJobs(people, r, ctrls[c].s.id); }   // the care task, as a controller checks in
 // ---- what the hub tells its people (inside the secured channel; the public /hub only says "a Tilt Hub, owned or not")
 // A Guest sees only the controllers it may use, and no new ones nearby (those are for setting up: an Owner's).
 static std::string infoJson(int slot, bool owner) {

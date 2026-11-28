@@ -1,5 +1,5 @@
-// Layout only: the Let In sheet for the Tilt Hub and the welcome card on the Blinds page. Their rules are
-// Shared/HubLetIn.swift and Shared/HubWelcome.swift (tested on the Mac); the words are Shared/Words.swift.
+// Layout only: the Tilt Hub's Let In sheet, its Let In and Decline buttons, and the welcome card on the Blinds page.
+// Their rules are Shared/HubLetIn.swift and Shared/HubWelcome.swift (tested on the Mac); the words are Shared/Words.swift.
 import SwiftUI
 
 /// Let a person into the Tilt Hub (from the Blinds page card or the hub's People list), or change one who is in.
@@ -17,7 +17,7 @@ struct HubLetInSheet: View {
                     Section {
                         Text(plan.person.code ?? "").font(.system(size: 40, weight: .bold, design: .rounded).monospacedDigit()).kerning(6)
                             .frame(maxWidth: .infinity)
-                    } footer: { Text("Their phone shows this same code. If it does not match, decline.") }
+                    } footer: { Text(TiltWords.sameCode) }
                 }
                 Section {
                     Picker("Role", selection: $plan.role) {
@@ -27,28 +27,49 @@ struct HubLetInSheet: View {
                     .pickerStyle(.inline).labelsHidden()
                 } footer: { if let line = plan.roleLine { Text(line) } }
                 if plan.showsRooms {
-                    Section("Rooms") {
+                    Section(TiltWords.rooms) {
                         ForEach($plan.rooms) { $r in Toggle(r.name, isOn: $r.ticked) }
                     }
                 }
                 if let problem { Section { Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.warning) } }
-                if !plan.changing {
-                    Section { Button("Decline", role: .destructive) { run { try await hub.decline(cid: plan.person.cid) } }.disabled(busy) }
-                }
             }
-            .navigationTitle(plan.changing ? plan.person.name : "\(plan.person.name) asks to join")
+            .navigationTitle(plan.changing ? plan.person.name : TiltWords.asksToJoin(plan.person.name))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(plan.changing ? "Save" : "Let In") { run { try await hub.letIn(plan) } }.disabled(!plan.canGo || busy)
+                    Button(plan.changing ? "Save" : TiltWords.letIn) { run() }.disabled(!plan.canGo || busy)
                 }
             }
         }
     }
-    private func run(_ f: @escaping () async throws -> Void) {
+    private func run() {
         busy = true; problem = nil
-        Task { defer { busy = false }; do { try await f(); dismiss() } catch { problem = error.localizedDescription } }
+        let plan = plan
+        Task {
+            defer { busy = false }
+            do { try await plan.go(on: hub.client()); await hub.refresh(); dismiss() } catch { problem = error.localizedDescription }
+        }
+    }
+}
+
+/// Let In (opens the sheet) and Decline, for a person asking to join the hub.
+struct HubAskButtons: View {
+    @Environment(HubWatch.self) private var hub
+    let person: PhoneKey
+    @State private var letting: PhoneKey?
+    @State private var busy = false
+
+    var body: some View {
+        HStack {
+            Button(TiltWords.letIn) { letting = person }.buttonStyle(.borderedProminent).disabled(busy)
+            Button("Decline") {
+                busy = true
+                Task { defer { busy = false }; try? await hub.client().decline(cid: person.cid); await hub.refresh() }
+            }
+            .buttonStyle(.bordered).disabled(busy)
+        }
+        .sheet(item: $letting) { HubLetInSheet(plan: HubLetIn(person: $0, controllers: hub.info?.c ?? [])) }
     }
 }
 

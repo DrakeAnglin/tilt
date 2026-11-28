@@ -170,6 +170,12 @@ struct CloseBlindsIntent: AppIntent {
 }
 
 extension ControllerRecord {
+    /// The record for a controller this phone just paired with (AppModel.adopt): waiting with its code, or in; viaHub
+    /// when the Tilt Hub let it in there.
+    init(adopting h: Hello, host: String, paired p: Paired) {
+        self.init(id: h.id, name: h.name, host: host, cid: p.cid.hex, owner: p.owner, waiting: p.waiting ? true : nil, code: p.waiting ? p.code : nil,
+                  topic: p.topic.isEmpty ? nil : p.topic, viaHub: p.viaHub ? true : nil)
+    }
     /// Through a Tilt Hub the address is "<hub>/c/<controller id>".
     static let hubPath = "/c/"
     var onHub: Bool { host.contains(Self.hubPath) }
