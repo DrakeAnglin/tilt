@@ -848,37 +848,59 @@ int main() {
   std::string me = "aabbccddeeff0011", them = "1122334455667788";
   auto rule = [&](const char *path, bool owner, const std::string &cid) {
     const RouteRule *r = routeRule(path);
-    return r ? permitRule(r->who, owner, cid, me) : "not a command";
+    return r ? permitRule(r->who, owner, false, cid, me) : "not a command";
+  };
+  // The Tilt Hub's own key (a Guest, marked as the hub's): it may let in, remove and change the role of phones, and
+  // nothing else an Owner may do (ADR 0008).
+  auto hubRule = [&](const char *path, const std::string &cid) {
+    const RouteRule *r = routeRule(path);
+    return r ? permitRule(r->who, false, true, cid, me) : "not a command";
   };
   // permit() reads the cid from the whole query with the parser the handlers use (wire.h queryValue), so a Guest
   // cannot show one cid to the rule and another to the handler (#173 review M2).
   {
     const RouteRule *kn = routeRule("/api/keyname");
-    CHECK(kn && !permitQuery(kn->who, false, "cid=" + me + "&name=x", me), "a Guest renames itself");
-    CHECK(kn && permitQuery(kn->who, false, "cid=" + them + "&name=x", me), "a Guest may not rename another phone");
-    CHECK(kn && permitQuery(kn->who, false, "CID=" + me + "&cid=" + them + "&name=x", me), "a cid in other case is not this phone's: refused");
-    CHECK(kn && permitQuery(kn->who, false, "z&cid=" + them + "&cid=" + me + "&name=x", me), "a key with no value cannot hide the cid the handler reads: refused");
+    CHECK(kn && !permitQuery(kn->who, false, false, "cid=" + me + "&name=x", me), "a Guest renames itself");
+    CHECK(kn && permitQuery(kn->who, false, false, "cid=" + them + "&name=x", me), "a Guest may not rename another phone");
+    CHECK(kn && permitQuery(kn->who, false, false, "CID=" + me + "&cid=" + them + "&name=x", me), "a cid in other case is not this phone's: refused");
+    CHECK(kn && permitQuery(kn->who, false, false, "z&cid=" + them + "&cid=" + me + "&name=x", me), "a key with no value cannot hide the cid the handler reads: refused");
     CHECK(kn && queryValue("z&cid=" + them + "&cid=" + me, "cid") == them, "the handler reads the same first cid the rule refused");
-    CHECK(kn && !permitQuery(kn->who, true, "cid=" + them + "&name=x", me), "an Owner renames any phone");
+    CHECK(kn && !permitQuery(kn->who, true, false, "cid=" + them + "&name=x", me), "an Owner renames any phone");
   }
   {
     bool roles = routeRuleCount > 30, paths = true, once = true;
+    std::string keepers;
     for (int i = 0; i < routeRuleCount; i++) {
       Who w = routeRules[i].who;
-      if (w != OWNER && w != GUEST && w != SELF) roles = false;
+      if (w != OWNER && w != GUEST && w != SELF && w != KEEPER) roles = false;
+      if (w == KEEPER) keepers += routeRules[i].path + std::string(" ");
       if (strncmp(routeRules[i].path, "/api/", 5)) paths = false;
       for (int k = 0; k < i; k++) if (!strcmp(routeRules[i].path, routeRules[k].path)) once = false;
     }
     CHECK(roles, "every route has a role");
     CHECK(paths && once, "every route is an /api/ command, listed once");
+    CHECK(keepers == "/api/revoke /api/approve /api/makeowner ", "only the three people commands are KEEPER");
   }
+  CHECK(hubRule("/api/approve", them) == nullptr, "the hub's key may let a phone in");
+  CHECK(hubRule("/api/revoke", them) == nullptr, "the hub's key may remove one phone");
+  CHECK(hubRule("/api/makeowner", them) == nullptr, "the hub's key may change a phone's role");
+  CHECK(hubRule("/api/revoke", "all") != nullptr, "the hub's key may not remove every phone");
+  CHECK(hubRule("/api/makeowner", me) != nullptr && hubRule("/api/approve", me) != nullptr, "the hub's key may not change its own role");
+  CHECK(permitRule(KEEPER, true, true, "all", me) != nullptr, "not even a hub key made an Owner may remove every phone");
+  CHECK(permitRule(KEEPER, true, false, "all", me) == nullptr, "an Owner's phone may remove every phone");
+  for (const char *p : {"/api/set", "/api/sched", "/api/mark", "/api/factory", "/api/hubkey", "/api/hubnet", "/api/restore", "/api/reset", "/api/otaopen"})
+    CHECK(hubRule(p, them) != nullptr, "the hub's key is refused an owner command");
+  for (int i = 0; i < routeRuleCount; i++) if (routeRules[i].who == OWNER) CHECK(hubRule(routeRules[i].path, them) != nullptr, routeRules[i].path);
+  CHECK(permitQuery(KEEPER, false, true, "cid=" + them + "&ok=1", me) == nullptr && permitQuery(KEEPER, false, true, "cid=all", me) != nullptr,
+        "the whole query: the hub's cid read as the handler reads it");
+  CHECK(rule("/api/approve", false, them) != nullptr, "a plain Guest (not the hub's key) may not let a phone in");
   for (const char *p : {"/api/s", "/api/cfg", "/api/go", "/api/stop", "/api/home", "/api/backup", "/api/keys", "/api/scenes", "/api/scene"})
     CHECK(rule(p, false, "") == nullptr, "a guest may see and move, and make Scenes");
   for (const char *p : {"/api/set", "/api/sched", "/api/mark", "/api/approve", "/api/revoke", "/api/makeowner", "/api/otaopen", "/api/hubjoin", "/api/hubnet", "/api/restore", "/api/factory", "/api/swapfw", "/api/homeopen", "/api/hubkey", "/api/reboot", "/api/reset"})
     CHECK(rule(p, false, "") != nullptr, "a guest is refused an owner command");
   {
     int guestOk = 0;
-    for (int i = 0; i < routeRuleCount; i++) if (permitRule(routeRules[i].who, false, "", me) == nullptr) guestOk++;
+    for (int i = 0; i < routeRuleCount; i++) if (permitRule(routeRules[i].who, false, false, "", me) == nullptr) guestOk++;
     CHECK(guestOk == 9, "a guest may send exactly the nine guest commands");
   }
   CHECK(rule("/api/keyname", false, me) == nullptr, "a guest may rename themself");
