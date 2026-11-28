@@ -2,8 +2,9 @@
 // main/lock.h, main/motion.h (with main/pwmin.h, main/request.h, main/handwatch.h and main/tilter.h), main/web.h with
 // every command in main/routes.h and the once-a-second work (webTick, main/schedules.h, main/scenes.h), the secured
 // channel and people rules (main/sec.h, main/api.h, main/people.h, main/update.h, main/fwkey.h), the link to the Tilt
-// Hub (main/hub_link.h, on a fake of its chip side, with a test hub that speaks to it as the Tilt Hub does), and with
-// them main/ardu.h and main/config.h, run on the Mac with real mbedtls: tools/firmware_tests.sh. The real files run
+// Hub (main/hub_link.h, on a fake of its chip side, with a test hub that speaks to it as the Tilt Hub does), the
+// request letters (main/letters.h), one pass of the blinds task and what Matter is told (main/blinds_pass.h, on a fake
+// HomeChip), and with them main/ardu.h and main/config.h, run on the Mac with real mbedtls: tools/firmware_tests.sh. The real files run
 // unchanged; the include path picks the stand-in SDK headers in test/host_esp, and a stand-in tilter sits on each port
 // behind the pins (test/host_esp/host_tilter.h). A test phone (test/sim_phone.h) pairs, seals commands and opens the
 // answers. Built with TILT_DEVLOG, so the dev build's power log and light log are tested too.
@@ -14,6 +15,8 @@
 #include "../main/motion.h"
 #include "../main/web.h"
 #include "../main/hub_link.h"
+#include "../main/letters.h"
+#include "../main/blinds_pass.h"
 #include "host_tilter.h"
 #include "sim_phone.h"
 #include <cstdio>
@@ -30,16 +33,26 @@ static int passed = 0, failed = 0;
 #define CHECK(cond, what) do { if (cond) passed++; else { failed++; printf("FAIL line %d: %s\n", __LINE__, what); } } while (0)
 static bool near(double a, double b, double tol) { return fabs(a - b) <= tol; }
 
-// app_main.cpp's: someone has the app open. Its real body comes under test with app_main.cpp (#267).
-static bool uiOn = false;
-bool uiActive() { return uiOn; }
-// app_main.cpp's and home_code.h's, until those parts come under test (#267): the blinds task woken (counted), the
-// Matter homes, the home window and its code.
+// app_main.cpp's and home_code.h's chip calls, as stand-ins: the blinds task woken (counted), the Matter homes, the
+// home window and its code.
 static int pokes = 0, homeOpens = 0, homes = 0;     // homes: the Matter homes a test says this controller is in
 void pokeBlinds() { pokes++; }
 int homesPaired() { return homes; }
 void openHomeWindow() { homeOpens++; }
 std::string homeCodeJson() { return "{\"ok\":1,\"code\":\"34970112332\"}"; }
+// ---- blinds_pass.h's chip side (HomeChip), as a fake: it notes every call in order, and whether the controller lock
+// was held for it.
+struct HomeCall { char what; int e, a, b; bool locked; uint32_t at; };   // 't' tilt, 'g' target, 'm' moving, 'b' battery
+struct FakeHome : HomeChip {
+  std::vector<HomeCall> calls;
+  void note(char w, int e, int a, int b = 0) { calls.push_back({w, e, a, b, host::held(mx), millis()}); }
+  void tilt(int e, int lift) override { note('t', e, lift); }
+  void target(int e, int lift) override { note('g', e, lift); }
+  void moving(int e, uint8_t opBits) override { note('m', e, opBits); }
+  void battery(int e, uint8_t half, uint8_t level) override { note('b', e, half, level); }
+};
+HomeChip &homeChip() { static FakeHome h; return h; }
+static FakeHome &home() { return (FakeHome &)homeChip(); }
 // ---- hub_link.h's chip side (HubChip), as a fake: it notes every call, keeps what was sent and to whom, and has the
 // Thread facts a test sets. A send a test can make fail; the firmware file goes to flash in memory (MemSink), whose
 // hash a test sets.
@@ -124,7 +137,6 @@ static void motionStartValues() {
     capHaveRise[k] = capHaveFall[k] = false;
     capAt[k] = 0;
   }
-  uiOn = false;
 }
 
 // sec.h, api.h, people.h and update.h: every global back to its start value.
@@ -210,6 +222,10 @@ static void firmwareStartValues() {
   memset(&scn, 0, sizeof scn);
   tsens = nullptr;
   webTicks = WebTicks();
+  // blinds_pass.h
+  pass = BlindsPass();
+  awakeLock = nullptr;
+  home().calls.clear();
 }
 // A start of the controller in the order of app_main.cpp, as far as these files go. rnd: the random bytes the start
 // takes (queued after the board's restart, which clears them). motion: with the motion code (the ADC, the controller
@@ -219,6 +235,8 @@ static void start(esp_reset_reason_t why = ESP_RST_POWERON, const std::vector<ui
   host::restart();
   host::queueRandom(rnd);
   logBegin();
+  esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "blinds", &awakeLock);
+  esp_pm_lock_acquire(awakeLock);
   if (motion) adcBegin();
   storeBegin();
   if (motion) {
@@ -230,6 +248,7 @@ static void start(esp_reset_reason_t why = ESP_RST_POWERON, const std::vector<ui
   scenesBegin();
   updateBegin();
   secBegin();
+  passBegin();
   webBegin();
 }
 static void firstStart() { host::wipeFlash(); start(); }
@@ -1426,9 +1445,12 @@ static void testMarksNeverRead() {
 
 // ---- the watch and Follow (ADR 0004)
 static int highs(int p) { return traced('1', P_EN[p]); }   // times EN went high since the last clearTrace
+// Past the first 3.5 s of the minute, when uiActive is true for everyone (blinds_pass.h): nobody is looking from here.
+static void nobodyLooking() { uint32_t m = millis() % 60000; if (m < 4000) run(4000 - m); }
 static void testIdleQuiet() {
   motionStart();
   for (int p = 0; p < PORTS; p++) blind(p, 290);
+  nobodyLooking();
   host::clearTrace();
   run(10000);
   CHECK(highs(0) + highs(1) + highs(2) == 0, "idle, nobody looking, Follow off, every port seen: no sensor switched on in 10 s");
@@ -1437,7 +1459,7 @@ static void testIdleQuiet() {
 static void testIdleLooking() {
   motionStart();
   for (int p = 0; p < PORTS; p++) blind(p, 290);
-  uiOn = true;
+  lastWeb = millis() ? millis() : 1;               // someone has the app open (uiActive: for 8 s)
   run(1000);
   bool turn = true;
   for (int k = 0; k < 6; k++) {
@@ -1454,11 +1476,11 @@ static void testFollowPace() {
   blind(0, 290);
   blind(1, 290);
   syncMode = 1;
-  run(1000);
+  nobodyLooking();
   host::clearTrace();
   run(3500);
   int slow = highs(0) + highs(1) + highs(2);
-  uiOn = true;
+  lastWeb = millis() ? millis() : 1;               // someone has the app open (uiActive: for 8 s)
   host::clearTrace();
   run(3500);
   int quick = highs(0) + highs(1) + highs(2);
@@ -1470,7 +1492,7 @@ static void followSetUp(bool follow) {
   motionStart();
   for (int p = 0; p < PORTS; p++) blind(p, 290);
   syncMode = follow;
-  uiOn = true;
+  lastWeb = millis() ? millis() : 1;               // someone has the app open (uiActive: for 8 s)
   run(3500);                                       // each blind read once: where the controller left it
 }
 static void testFollowHand() {
@@ -4002,6 +4024,377 @@ static void checkEveryRoute() {
 }
 
 
+// ---- one pass of the blinds task (blinds_pass.h), on the fake HomeChip
+// A pass as the blinds task runs it: the controller lock taken, blindsPass, the lock given. Gives back the wait.
+static uint32_t passOnce() {
+  xSemaphoreTake(mx, portMAX_DELAY);
+  uint32_t w = blindsPass();
+  xSemaphoreGive(mx);
+  return w;
+}
+// The blinds task for ms milliseconds of the board's clock: a pass, then the wait it gave back (at most what is left).
+static void passFor(uint32_t ms) {
+  uint32_t end = millis() + ms;
+  while ((int32_t)(millis() - end) < 0) {
+    uint32_t w = passOnce(), left = end - millis();
+    host::advanceMs(std::min(w, left));
+  }
+}
+static bool passUntil(const std::function<bool()> &done, uint32_t maxMs) {
+  uint32_t end = millis() + maxMs;
+  while (!done() && (int32_t)(millis() - end) < 0) host::advanceMs(passOnce());
+  return done();
+}
+static std::vector<HomeCall> callsOf(char what) {
+  std::vector<HomeCall> r;
+  for (const HomeCall &c : home().calls) if (c.what == what) r.push_back(c);
+  return r;
+}
+// A start with the motion code, every port empty, the cell at 3.9 V (70 %) at its pin, "close up" on.
+static void passStart() {
+  motionStart();
+  host::setMilliVolts(PIN_VBAT, 1950);
+  cfg.closeUp = 1;
+  home().calls.clear();
+}
+
+static void testHomeCoverings() {
+  passStart();
+  CHECK(pass.nEp == 1 && pass.epPort[0] == -1, "one covering for all: 1 covering, for every blind");
+  hkSeparate = 1;
+  cfg.b[1].hidden = 1;
+  CHECK(passBegin() == 2 && pass.epPort[0] == 0 && pass.epPort[1] == 2, "one per blind, blind 2 hidden: 2 coverings, for blinds 1 and 3");
+  for (int p = 0; p < PORTS; p++) cfg.b[p].hidden = 1;
+  blind(0, 245);
+  CHECK(passBegin() == 0, "one per blind, all hidden: 0 coverings");
+  home().calls.clear();
+  passFor(12000);
+  CHECK(home().calls.empty(), "and a pass tells Matter nothing");
+}
+
+static void testHomeAsk() {
+  passStart();
+  for (int p = 0; p < PORTS; p++) blind(p, 290);
+  int before = pokes;
+  uint32_t seq = logSeq;
+  homeAsk(0, 10000);
+  CHECK(pass.pend[0] == 10000 && pokes == before + 1, "a Target from Matter: kept for the next pass, the blinds task woken once");
+  passOnce();
+  bool all = true;
+  for (int p = 0; p < PORTS; p++) all = all && bs[p].target == 100;
+  CHECK(all && count(logFrom(seq), "Home: 100 % closed (3 blinds)") == 1, "lift 10000, close up: every movable blind's Target +100, one log line");
+  passFor(1000);
+  CHECK(pass.pend[0] == -1 && count(logFrom(seq), "Home:") == 1, "an ask is used once: the next passes start nothing");
+
+  passStart();
+  cfg.closeUp = 0;
+  for (int p = 0; p < PORTS; p++) blind(p, 290);
+  homeAsk(0, 10000);
+  passOnce();
+  all = true;
+  for (int p = 0; p < PORTS; p++) all = all && bs[p].target == -100;
+  CHECK(all, "the same with close up off: Target -100");
+
+  passStart();
+  for (int p = 0; p < PORTS; p++) blind(p, 290);
+  hkSeparate = 1;
+  passBegin();
+  homeAsk(1, 5000);
+  passOnce();
+  CHECK(blindNow(1).busy && bs[1].target == 50 && !blindNow(0).busy && !blindNow(2).busy, "a covering for blind 2 only: only blind 2 starts");
+
+  passStart();
+  blind(0, 290);
+  before = pokes;
+  homeAsk(0, 10001);
+  homeAsk(0, HOME_LIFT_NULL);
+  homeAsk(1, 5000);                                // there is one covering
+  CHECK(pass.pend[0] == -1 && pokes == before, "lift 10001, the null value, a covering that is not there: nothing kept, no wake");
+  passOnce();
+  CHECK(settled(), "and no move");
+
+  passStart();
+  blind(0, 290);
+  seq = logSeq;
+  homeAsk(0, 10000);
+  passFor(2500);
+  CHECK(moving() && pass.lastLift[0] > 0, "a move from Home, its lift sent while it moves");
+  homeAsk(0, (uint32_t)pass.lastLift[0] + 50);
+  passOnce();
+  int duty;
+  CHECK(host::motorDir(0, &duty) == 0 && passUntil(settled, 5000) && !strcmp(bs[0].last, "stopped") && count(logFrom(seq), "Home:") == 1,
+        "while moving, an ask within 1 % of the lift last sent: every motor stopped, no new move");
+
+  passStart();
+  blind(0, 290);
+  homeAsk(0, 10000);
+  passFor(2500);
+  seq = logSeq;
+  homeAsk(0, 2000);
+  passOnce();
+  CHECK(moving() && bs[0].target == 20 && count(logFrom(seq), "Home: 20 % closed (1 blind)") == 1, "while moving, an ask 1 % or more away: a new Target");
+
+  passStart();
+  blind(0, 290);
+  host::setMilliVolts(PIN_VBAT, 1650);
+  vbat = vbatRest = 3.3f;                          // under the Motor cut-off
+  seq = logSeq;
+  homeAsk(0, 10000);
+  passOnce();
+  CHECK(has(logFrom(seq), "Home: 100 % closed (0 blinds)") && settled() && !host::enHigh(0), "a resting cell under the Motor cut-off: 0 blinds, no motor on");
+}
+
+static void testHomeReport() {
+  passStart();
+  blind(0, 245);                                   // tilt 50
+  passFor(5100);
+  std::vector<HomeCall> t = callsOf('t'), g = callsOf('g'), m = callsOf('m');
+  CHECK(t.size() == 1 && t[0].a == 5000 && g.size() == 1 && g[0].a == 5000 && m.size() == 1 && m[0].a == 0,
+        "the first report with Marks set: tilt, Target and still, once each, Current tilt as percent closed");
+  bool locked = true;
+  for (const HomeCall &c : home().calls) locked = locked && c.locked;
+  CHECK(locked && !host::held(mx), "the controller lock held for every call to Matter, and free after the pass");
+
+  passStart();
+  blind(0, 245);
+  blind(1, 290);
+  setMarks(1, 0, 0, 0);                            // blind 2 has no Marks; blind 3 no tilter
+  passFor(5100);
+  t = callsOf('t');
+  CHECK(t.size() == 1 && t[0].a == 5000, "a blind with no Marks or no tilter: left out of the average");
+
+  passStart();
+  blind(0, 290);
+  setMarks(0, 0, 0, 0);
+  passFor(12000);
+  CHECK(callsOf('t').empty() && callsOf('g').empty() && callsOf('m').empty() && callsOf('b').size() == 1,
+        "no movable blind at all: no tilt, Target or moving state sent (the Battery level is)");
+
+  passStart();
+  blind(0, 290);
+  passFor(5100);
+  home().calls.clear();
+  homeAsk(0, 10000);
+  passOnce();
+  m = callsOf('m');
+  t = callsOf('t');
+  CHECK(m.size() == 1 && m[0].a == 10 && t.size() == 1 && callsOf('g').empty(), "a move starts: closing at once (lift and global bits), tilt without Target");
+  CHECK(passUntil(settled, 30000), "the move ends");
+  t = callsOf('t');
+  g = callsOf('g');
+  m = callsOf('m');
+  bool gaps = t.size() >= 4;
+  for (size_t i = 1; i + 1 < t.size(); i++) gaps = gaps && t[i].at - t[i - 1].at >= 1000 && t[i].at - t[i - 1].at < 1100;
+  CHECK(gaps, "while moving: the tilt every second");
+  CHECK(g.size() == 1 && g[0].at == t.back().at && m.size() == 2 && m[1].a == 0 && m[1].at == t.back().at,
+        "when it ends: tilt, Target and still, once");
+  CHECK(fabsf(bs[0].tilt) < 100 && fabsf(bs[0].tilt) >= 94 && t.back().a == 10000 && g[0].a == 10000, "at rest within 6 of the end: 10000 sent");
+
+  passStart();
+  blind(0, 245);
+  nobodyLooking();
+  passFor(5100);
+  home().calls.clear();
+  lockedDo([] { bs[0].tilt = 50.4f; });
+  passFor(10000);
+  CHECK(callsOf('t').empty(), "a change under 1 %: nothing sent");
+  uint32_t last = pass.lastR;
+  lockedDo([] { bs[0].tilt = 52; });
+  passFor(6000);
+  t = callsOf('t');
+  CHECK(t.size() == 1 && t[0].a == 5200 && t[0].at >= last + 5000 && t[0].at < last + 5100, "at rest the check runs every 5 s");
+}
+
+static void testHomeBattery() {
+  passStart();
+  passOnce();
+  std::vector<HomeCall> b = callsOf('b');
+  CHECK(b.size() == 1 && b[0].a == 140 && b[0].b == 0, "the first pass: the Battery level in half percents (70 % = 140), level OK");
+  passFor(301000);                                 // (a pass waits up to 500 ms at rest)
+  CHECK(callsOf('b').size() == 1, "the same Battery level 5 minutes later: nothing sent");
+  host::setMilliVolts(PIN_VBAT, 1775);
+  vbat = vbatRest = 3.55f;                         // 11 %
+  passFor(60000);
+  CHECK(callsOf('b').size() == 1, "a drop a minute after the last check: nothing yet (every 5 minutes at most)");
+  passFor(241000);
+  b = callsOf('b');
+  CHECK(b.size() == 2 && b[1].a == 22 && b[1].b == 1, "under 20 %: Low");
+  host::setMilliVolts(PIN_VBAT, 1655);
+  vbat = vbatRest = 3.31f;                         // 2 %
+  passFor(300000);
+  b = callsOf('b');
+  CHECK(b.size() == 3 && b[2].a == 4 && b[2].b == 2, "under 10 %: Critical");
+}
+
+static void testPassTimers() {
+  passStart();
+  host::setMilliVolts(PIN_VBAT, 2000);             // 4.0 V: each power sample moves vbat toward it
+  // (A pass itself takes time on the board: each step goes from when the timer last ran.)
+  passFor(1000);
+  float v = vbat;
+  host::advanceMs(pass.lastP + 199 - millis());
+  passOnce();
+  bool none = vbat == v;
+  host::advanceMs(pass.lastP + 200 - millis());
+  passOnce();
+  CHECK(none && vbat != v, "a power sample every 200 ms: none at 199 ms, one at 200 ms");
+
+  host::setWallClock(1795370000);
+  passOnce();
+  lastSched = 0;
+  host::advanceMs(pass.lastW + 999 - millis());
+  passOnce();
+  none = lastSched == 0;
+  host::advanceMs(pass.lastW + 1000 - millis());
+  passOnce();
+  CHECK(none && lastSched != 0, "webTick every second (seen by the start of a Schedule check): none at 999 ms, one at 1 s");
+
+  host::board().lastLog.clear();
+  host::advanceMs(pass.lastS + 9999 - millis());
+  passOnce();
+  none = host::lastLog().find("battery") == std::string::npos;
+  host::advanceMs(pass.lastS + 10000 - millis());
+  passOnce();
+  CHECK(none && host::lastLog().rfind("I blinds: battery ", 0) == 0 && has(host::lastLog(), "| 1: empty"), "the status line every 10 s");
+}
+
+static void testPassWaits() {
+  passStart();
+  blind(0, 290);
+  CHECK(passOnce() == 20 && host::pmLockHeld(awakeLock), "at rest in the first minute after a start: awake, 20 ms");
+  homeAsk(0, 10000);
+  CHECK(passOnce() == 2 && host::pmLockHeld(awakeLock), "a blind moving: awake, 2 ms");
+  CHECK(passUntil(settled, 30000), "the move ends");
+  host::PmLock &l = host::pmLock(awakeLock);
+  CHECK(l.releases == 0, "the first minute: never let go");
+  passFor(61000 - millis());
+  int acq = l.acquires, rel = l.releases;
+  CHECK(!host::pmLockHeld(awakeLock) && rel >= 1 && acq == rel, "a minute after the start with nothing to do: the lock let go (each take let go once)");
+  CHECK(passOnce() == 500 && l.acquires == acq + 1 && l.releases == rel + 1, "a pass then: it takes the lock first, lets it go once, 500 ms");
+  host::setUsb(true);
+  CHECK(passOnce() == 20 && host::pmLockHeld(awakeLock), "a computer on USB: awake");
+  host::setUsb(false);
+  CHECK(passOnce() == 500, "the computer gone: dozing again");
+  keepAwakeUntil = millis() + 5000;
+  CHECK(passOnce() == 20, "asked to stay awake (keepAwakeUntil): awake");
+  host::advanceMs(5000);
+  CHECK(passOnce() == 500, "until then");
+  // A request: awake for 15 s; uiActive for 8 s, so the motion code reads the blind once a second. The lock is taken
+  // before the sensor is switched on.
+  std::function<void(int)> was = host::board().levelHook;
+  int ens = 0;
+  bool heldAtEn = true;
+  host::onLevel([&](int pin) {
+    if (was) was(pin);
+    if (pin == P_EN[0] && host::pinLevel(pin) == 1) { ens++; heldAtEn = heldAtEn && host::pmLockHeld(awakeLock); }
+  });
+  lastWeb = millis();
+  host::advanceMs(1000);
+  CHECK(passOnce() == 20, "a request: awake");
+  passFor(13000);
+  CHECK(ens > 0 && heldAtEn, "the stay-awake lock held whenever a sensor is switched on");
+  host::onLevel(was);
+  CHECK(passOnce() == 20, "14 s after a request: awake");
+  host::advanceMs(1000);
+  CHECK(passOnce() == 500 && host::takeFaults() == 0, "15 s after: dozing; no board fault (no release without an acquire)");
+}
+
+static void testUiActive() {
+  passStart();
+  nobodyLooking();
+  CHECK(!uiActive(), "no request, past the first 3.5 s of the minute: nobody looking");
+  lastWeb = millis();
+  host::advanceMs(7999);
+  CHECK(uiActive(), "7.999 s after a request: looking");
+  host::advanceMs(1);
+  CHECK(!uiActive(), "8 s after: not");
+  host::advanceMs(60000 - millis() % 60000);
+  CHECK(uiActive(), "the start of a minute: looking");
+  host::advanceMs(3499);
+  CHECK(uiActive(), "3.499 s into it: looking");
+  host::advanceMs(1);
+  CHECK(!uiActive(), "3.5 s into it: not");
+}
+
+static void testPassRestart() {
+  passStart();
+  blind(0, 245);
+  cfgSave();
+  passFor(5100);
+  CHECK(callsOf('t').size() == 1 && callsOf('b').size() == 1, "before the restart: tilt and Battery level sent");
+  motionRestart();
+  host::setMilliVolts(PIN_VBAT, 1950);
+  passFor(5100);
+  std::vector<HomeCall> t = callsOf('t'), b = callsOf('b');
+  CHECK(t.size() == 1 && t[0].a == 5000 && b.size() == 1 && b[0].a == 140, "after a restart: the first passes send tilt and Battery level again");
+}
+
+// ---- request letters (letters.h), by both ways in
+static const std::string UNKNOWN = "{\"err\":\"unknown request\"}";
+static void testLetters() {
+  secStart();
+  blind(1, 290);                                   // for a Recovery
+  std::string out;
+  CHECK(!strcmp(letterDo('H', "", out, VIA_BLE), "200") && out == helloJson(), "H over Bluetooth: the hello, 200");
+  out.clear();
+  CHECK(letterDo('H', "", out, VIA_HUB)[0] == '2' && out == helloJson(), "H through the hub: the same");
+  SimPhone a, b, g, r;
+  CHECK(letterDo('P', a.body("Ann"), out, VIA_HUB)[0] == '4' && out == UNKNOWN && !owned(), "P through the hub: unknown request, nobody paired");
+  CHECK(letterDo('A', a.body("Ann"), out, VIA_BLE)[0] == '4' && out == UNKNOWN, "A over Bluetooth: unknown request");
+  CHECK(atoi(letterDo('P', a.body("Ann"), out, VIA_BLE)) == 200 && a.finish(out) && keys[slotOf(a)].role == 1, "P over Bluetooth, no Owner: Pairing done, the phone an Owner");
+  CHECK(atoi(letterDo('P', b.body("Bea"), out, VIA_BLE)) == 403 && slotOf(b) < 0, "P with an Owner: refused");
+  host::advanceMs(10001);
+  CHECK(atoi(letterDo('A', g.body("Gus"), out, VIA_HUB)) == 200 && g.finish(out) && keys[slotOf(g)].used == 2, "A through the hub with an Owner: a Join request, waiting");
+  std::string frame = a.seal("/api/s", bootId);
+  bool fromHub = false;
+  CHECK(atoi(letterDo('X', frame, out, VIA_HUB, &fromHub)) == 200 && !fromHub && a.open(frame, out).find("\"name\"") != std::string::npos,
+        "X: the sealed command runs, the sealed answer (not from the hub)");
+  std::string o2;
+  int bad = atoi(letterDo('X', "short", out, VIA_BLE));
+  CHECK(bad == atoi(secDo("short", o2, nullptr)) && bad == 400 && out == o2, "a bad X: the status secDo gave");
+  host::advanceMs(10001);
+  CHECK(atoi(letterDo('R', r.body("Lost"), out, VIA_BLE)) == 200 && num(out, "recover") == 1, "R starts a Recovery");
+  CHECK(atoi(letterDo('Q', "", out, VIA_HUB)) == 200 && out == "{\"on\":1,\"step\":0,\"left\":120}", "Q gives its progress");
+  CHECK(letterDo('Z', "x", out, VIA_BLE)[0] == '4' && out == UNKNOWN && letterDo(0, "", out, VIA_HUB)[0] == '4' && out == UNKNOWN,
+        "any other letter, and an empty one: 4, unknown request");
+  CHECK(locksFree() && host::takeFaults() == 0, "the locks free, no board fault");
+}
+
+static void testBleAnswers() {
+  secStart();
+  const std::string NONE = "4{\"err\":\"no answer for you\"}";
+  BleAnswers ble;
+  CHECK(ble.answer == "2{}" && ble.read(0) == NONE, "before any request: the answer is 2{}, which no connection owns");
+  CHECK(!ble.write(1, "") && !ble.write(1, "H" + std::string(2300, ' ')) && ble.answer == "2{}", "0 bytes and 2301 bytes: refused, the last answer left alone");
+  CHECK(ble.write(1, "H" + std::string(2299, ' ')) && ble.read(1) == "2" + helloJson(), "the connection that asked reads its answer: the status digit, then the JSON");
+  CHECK(ble.read(2) == NONE, "another connection: no answer for you");
+  CHECK(ble.write(2, "Z") && ble.read(2) == "4" + UNKNOWN && ble.read(1) == NONE, "an unknown letter: 4, unknown request, and it belongs to the new asker");
+  // The scan response: B11D0001-7A3C-4F52-9E0D-6C2A91D4E5F0 (the app's service), last byte first.
+  const char *uuid = "B11D00017A3C4F529E0D6C2A91D4E5F0";
+  std::vector<uint8_t> want;
+  for (int i = 15; i >= 0; i--) want.push_back((uint8_t)strtol(std::string(uuid + 2 * i, 2).c_str(), nullptr, 16));
+  std::vector<uint8_t> n = bleScanResponse(false), o = bleScanResponse(true);
+  CHECK(n.size() == 28 && n[0] == 17 && n[1] == 0x07 && std::vector<uint8_t>(n.begin() + 2, n.begin() + 18) == want, "the scan response: the service's UUID");
+  CHECK(n[18] == 9 && n[19] == 0x09 && std::string(n.end() - 8, n.end()) == "Tilt new", "no Owner: 28 bytes, the name Tilt new");
+  CHECK(o.size() == 24 && o[18] == 5 && std::string(o.end() - 4, o.end()) == "Tilt" && std::vector<uint8_t>(o.begin(), o.begin() + 18) == std::vector<uint8_t>(n.begin(), n.begin() + 18),
+        "an Owner: 24 bytes, the name Tilt");
+}
+
+// A firmware file coming in through the hub keeps the controller awake.
+static void testPassAwakeForUpdate() {
+  Linked l;
+  linkStart(l);
+  host::setWallClock(1795370000);
+  passFor(61000 - millis());
+  CHECK(send(l.o, "/api/otaopen").out == OK, "the owner allows updates");
+  CHECK(l.hub.begin("1000@1795370100").st == 200 && hubOtaBusy(), "a firmware file begins");
+  host::advanceMs(16000);
+  CHECK(l.hub.piece(0, std::string(100, 'x')).st == 200, "a piece 16 s later");
+  CHECK(millis() - lastWeb >= 15000 && passOnce() == 20 && host::pmLockHeld(awakeLock), "while it comes in: awake");
+  hubOtaRx.stopIfStalled(millis() + 60000);
+  CHECK(!hubOtaBusy() && passOnce() == 500, "stopped: dozing");
+}
+
 int main(int argc, char **argv) {
   // The wire folder: the first argument, else test/wire next to this file (the compile and the run share one folder).
   std::string here = __FILE__;
@@ -4158,6 +4551,17 @@ int main(int argc, char **argv) {
   testSwapFw();
   testLongAnswers();
   testPushFixture();
+  testHomeCoverings();
+  testHomeAsk();
+  testHomeReport();
+  testHomeBattery();
+  testPassTimers();
+  testPassWaits();
+  testUiActive();
+  testPassRestart();
+  testLetters();
+  testBleAnswers();
+  testPassAwakeForUpdate();
   checkEveryRoute();
   failed += host::takeFaults();
   printf("%d passed, %d failed\n", passed, failed);

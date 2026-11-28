@@ -1148,6 +1148,18 @@ int main() {
   CHECK(!homeCodeKeep(bad, sizeof bad), "too few iterations: make one");
   CHECK(manualCodeDashed("12345678901") == "1234-567-8901" && manualCodeDashed("123") == "123", "the manual code is dashed 4-3-4");
   {
+    // A new code from random numbers (home_code.h draws them): 8 digits, a 12-bit discriminator, 1000 rounds.
+    HomeCode d = homeCodeDraft(4123456789u, 0xFABC);
+    CHECK(d.pin == 23456789 && d.disc == 0xABC, "a draft: the random number cut to 8 digits, the discriminator to 12 bits");
+    CHECK(d.magic == HOME_CODE_MAGIC && d.iter == 1000 && d.salt[0] == 0 && d.verifier[0] == 0, "a draft: the magic and 1000 rounds set, no salt yet");
+    CHECK(!setupPinValid(homeCodeDraft(300000000u, 1).pin) && !setupPinValid(homeCodeDraft(111111111u, 1).pin) &&
+          !setupPinValid(homeCodeDraft(212345678u, 1).pin), "a draft of 0, 11111111 or 12345678 is not allowed: the caller draws again");
+    CHECK(homeCodeAnswer("12345678901", "MT:Y.K90AFN00KA0648G00") == "{\"ok\":1,\"code\":\"1234-567-8901\",\"qr\":\"MT:Y.K90AFN00KA0648G00\"}",
+          "the answer for the app: the code dashed and the QR text");
+    CHECK(homeCodeAnswer("", "MT:Y.K90AFN00KA0648G00") == "{\"err\":\"no setup code\"}" && homeCodeAnswer("12345678901", "") == "{\"err\":\"no setup code\"}",
+          "an empty text: no setup code");
+  }
+  {
     // The 144 bytes tools/device_identity.py writes for a hub (home_code_blob, the same hex in tools/test_tools.py):
     // the SDK test passcode and discriminator and its verifier, salt 00..1f. The firmware has to read them as written.
     const char *hex = "0100434825423401e8030000000f000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"

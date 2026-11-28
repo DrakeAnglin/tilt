@@ -2,3 +2,6 @@
 # Only files where nothing can run off the chip. The rule: docs/agents/workflow.md, "Coverage".
 main/ot_config.h  # OpenThread radio settings (macros for esp_openthread)
 main/hub_chip.h  # the UDP socket, OpenThread, Matter and firmware-flash calls behind hub_link.h's seam: chip calls only
+main/app_main.cpp  # the Matter node, endpoints and callbacks, the blinds task and the start order: chip calls only (the pass is blinds_pass.h)
+main/ble.h  # the NimBLE service next to Matter's: chip calls only (the rules are letters.h)
+main/home_code.h  # Matter's setup-code provider, the chip's random source and the SDK's code makers: chip calls only (the rules are logic.h)

@@ -30,9 +30,11 @@
 //                  Neither returns: they throw host::Restarted, the test catches it and restarts the board itself
 //   the chip       chipRev, heapFree, heapMin: what esp_chip_info and the free memory calls give; celsius: the chip's
 //                  temperature; noTempSensor: its install fails. A restart keeps them (the chip's own)
-//   restart()      clears the board (clock to 0, pins, LEDC, mutexes, wall clock, queued random bytes, the MAC), keeps
-//                  flash and the firmware slots, and runs every onRestart hook: the test program's, which put the
+//   restart()      clears the board (clock to 0, pins, LEDC, mutexes, stay-awake locks, USB, wall clock, queued random
+//                  bytes, the MAC), keeps flash and the firmware slots, and runs every onRestart hook: the test program's, which put the
 //                  firmware's globals back to their start values
+//   stay awake     the power-management locks (esp_pm.h): pmLockHeld(h) says if one is held; a release with no
+//                  acquire is a fault. setUsb(on): whether a computer is on the USB port (driver/usb_serial_jtag.h)
 //   faults         takeFaults(): how many faults since the last call (the test program counts them as failures)
 #pragma once
 #include <sys/time.h>
@@ -50,6 +52,7 @@
 namespace host {
 
 struct Mutex { bool held = false; };
+struct PmLock { int held = 0, acquires = 0, releases = 0; };   // a stay-awake lock (esp_pm.h)
 // The two firmware slots (esp_ota_ops.h): the running one, and whether the other holds a firmware to go back to.
 enum SlotState { SLOT_UNREADABLE = -1, SLOT_KEPT = 2, SLOT_ON_TRIAL = 1, SLOT_GONE_BACK = 3 };
 struct Slots {
@@ -84,6 +87,8 @@ struct Board {
   bool ledcTimer = false;
   int resetReason = 1;                                 // ESP_RST_POWERON
   std::deque<Mutex> mutexes;
+  std::deque<PmLock> pmLocks;
+  bool usb = false;                                    // a computer on the USB port
   std::vector<void (*)()> hooks;
   std::string lastLog;                                 // the last ESP_LOG line: "I blinds: text"
   int faults = 0;
@@ -201,6 +206,8 @@ inline void restart() {
   b.pendingDuty.clear();
   b.ledcTimer = false;
   b.mutexes.clear();
+  b.pmLocks.clear();
+  b.usb = false;
   b.lastLog.clear();
   b.takeHook = nullptr;
   b.takeMutex = nullptr;
@@ -227,6 +234,11 @@ inline void beforeTake(void *m) {                      // from xSemaphoreTake (f
   b.takeMutex = nullptr;
   fn();
 }
+
+// ---- stay awake, USB
+inline bool pmLockHeld(void *h) { return h && ((PmLock *)h)->held > 0; }
+inline PmLock &pmLock(void *h) { return *(PmLock *)h; }
+inline void setUsb(bool on) { board().usb = on; }
 
 // ---- random bytes, the MAC
 inline void queueRandom(const std::vector<uint8_t> &bytes) { for (uint8_t v : bytes) board().randomQueued.push_back(v); }

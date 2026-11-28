@@ -39,6 +39,7 @@
 #include "home_view.h"
 #include "update.h"                              // otaWindow, fwSignatureOk, otaPending
 #include "ota.h"                                 // OtaReceiver: the decisions about a firmware file
+#include "letters.h"                             // letterDo: which letter gets which answer
 
 const uint16_t HUB_PORT = 49100;
 const int HUB_ROLE_CHILD = 2;                    // OpenThread's roles: 0 off, 1 detached, 2 child, 3 router, 4 leader
@@ -162,8 +163,8 @@ esp_err_t hBackup(httpd_req_t *r) {              // the owner, or the hub (a Gue
 // Owner: put a backup back, in pieces (o = offset in bytes, d = hex, end=1 on the last). Settings and the time zone
 // take effect at once, and on a Tilt Hub so do Apple Home's tiles (the hub remakes them from the status). Only the
 // controller's own Matter endpoints are added or removed only at the next start, for the Home layout (hksep) and,
-// with one covering per blind, each blind's hidden (app_main.cpp). This does not restart; the app does, after a
-// restore at setup.
+// with one covering per blind, each blind's hidden (passBegin, blinds_pass.h). This does not restart; the app does,
+// after a restore at setup.
 esp_err_t hRestore(httpd_req_t *r) {
   Lock l;
   std::string &in = hubMem.in;
@@ -337,22 +338,22 @@ std::vector<std::string> hubHeard(const char *buf, int n, const sockaddr_in6 &fr
   if (t == 's') { if (in.size() > 3 && hubTime(in.substr(3))) heard(); return {}; }
   KeptAnswer &lastJoin = hubMem.lastJoin;
   const char *st = "400";
-  if (t == 'H') {
+  if (t == DG_HELLO) {
     uint32_t &lastHello = hubMem.lastHello;
-    out = helloJson(); st = "200";
+    st = letterDo(t, in, out, VIA_HUB);
     hubLinkSeen = millis() ? millis() : 1;
     { QuietLock l; hubHelloAddr = from; hubHelloOk = true; }
     if (!lastHello || millis() - lastHello > 20000) { lastHello = millis() ? millis() : 1; hubWantsStatus = true; awake(); }
-  } else if (t == 'X') {
+  } else if (t == DG_COMMAND) {
     bool fromHub = false;
-    st = secDo(in, out, nullptr, &fromHub);
+    st = letterDo(t, in, out, VIA_HUB, &fromHub);
     if (st[0] == '2') { awake(); hubLinkSeen = millis() ? millis() : 1; if (fromHub) heard(); }
-  } else if ((t == 'A' || t == 'R') && lastJoin.again(std::string(1, t) + in, millis())) { st = lastJoin.st; out = lastJoin.out; }   // its answer was lost
-  else if (t == 'A' || t == 'R') {
-    st = t == 'A' ? pairDo(in, out, true) : recoverDo(in, out);
+  } else if ((t == DG_ASK || t == DG_RECOVER) && lastJoin.again(std::string(1, t) + in, millis())) { st = lastJoin.st; out = lastJoin.out; }   // its answer was lost
+  else if (t == DG_ASK || t == DG_RECOVER) {
+    st = letterDo(t, in, out, VIA_HUB);
     if (st[0] == '2') { awake(); lastJoin.keep(std::string(1, t) + in, st, out, millis()); }
-  } else if (t == 'Q') {
-    out = recoverStateJson(); st = "200";
+  } else if (t == DG_RECOVER_STATE) {
+    st = letterDo(t, in, out, VIA_HUB);
     if (out.find("\"on\":1") != std::string::npos) awake();   // a recovery is running: its next poll comes in a second
   }
   else if (t == 'B') { OtaReply r = hubOtaBegin(in); st = r.status; out = r.out; if (st[0] == '2') { heard(); awake(); } }

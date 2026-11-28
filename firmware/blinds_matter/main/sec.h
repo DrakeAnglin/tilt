@@ -119,8 +119,8 @@ bool hubMacOk(const std::string &what, const std::string &mac) {
   return d == 0;
 }
 // ---- pairing
-// Returns the HTTP-style status ("200 OK", ...) and fills out with the JSON answer. Over Bluetooth ('P', 'A') and through
-// the hub ('A'); recoverDo (people.h) starts with an ask too.
+// Returns the HTTP-style status ("200 OK", ...) and fills out with the JSON answer. 'P' over Bluetooth, 'A' (ask) through
+// the hub (letters.h); recoverDo (people.h) starts with an ask too.
 const char *pairDo(const std::string &b, std::string &out, bool ask = false, bool recovering = false) {
   uint8_t cpub[65];
   if (!pairPub(jsonStr(b, "pub"), cpub)) { out = "{\"err\":\"bad key\"}"; return "400 Bad Request"; }
