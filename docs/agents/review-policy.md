@@ -8,7 +8,7 @@ Every pull request gets one door, and only one: the `two-way-door` label or the 
 
 The door says how easy it is to go back. It does not decide the merge on its own: the **blast radius** and the **review** do (below). A one-way door with a small blast radius and a clean review is merged like any other change.
 
-Merging puts code on `main`. It does not put it on a controller, a hub or a phone: firmware gets there only through a release, and the app only through an App Store or TestFlight build. The owner does both. So until the next release, reverting the commit puts everything back.
+Merging puts code on `main`. It does not put it on a controller or a hub: firmware gets there only through a release, which the owner makes. The app is different: the `App release` workflow sends app changes on `main` to Apple, and they reach phones once approved (`docs/developer/app-store.md`, "Automatic releases"). It holds while a merged app change has `bench-check`. For everything else, reverting the commit before the next release puts everything back.
 
 **Two-way door**: reverting the commit puts everything back. Almost every change: app screens, firmware logic, the update path, stored data, the wire format, tools, docs.
 
@@ -40,7 +40,7 @@ Some changes are only safe to release once they have run on real hardware. The r
 - The wire format: `wire.h`, `api.h`, `Api.swift`, the hub link, the `test/wire` fixture, when devices or apps already in use would stop understanding each other.
 - Firmware that only runs on the ESP (adapters, tasks, timers) and has no Mac test.
 
-**Staging**, before a firmware or app release: build one release candidate from `main`, put it on the bench controllers, hub and phone, and run the checks from every merged pull request with `bench-check` since the last release (`gh pr list --state merged --label bench-check`). A failed check is a new issue and a fix through the normal flow. When all pass, take the labels off and release.
+**Staging**, before a firmware or app release (the `App release` workflow waits for the labels on app changes to come off): build one release candidate from `main`, put it on the bench controllers, hub and phone, and run the checks from every merged pull request with `bench-check` since the last release (`gh pr list --state merged --label bench-check`). A failed check is a new issue and a fix through the normal flow. When all pass, take the labels off and release.
 
 ## Who merges
 

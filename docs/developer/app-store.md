@@ -9,6 +9,52 @@ Connect, and how firmware is published, for the next release.
 in the Resolution Center reply), and a reply to Apple. Waiting for review. The version is set to release automatically
 once approved.
 
+## Automatic releases
+
+The `App release` action (`.github/workflows/app-release.yml`) releases the app by itself. After a change to the app
+reaches `main`, and once a day, it:
+
+1. runs the app tests and builds the app,
+2. uploads it to App Store Connect (Apple's cloud signing: no certificate is stored in GitHub),
+3. sends it to Apple's review, set to release by itself once approved,
+4. tags the commit `app-v<version>`.
+
+It waits, and the daily run tries again, while:
+
+- another version is with Apple (only one can be at a time),
+- a merged change to the app still has `bench-check` (staging, `docs/agents/review-policy.md`): check it on the real
+  devices and take the label off,
+- Apple rejected a version: answer that in App Store Connect first,
+- no version is on the App Store yet (the first one is sent by hand).
+
+The version goes up by a patch each time (1.0.1, 1.0.2). For a bigger step, raise `MARKETING_VERSION` in the Xcode
+project. The "What's New" text is `app/Tilt/whats-new.txt`: change it with a change people will notice.
+
+The app does not wait for firmware releases. An app change that needs new firmware must carry `bench-check` until that
+firmware is published.
+
+### Set up once (owner)
+
+1. App Store Connect, Users and Access, Integrations, App Store Connect API: make a team key with the **Admin** role
+   (cloud signing needs it). Download the `.p8` file (Apple offers it once) and note the Key ID and Issuer ID.
+2. GitHub, repo Settings, Environments: make `app-store`, with deployment branches limited to `main`.
+3. Add three secrets to that environment (each command asks for the value, or reads the file):
+
+```bash
+gh secret set ASC_KEY_ID --env app-store -R DrakeAnglin/tilt
+```
+
+```bash
+gh secret set ASC_ISSUER_ID --env app-store -R DrakeAnglin/tilt
+```
+
+```bash
+gh secret set ASC_KEY_P8 --env app-store -R DrakeAnglin/tilt < ~/Downloads/AuthKey_XXXXXXXXXX.p8
+```
+
+Until then the action does nothing. To try it at once: Actions, App release, Run workflow.
+To stop automatic releases: Actions, App release, Disable workflow.
+
 ## Account steps (owner only)
 1. ~~App Store Connect record~~ done 2026-11-21: "Tilt: Smart Blinds" (the name Tilt was taken), bundle ID `app.tilt.blinds`, SKU TILT001. The home-screen name stays Tilt.
 2. ~~CloudKit~~ done 2026-11-21 (`Gone` added; schema deployed to Production). Was: in the CloudKit Console, open container `iCloud.app.tilt.blinds`, Development, and use
