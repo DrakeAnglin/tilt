@@ -137,11 +137,15 @@ class AppRelease(unittest.TestCase):
         self.assertTrue(store.writes[-1][2]['data']['attributes']['submitted'])
 
     def test_submit_picks_up_where_a_stopped_run_left_off(self):
-        store = FakeStore(versions=(('1.0.1', 'PREPARE_FOR_SUBMISSION'),), review=[{'id': 'r'}], items=[{'id': 'i'}])
+        store = FakeStore(versions=(('1.0', 'READY_FOR_SALE'), ('1.0.1', 'READY_FOR_REVIEW')),
+                          review=[{'id': 'r'}], items=[{'id': 'i'}])
+        self.assertEqual(app_release.plan(store, fake_shell(), '1.0')['version'], '1.0.1')
         app_release.submit(store, 'app', '1.0.1', 'b', 'New things.')
         paths = [p for _, p, _ in store.writes]
-        self.assertEqual(paths[0], '/v1/appStoreVersions/v0')
-        self.assertNotIn('/v1/reviewSubmissionItems', paths)
+        self.assertEqual(paths[:2], ['/v1/reviewSubmissionItems/i', '/v1/appStoreVersions/v1'])
+        self.assertNotIn('/v1/appStoreVersions', paths)
+        self.assertNotIn('/v1/reviewSubmissions', paths)
+        self.assertIn('/v1/reviewSubmissionItems', paths)
         self.assertEqual(paths[-1], '/v1/reviewSubmissions/r')
 
     def test_main(self):

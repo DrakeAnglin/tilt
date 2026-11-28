@@ -19,7 +19,8 @@ APP_PATHS = ('app/Tilt/Tilt/', 'app/Tilt/Shared/', 'app/Tilt/TiltWidget/', 'app/
              'app/Tilt/TiltWidget.entitlements', 'app/Tilt/TiltWidget-Info.plist', 'app/Tilt/TiltAlerts-Info.plist')
 RELEASED = {'READY_FOR_SALE', 'READY_FOR_DISTRIBUTION', 'REPLACED_WITH_NEW_VERSION', 'REMOVED_FROM_SALE',
             'DEVELOPER_REMOVED_FROM_SALE'}
-EDITABLE = {'PREPARE_FOR_SUBMISSION', 'DEVELOPER_REJECTED', 'INVALID_BINARY'}   # ours to fill in and send
+# Ours to fill in and send. READY_FOR_REVIEW: a run stopped after adding it to a submission, before sending that.
+EDITABLE = {'PREPARE_FOR_SUBMISSION', 'DEVELOPER_REJECTED', 'INVALID_BINARY', 'READY_FOR_REVIEW'}
 REJECTED = {'REJECTED', 'METADATA_REJECTED'}                                    # the owner reads Apple's reasons first
 
 
@@ -165,6 +166,12 @@ def wait_for_build(api, app, version, build, sleep=time.sleep, tries=90):
 def submit(api, app, version, build_id, notes):
     """Put the build on the version, set it to release itself once approved, and send it to review."""
     listed = versions(api, app)
+    started = api('GET', '/v1/reviewSubmissions', {'filter[app]': app, 'filter[platform]': 'IOS',
+                                                   'filter[state]': 'READY_FOR_REVIEW'})['data']
+    # An unsent submission left by a run that stopped halfway: empty it, so the version can be changed again.
+    for review in started:
+        for item in api('GET', '/v1/reviewSubmissions/%s/items' % review['id'])['data']:
+            api('DELETE', '/v1/reviewSubmissionItems/' + item['id'])
     attributes = {'versionString': version, 'releaseType': 'AFTER_APPROVAL'}
     ident = next((i for i, _, state in listed if state in EDITABLE), None)
     if ident:
@@ -178,20 +185,15 @@ def submit(api, app, version, build_id, notes):
     for text in api('GET', '/v1/appStoreVersions/%s/appStoreVersionLocalizations' % ident)['data']:
         api('PATCH', '/v1/appStoreVersionLocalizations/' + text['id'], body={'data': {
             'type': 'appStoreVersionLocalizations', 'id': text['id'], 'attributes': {'whatsNew': notes}}})
-    started = api('GET', '/v1/reviewSubmissions', {'filter[app]': app, 'filter[platform]': 'IOS',
-                                                   'filter[state]': 'READY_FOR_REVIEW'})['data']
-    if started:                       # left by a run that stopped halfway
+    if started:
         review = started[0]['id']
-        items = api('GET', '/v1/reviewSubmissions/%s/items' % review)['data']
     else:
         review = api('POST', '/v1/reviewSubmissions', body={'data': {
             'type': 'reviewSubmissions', 'attributes': {'platform': 'IOS'},
             'relationships': {'app': link('apps', app)}}})['data']['id']
-        items = []
-    if not items:
-        api('POST', '/v1/reviewSubmissionItems', body={'data': {'type': 'reviewSubmissionItems', 'relationships': {
-            'reviewSubmission': link('reviewSubmissions', review),
-            'appStoreVersion': link('appStoreVersions', ident)}}})
+    api('POST', '/v1/reviewSubmissionItems', body={'data': {'type': 'reviewSubmissionItems', 'relationships': {
+        'reviewSubmission': link('reviewSubmissions', review),
+        'appStoreVersion': link('appStoreVersions', ident)}}})
     api('PATCH', '/v1/reviewSubmissions/' + review, body={'data': {
         'type': 'reviewSubmissions', 'id': review, 'attributes': {'submitted': True}}})
 

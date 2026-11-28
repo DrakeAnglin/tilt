@@ -23,9 +23,11 @@ A one-way door needs a named reason: what happens on merge that a revert cannot 
 
 Who is hurt, and how badly, if the change is wrong after merge. The reviewer gives one of three sizes and the area (`docs`, `tools`, `app`, `firmware`, `hardware`, `site`, `release`), for example `small (app)`.
 
-- **small**: nobody outside this repo sees it on merge. A revert or a follow-up pull request fixes it. Almost every change, because merging does not reach any device or phone.
+- **small**: nobody outside this repo sees it on merge. A revert or a follow-up pull request fixes it. Almost every change, because merging does not reach any device (the app is the exception, below).
 - **medium**: people can see it on merge, but a follow-up fixes it soon and nothing lasting is lost. A help page on the site, a deleted stale branch or issue.
 - **large**: on merge it reaches controllers, hubs or phones in use, a person's data or settings, keys or accounts, or the harm stays after a fix. A firmware or app release, a workflow that publishes to devices, deleting someone's data.
+
+**The app:** a change to what ships in it (`APP_PATHS` in `tools/app_release.py`) reaches phones from `main` without a further step, so it is a one-way door and large (app), also when `bench-check` holds it for a while. App tests, docs and screenshots are judged like any other change.
 
 Judge by what really happens on merge, not by the worst file name in the diff. If you cannot name who is hurt, it is small.
 
@@ -40,7 +42,7 @@ Some changes are only safe to release once they have run on real hardware. The r
 - The wire format: `wire.h`, `api.h`, `Api.swift`, the hub link, the `test/wire` fixture, when devices or apps already in use would stop understanding each other.
 - Firmware that only runs on the ESP (adapters, tasks, timers) and has no Mac test.
 
-**Staging**, before a firmware or app release (the `App release` workflow waits for the labels on app changes to come off): build one release candidate from `main`, put it on the bench controllers, hub and phone, and run the checks from every merged pull request with `bench-check` since the last release (`gh pr list --state merged --label bench-check`). A failed check is a new issue and a fix through the normal flow. When all pass, take the labels off and release.
+**Staging**, before a firmware or app release (the `App release` workflow waits for the labels on app changes to come off): build one release candidate from `main`, put it on the bench controllers, hub and phone, and run the checks from every merged pull request with `bench-check` since the last release (`gh pr list --state merged --label bench-check`). A failed check is a new issue and a fix through the normal flow. When all pass, take the labels off and release. One exception: an app change that needs new firmware gets `bench-check` and keeps it until that firmware release is published, because the app is released as soon as the label is gone.
 
 ## Who merges
 

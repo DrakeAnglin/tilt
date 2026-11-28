@@ -30,14 +30,15 @@ It waits, and the daily run tries again, while:
 The version goes up by a patch each time (1.0.1, 1.0.2). For a bigger step, raise `MARKETING_VERSION` in the Xcode
 project. The "What's New" text is `app/Tilt/whats-new.txt`: change it with a change people will notice.
 
-The app does not wait for firmware releases. An app change that needs new firmware must carry `bench-check` until that
-firmware is published.
+The action does not look at firmware releases. An app change that needs new firmware carries `bench-check` and keeps it
+until that firmware release is published (`docs/agents/review-policy.md`, "Staging").
 
 ### Set up once (owner)
 
 1. App Store Connect, Users and Access, Integrations, App Store Connect API: make a team key with the **Admin** role
    (cloud signing needs it). Download the `.p8` file (Apple offers it once) and note the Key ID and Issuer ID.
-2. GitHub, repo Settings, Environments: make `app-store`, with deployment branches limited to `main`.
+2. GitHub, repo Settings, Environments: make `app-store` (it may already be there, made by the first run), and limit its
+   deployment branches to `main`. Do this before adding the secrets.
 3. Add three secrets to that environment (each command asks for the value, or reads the file):
 
 ```bash

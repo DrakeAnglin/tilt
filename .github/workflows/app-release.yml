@@ -16,8 +16,7 @@ on:
       - .github/workflows/app-release.yml
       - tools/app_release.py
       - tools/app_archive.sh
-      - app/Tilt/Tilt.xcodeproj/**
-      - app/Tilt/*.entitlements
+      - app/Tilt/**
 
 concurrency:
   # One release at a time. Dry runs have their own group, so they never replace a release that is waiting.
@@ -47,7 +46,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install cryptography
+      - run: pip install cryptography==46.0.3
       - name: Release now or wait
         id: plan
         env:
@@ -69,13 +68,11 @@ jobs:
 
   release:
     needs: plan
-    # always(): a pull request skips "plan" but still does the dry run.
-    if: always() && (github.event_name == 'pull_request' || needs.plan.outputs.release == 'true')
+    # !cancelled(): a pull request skips "plan" but still does the dry run, and "Cancel workflow" still stops it.
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.plan.outputs.release == 'true') }}
     runs-on: xcode-27      # Xcode 27: what the app is written with; macos-26 cannot compile it
     timeout-minutes: 120
     environment: ${{ github.event_name != 'pull_request' && 'app-store' || '' }}
-    permissions:
-      contents: write       # the app-v tag
     env:
       VERSION: ${{ needs.plan.outputs.version || '0.0.1' }}
       BUILD: ${{ needs.plan.outputs.build || '1' }}
@@ -84,7 +81,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install cryptography
+      - run: pip install cryptography==46.0.3
       - name: Newest released Xcode
         # Apple takes App Store builds from released Xcode only, never a beta.
         run: |
@@ -112,8 +109,20 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_PATH: ${{ runner.temp }}/asc.p8
         run: python3 tools/app_release.py submit --version "$VERSION" --build "$BUILD"
+
+  # Its own job, so that only this one may write to the repo.
+  tag:
+    needs: [plan, release]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
       - name: Tag what was released
-        if: github.event_name != 'pull_request'
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          git tag "app-v$VERSION"
-          git push origin "app-v$VERSION"
+          # -f: a version sent again (after a rejection) moves its tag to the newer commit.
+          git tag -f "app-v$VERSION"
+          git push -f origin "app-v$VERSION"
