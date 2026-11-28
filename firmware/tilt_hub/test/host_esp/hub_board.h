@@ -1,12 +1,15 @@
 // What the Tilt Hub adds to the host board (firmware/blinds_matter/test/host_esp/host_board.h): the headers in this
-// folder are the SDK ones only the hub includes (lwip/sockets.h; esp_tls.h, esp_crt_bundle.h, esp_heap_caps.h for push
+// folder are the SDK ones only the hub includes (lwip/sockets.h: the UDP socket to the controllers; esp_tls.h, esp_crt_bundle.h, esp_heap_caps.h for push
 // alerts: main/cloud.h; mdns.h and bootloader_random.h for main/hub_matter.h), and their state is here. Matter itself
 // is not stood in for: it is behind the hub's own seam (hub_matter.h MatterChip), faked in the test program. Random bytes, the MAC and the free memory (heapFree, heapMin) are the shared board's.
 // This folder comes first on the include path of firmware/tilt_hub/test/hub_board_test.cpp. Tests only.
 //
 // What a test can do (namespace hubhost):
 //   Bonjour        services: each one announced (mdns.h), by "<instance>.<type>.<proto>": its port, its text
-//                  record, and how many times it was added and its text set
+//                  record, and how many times it was added and its text set; removed: each one taken off, in order
+//   the UDP socket sent(): every datagram the hub sent (lwip/sockets.h), with the address it went to; onSend(fn):
+//                  fn gets each one as it is sent (the controllers on Thread: they may answer with arrive());
+//                  arrive(from, bytes): a datagram for the hub's next recvfrom, in order
 //   random source  randomSourceOn: bootloader_random_enable was called and not yet disabled
 //   a fake iCloud  answer / answerWith: what happens to each next request (esp_tls.h), in order: an answer with a
 //                  status and a body, given whole or `piece` bytes at a time with "try again" between; no connection;
@@ -19,6 +22,7 @@
 //                  times the low-point watch was started and stopped
 // A restart puts all of these back.
 #pragma once
+#include <netinet/in.h>
 #include <deque>
 #include <functional>
 #include <map>
@@ -39,10 +43,15 @@ struct TlsPlan {
 };
 struct TlsRequest { std::string host; int port = 0; std::string text; size_t read = 0; };   // read: answer bytes taken
 
+struct Dgram { sockaddr_in6 peer = {}; std::string bytes; };   // a datagram, and where it came from or went to
 struct Service { int port = 0; std::map<std::string, std::string> txt; int adds = 0, sets = 0; };   // on Bonjour (mdns.h)
 
 struct HubBoard {
   std::map<std::string, Service> services;
+  std::vector<std::string> removed;
+  std::deque<Dgram> inbox;
+  std::vector<Dgram> sent;
+  std::function<void(const Dgram &)> onSend;
   bool randomSourceOn = false;
   std::deque<TlsPlan> plans;
   std::vector<TlsRequest> requests;
@@ -72,6 +81,10 @@ inline const std::vector<TlsRequest> &requests() { return hubBoard().requests; }
 inline size_t plansLeft() { return hubBoard().plans.size(); }
 inline void duringRequest(std::function<void()> fn) { hubBoard().duringRequest = fn; }
 inline void setLargestBlock(size_t n) { hubBoard().largestBlock = n; }
+
+inline const std::vector<Dgram> &sent() { return hubBoard().sent; }
+inline void onSend(std::function<void(const Dgram &)> fn) { hubBoard().onSend = fn; }
+inline void arrive(const sockaddr_in6 &from, const std::string &bytes) { Dgram d; d.peer = from; d.bytes = bytes; hubBoard().inbox.push_back(d); }
 
 inline void hubRestart() { hubBoard() = HubBoard(); }
 // Put back by the shared board's restart(), before the test program's own hook (this one is added first).

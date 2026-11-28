@@ -2,6 +2,7 @@
 // the NVS handle and the state lock, save and load. Part of hub.cpp: included once, in order (one compiled file).
 // The first part: it includes what it uses by its SDK name, so it compiles with nothing before it (on the Mac too).
 #pragma once
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <freertos/FreeRTOS.h>
@@ -60,6 +61,13 @@ struct Ctrl {
   SemaphoreHandle_t mx;                          // one request to this controller at a time
 };
 static Ctrl ctrls[MAX_CTRL];
+// What a controller's place holds before the controller is heard: "not said" for what its pushes tell, nothing shown
+// in Home yet. At a start (hub.cpp) and for a new controller in a place (hub_ctrl.h).
+static void notHeardYet(Ctrl &k) {
+  k.pct = -1; k.chg = -1; k.src = -1; k.sep = -1; k.own = -1;
+  for (auto &b : k.b) b.tilt = b.tgt = INT32_MIN;
+  for (int t = 0; t < PORTS; t++) { k.tileLift[t] = k.tileOp[t] = -1; k.tileLabel[t][0] = 0; }
+}
 // The link to each controller (its boot id, the hub's counter): apart from ctrls[] so a new controller in a place gets
 // a clean Ctrl while its link keeps its locks.
 static CtrlLink links[MAX_CTRL];
