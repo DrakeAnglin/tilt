@@ -17,7 +17,13 @@ static std::string hubCommand(int slot, const std::string &cmd);  // hub_api.h
 static HubPeople people;
 static uint8_t hboot[4];
 static SemaphoreHandle_t keyMx;
-static void keysSave(const HubPeople &p) { nvs_set_blob(nv, "hkeys", p.keys, sizeof p.keys); nvs_commit(nv); }
+static_assert(MAX_CTRL == HUB_CTRLS, "Hub access holds one id per controller on the hub");
+// The keys in "hkeys" (its size never changes: a different size forgets every phone), Hub access and grants in "hacc".
+static void keysSave(const HubPeople &p) {
+  nvs_set_blob(nv, "hkeys", p.keys, sizeof p.keys);
+  nvs_set_blob(nv, "hacc", &p.access, sizeof p.access);
+  nvs_commit(nv);
+}
 static void pinBegin();
 static void keysBegin() {
   keyMx = xSemaphoreCreateMutex();
@@ -25,6 +31,8 @@ static void keysBegin() {
   people.save = keysSave;
   size_t n = sizeof people.keys;
   if (nvs_get_blob(nv, "hkeys", people.keys, &n) != ESP_OK || n != sizeof people.keys) memset(people.keys, 0, sizeof people.keys);
+  n = sizeof people.access;                      // none yet (a hub updated from 0.3.20): everyone reads as all, no grants
+  if (nvs_get_blob(nv, "hacc", &people.access, &n) != ESP_OK || n != sizeof people.access) memset(&people.access, 0, sizeof people.access);
   n = sizeof htopic;
   if (nvs_get_blob(nv, "htopic", htopic, &n) != ESP_OK || n != sizeof htopic) { esp_fill_random(htopic, sizeof htopic); nvs_set_blob(nv, "htopic", htopic, sizeof htopic); nvs_commit(nv); }
   esp_fill_random(hboot, sizeof hboot);

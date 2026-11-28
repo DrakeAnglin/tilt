@@ -296,6 +296,32 @@ static void testPeopleFromFlash() {
   CHECK(!people.keys[0].used, "saved people of another size: no people");
 }
 
+// Hub access and grants live in their own blob ("hacc"): a hub updated from 0.3.20 has "hkeys" only and keeps every
+// phone, each with every room and no grants.
+static void testAccessFromFlash() {
+  host::wipeFlash();
+  HubKey keys[HUB_KEYS] = {};
+  keys[0].used = HK_IN; keys[0].role = 1; keys[0].id[0] = 1;
+  keys[1].used = HK_IN; keys[1].role = 0; keys[1].id[0] = 2;
+  host::putFlashBlob("hub", "hkeys", keys, sizeof keys);
+  start();
+  CHECK(people.keys[0].used == HK_IN && people.keys[1].used == HK_IN, "hkeys and no hacc: every phone kept");
+  CHECK(people.mayUse(1, "aaaaaaaaaaaa") && people.roomsJson(1) == ",\"all\":1" && people.jobs().empty(), "each with every room, no grants");
+  Rooms r = roomsOf("ids=aaaaaaaaaaaa");
+  people.setRooms(1, r);
+  uint8_t cid[8] = {9};
+  people.grantAdd(people.keys[1].id, "aaaaaaaaaaaa", cid, 0, GP_NONE);   // saved
+  CHECK(host::flashBlob("hub", "hkeys").size() == sizeof people.keys && host::flashBlob("hub", "hacc").size() == sizeof people.access,
+        "saved: hkeys its old size, hacc beside it");
+  start();
+  CHECK(!people.mayUse(1, "bbbbbbbbbbbb") && people.mayUse(1, "aaaaaaaaaaaa") && people.grantOf(people.keys[1].id, "aaaaaaaaaaaa") >= 0,
+        "after a restart: its rooms and its grant");
+  host::putFlashBlob("hub", "hacc", &people.access, sizeof people.access - 1);
+  start();
+  CHECK(people.mayUse(1, "bbbbbbbbbbbb") && people.grantOf(people.keys[1].id, "aaaaaaaaaaaa") < 0 && people.keys[1].used == HK_IN,
+        "hacc of another size: every room, no grants, the phones kept");
+}
+
 static void testSetupCode() {
   host::wipeFlash();
   host::putFlashStr("hub", "pin", "11112222");
@@ -1494,6 +1520,7 @@ int main(int argc, char **argv) {
   testHelpers();
   testHomeBeingAdded();
   testPeopleFromFlash();
+  testAccessFromFlash();
   testSetupCode();
   testHubId();
   testHubOwned();
