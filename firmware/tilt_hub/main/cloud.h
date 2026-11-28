@@ -195,20 +195,32 @@ static std::string jstr(const char *v) {        // a JSON string
   return o + "\"";
 }
 static std::string recordName(const Alert &a) { return "alert-" + hexOf(a.topic, 16) + "-" + a.kind + "-" + std::to_string(a.port); }
-// Does iCloud already have this alert (an earlier try went through but its answer was lost)?
-static bool ckHas(const char *env, const Alert &a) {
+// Does iCloud already have this alert (an earlier try went through but its answer was lost)? 1 yes, 0 no, -1 no clear
+// answer: then nothing is sent (a second push could follow), and it looks again at the next try.
+static int ckHas(const char *env, const Alert &a) {
   std::string resp, body = "{\"records\":[{\"recordName\":\"" + recordName(a) + "\"}],\"desiredKeys\":[\"n\"]}";
-  if (ckPost(env, "lookup", body, resp) != 200) return false;
-  cJSON *j = cJSON_Parse(resp.c_str());
-  cJSON *r = j ? cJSON_GetArrayItem(cJSON_GetObjectItem(j, "records"), 0) : nullptr;
-  cJSON *n = r ? cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(r, "fields"), "n"), "value") : nullptr;
+  int st = ckPost(env, "lookup", body, resp);
+  cJSON *j = st == 200 ? cJSON_Parse(resp.c_str()) : nullptr;
+  cJSON *rs = j ? cJSON_GetObjectItem(j, "records") : nullptr;
+  if (!cJSON_IsArray(rs)) {
+    if (st != -2) {                              // -2: waiting for memory, said already
+      ckLastStatus = st;
+      snprintf(ckLastErr, sizeof ckLastErr, "%s: lookup %s", env, st < 0 ? "no connection" : ("HTTP " + std::to_string(st)).c_str());
+    }
+    if (j) cJSON_Delete(j);
+    return -1;
+  }
+  cJSON *n = cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetArrayItem(rs, 0), "fields"), "n"), "value");
   bool has = cJSON_IsNumber(n) && (uint32_t)n->valuedouble == a.n;
-  if (j) cJSON_Delete(j);
-  return has;
+  cJSON_Delete(j);
+  return has ? 1 : 0;
 }
 // Send one alert to one environment. True when iCloud has it.
 static bool ckSend(const char *env, Alert &a, bool unsure) {
-  if (unsure && ckHas(env, a)) return true;
+  if (unsure) {
+    int has = ckHas(env, a);
+    if (has) return has > 0;                     // it has it, or no clear answer: nothing sent this time
+  }
   auto str = [](const char *k, const std::string &v) { return std::string("\"") + k + "\":{\"value\":" + v + "}"; };
   uint64_t atMs = (uint64_t)(a.at ? a.at : (uint32_t)time(nullptr)) * 1000ULL;
   std::string body = "{\"operations\":[{\"operationType\":\"forceReplace\",\"record\":{\"recordType\":\"Alert\",\"recordName\":\"" + recordName(a) + "\",\"fields\":{" +
