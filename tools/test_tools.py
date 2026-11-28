@@ -1334,6 +1334,25 @@ class CheckDocs(unittest.TestCase):
     def test_docs_clean(self):
         self.assertEqual(check_docs.problems(os.path.join(HERE, '..')), [])
 
+
+class AppStoreLink(unittest.TestCase):
+    """The App Store link is written once in the app (Shared/Words.swift); Markdown cannot read Swift, so this keeps
+    the README, the site and the docs on the same link (#301)."""
+    PAGES = ['README.md', 'site/index.md', 'site/support.md', 'docs/build-guide.md', 'docs/developer/app-store.md']
+
+    def test_pages_use_the_apps_link(self):
+        import re
+        root = os.path.join(HERE, '..')
+        with open(os.path.join(root, 'app/Tilt/Shared/Words.swift')) as f:
+            link = re.search(r'static let appStoreLink = "([^"]+)"', f.read()).group(1)
+        self.assertEqual(link, 'https://apps.apple.com/app/id6837874705')
+        for page in self.PAGES:
+            with open(os.path.join(root, page)) as f:
+                text = f.read()
+            self.assertIn(link, text, page)
+            others = {u for u in re.findall(r'https://apps\.apple\.com/[^\s)\]>"]*', text) if u != link}
+            self.assertEqual(others, set(), f'{page}: another App Store link')
+
 class FirmwareBuildCI(unittest.TestCase):
     """CI's Tilt Hub build and controller build (.github/workflows/ci.yml, tools/firmware_build_ci.sh)."""
 

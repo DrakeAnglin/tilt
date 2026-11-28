@@ -934,6 +934,10 @@ do {
     check(plain.online == true && plain.answered && plain.record == hubbed, "a plain answer: online, answered, record as it was")
     check(plain.effects == [.watch(topic: "t1")], "a plain answer for an Owner: only the watch (got \(plain.effects))")
     check(plain.next == .after(.milliseconds(1200)), "a plain answer: ask again in 1200 ms")
+    // a slow answer during a pull (#301): two good answers, then one miss, and the room is not Unreachable
+    let good2 = poll(.state(pollState()), hubbed, memory: poll(.state(pollState()), hubbed).memory)
+    let slow = poll(.failed, hubbed, memory: good2.memory)
+    check(slow.online == nil && slow.memory.misses == 1, "one miss after good answers leaves online alone: a pull never marks a room Unreachable")
 
     // 2. a Join request that was waiting is answered
     var asking = hubbed; asking.waiting = true; asking.code = "1585"
@@ -1641,8 +1645,18 @@ check([TiltWords.letIn, TiltWords.waitingToBeLetIn, TiltWords.howYouAreLetIn, Ti
        TiltWords.asksToJoin("Kim"), TiltWords.roomGone("Den")].allSatisfy { !$0.lowercased().contains("approv") && !$0.isEmpty }, "never \"approve\"")
 check(TiltWords.asksToJoin("Kim") == "Kim asks to join" && TiltWords.roomGone("Den").hasPrefix("Den is no longer on this iPhone"), "the names go in")
 check(TiltWords.controllerPeopleFooter(owner: true).hasSuffix("change their role.") && !TiltWords.controllerPeopleFooter(owner: false).contains("Swipe") &&
-      TiltWords.controllerPeopleFooter(owner: false).contains("ask to join the Tilt Hub"), "a controller's People footer: people join through the hub")
+      TiltWords.controllerPeopleFooter(owner: false).contains("Ask to Join on the Tilt Hub"), "a controller's People footer: people join through the hub")
 check(TiltWords.hubPeopleFooter(owner: true).contains("role and rooms") && !TiltWords.hubPeopleFooter(owner: false).contains("Swipe"), "the hub's People footer")
+// Share Tilt and Let Someone In (#301): the steps say how someone gets in, so the Owner footers no longer do.
+let storeLink = URL(string: TiltWords.appStoreLink)
+check(TiltWords.appStoreLink == "https://apps.apple.com/app/id6837874705" && storeLink?.scheme == "https" && storeLink?.host == "apps.apple.com" &&
+      storeLink?.pathComponents == ["/", "app", "id6837874705"], "the App Store link: https, apps.apple.com, no country in the path")
+check(TiltWords.shareMessage.count < 120 && !TiltWords.shareMessage.contains("http") && !TiltWords.shareMessage.contains("apps.apple"), "the share message is short and has no link (the share sheet adds it)")
+let steps = TiltWords.letSomeoneIn
+check(steps.count == 4 && steps[0].contains("Share Tilt") && steps[2].contains("Ask to Join") && steps[3].contains(TiltWords.letIn), "Let Someone In: four steps, Ask to Join, then Let In (\(steps))")
+check(!([TiltWords.shareMessage] + steps).contains { $0.lowercased().contains("invite") }, "never \"invite\": sharing the app lets nobody in")
+check(![TiltWords.controllerPeopleFooter(owner: true), TiltWords.hubPeopleFooter(owner: true)].contains { $0.contains("To add someone") }, "the Owner footers leave the steps to Let Someone In")
+check([TiltWords.controllerPeopleFooter(owner: false), TiltWords.hubPeopleFooter(owner: false)].allSatisfy { $0.contains("Ask to Join") && $0.contains("owner") }, "a Guest still reads how someone joins")
 // The slow channel is the real one, with its own longer wait (an address that is not one fails before sending).
 check(await thrown { try await Secure.slowSend("not a host", "/x", nil) } == "That address is not valid.", "the slow channel sends as the normal one does")
 
@@ -1706,6 +1720,88 @@ try await demoHub.decline(cid: "k2")
 let k2Gone = (try await demoHub.people()).contains { $0.cid == "k2" } == false
 let k1Declined = await thrown { try await demoHub.decline(cid: "k1") }
 check(k2Gone && k1Declined == "No such phone", "the demo hub: have, and decline only one that waits")
+
+// ---- pull to refresh (Shared/PollGate.swift): a pull ends a poll loop's wait and holds the spinner until the answer
+@MainActor final class FakePoll {
+    let gate = PollGate()
+    var asks = 0
+    var answerAfter: Duration? = .milliseconds(150)          // nil: never answers
+    var task: Task<Void, Never>?
+    func start(gap: Duration) {
+        gate.begin()
+        task = Task {
+            while !Task.isCancelled {
+                asks += 1
+                try? await Task.sleep(for: answerAfter ?? .seconds(60))
+                gate.answered()
+                await gate.wait(gap)
+            }
+            gate.end()
+        }
+    }
+}
+@MainActor func timed(_ what: () async -> Void) async -> Duration { let t = ContinuousClock.now; await what(); return ContinuousClock.now - t }
+@MainActor func pollGateTests() async {
+    let ms = { (n: Int) in Duration.milliseconds(n) }
+    let g = PollGate(); g.begin()
+    let w = Task { await timed { await g.wait(.seconds(5)) } }
+    try? await Task.sleep(for: ms(50))
+    Task { await g.now(limit: ms(300)) }
+    let woke = await w.value
+    check(woke < ms(200), "a 5 s wait ends in under 200 ms once a pull comes (\(woke))")
+
+    let full = await timed { await PollGate().wait(ms(300)) }
+    check(full >= ms(300) && full < ms(450), "a wait with no pull lasts its full gap: the poll rate is unchanged (\(full))")
+
+    let loop = FakePoll(); loop.start(gap: .seconds(5))
+    try? await Task.sleep(for: ms(300))                      // first ask answered, now in its 5 s wait
+    let held = await timed { await loop.gate.now(limit: .seconds(2)) }
+    check(loop.asks == 2 && held >= ms(140) && held < ms(450), "a pull asks at once and returns when that answer is in, not before (\(held))")
+    try? await Task.sleep(for: ms(250))
+    let before = loop.asks
+    async let a: Void = loop.gate.now(limit: .seconds(2))
+    async let b: Void = loop.gate.now(limit: .seconds(2))
+    _ = await (a, b)
+    try? await Task.sleep(for: ms(300))
+    check(loop.asks == before + 1, "two pulls at the same moment share one ask (\(loop.asks - before))")
+    loop.task?.cancel()
+
+    let mute = FakePoll(); mute.answerAfter = nil; mute.start(gap: .seconds(5))
+    try? await Task.sleep(for: ms(50))
+    let capped = await timed { await mute.gate.now(limit: ms(300)) }
+    check(capped >= ms(290) && capped < ms(450), "a loop that never answers: the pull returns at its limit, not later (\(capped))")
+    mute.task?.cancel()
+
+    let none = await timed { await PollGate().now(limit: .seconds(2)) }
+    check(none < ms(50), "no loop running: a pull returns at once (\(none))")
+    let ended = FakePoll(); ended.start(gap: ms(50)); ended.task?.cancel()
+    try? await Task.sleep(for: ms(400))
+    let after = await timed { await ended.gate.now(limit: .seconds(2)) }
+    check(after < ms(50), "a loop that stopped: a pull returns at once (\(after))")
+
+    let g2 = PollGate(); g2.begin(); g2.answered()            // a pull after the answer, before the loop's wait began
+    let p2 = Task { await g2.now(limit: .seconds(2)) }
+    await Task.yield()
+    let skipped = await timed { await g2.wait(.seconds(5)) }
+    g2.answered(); await p2.value
+    check(skipped < ms(50), "a pull between the answer and the wait: the wait is skipped (\(skipped))")
+}
+await pollGateTests()
+
+// ---- one refresh for every page (Shared/Refresh.swift): every part at once, back by the limit
+@MainActor final class Ran { var names: [String] = [] }
+@MainActor func refreshTests() async {
+    let ms = { (n: Int) in Duration.milliseconds(n) }
+    let ran = Ran()
+    let quick = await timed { await Refresh.all(limit: .seconds(2), parts: ["a", "b", "c"].map { n in { try? await Task.sleep(for: ms(100)); ran.names.append(n) } }) }
+    check(Set(ran.names) == ["a", "b", "c"] && quick < ms(250), "three quick parts: all ran, at the same time (\(quick))")
+    let stuck = Ran()
+    let capped = await timed { await Refresh.all(limit: ms(300), parts: [{ try? await Task.sleep(for: .seconds(30)); stuck.names.append("slow") }, { stuck.names.append("x") }, { stuck.names.append("y") }]) }
+    check(capped >= ms(290) && capped < ms(450) && stuck.names.sorted() == ["x", "y"], "one part that never ends: back at the limit, the quick parts ran (\(capped))")
+    check(await timed { await Refresh.all(parts: []) } < ms(50), "nothing to refresh: back at once")
+    check(Refresh.limit == .seconds(4), "the limit is 4 s: one ask through the hub (2.5 s) fits")
+}
+await refreshTests()
 
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

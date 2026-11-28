@@ -14,6 +14,8 @@ to your Wi-Fi. The wand still works by hand.
 - Share with the people you live with
 - No account, no cloud server, no tracking
 
+Get the app: [Tilt on the App Store](https://apps.apple.com/app/id6837874705).
+
 ## Help
 - [Support](support/): getting help with Tilt
 - [Privacy policy](privacy/)

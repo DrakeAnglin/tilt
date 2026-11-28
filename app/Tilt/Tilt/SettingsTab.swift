@@ -78,11 +78,13 @@ struct SettingsTab: View {
                 } footer: { Text("Removes every controller, key and unfinished setup from this iPhone. This iPhone stays connected to the Tilt Hub (remove that on the hub's page). Your controllers and the hub are not touched.") }
                 Section("About") {
                     LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "").selectionDisabled()
+                    ShareTiltButton().selectionDisabled()
                 }
             }
             .listRowBackground(RowGlass())      // the same glass rows on a phone and in the side column
         }
             .listStyle(.insetGrouped)
+            .refreshable { await model.refresh() }
             .skyPage()
             .navigationTitle("Settings")
             .onAppear { if wide == .regular, selected == nil { selected = model.controllers.first?.id } }

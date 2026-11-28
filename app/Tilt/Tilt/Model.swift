@@ -37,6 +37,8 @@ final class Controller: Identifiable {
     var changed: (() -> Void)?
     let client: ControllerClient
     private var task: Task<Void, Never>?
+    /// The wait between two asks: pull to refresh ends it early (Shared/PollGate.swift).
+    private let gate = PollGate()
     nonisolated var id: String { _id }
     private let _id: String
 
@@ -49,6 +51,7 @@ final class Controller: Identifiable {
 
     func start() {
         guard task == nil else { return }
+        gate.begin()
         task = Task { [weak self] in
             var memory = ControllerPoll.Memory()
             while !Task.isCancelled {
@@ -66,10 +69,11 @@ final class Controller: Identifiable {
                 if case .state(let s) = answer, s != self.state { self.state = s }
                 if o.answered { self.noteSeen() }
                 for e in o.effects { await self.apply(e) }
+                self.gate.answered()
                 switch o.next {
-                case .after(let gap): try? await Task.sleep(for: gap)
-                case .denied: self.denied = true; return
-                case .removed: self.removed = true; self.changed?(); return      // an Owner removed this phone
+                case .after(let gap): await self.gate.wait(gap)
+                case .denied: self.denied = true; self.gate.end(); return
+                case .removed: self.removed = true; self.gate.end(); self.changed?(); return      // an Owner removed this phone
                 }
             }
         }
@@ -88,7 +92,9 @@ final class Controller: Identifiable {
         case .batteryNotice(let name, let reading): BatteryAlerts.check(id: id, name: name, reading: reading)
         }
     }
-    func stop() { task?.cancel(); task = nil }
+    func stop() { task?.cancel(); task = nil; gate.end() }
+    /// Pull to refresh: ask now instead of after the wait, and return when the answer (or miss) is in.
+    func refresh() async { await gate.now(limit: Refresh.limit) }
     private func noteSeen() {
         lastSeen = Date()
         if Date().timeIntervalSince(seenSaved) > 60 { seenSaved = Date(); UserDefaults.standard.set(lastSeen, forKey: Prefs.lastSeen(id)) }
@@ -209,6 +215,11 @@ final class AppModel {
         }
     }
     func stopAll() { (controllers + waiting).forEach { $0.stop() } }
+    /// Pull to refresh, the same on every page: every controller (the waiting ones too), the Tilt Hub and the Scenes.
+    func refresh() async {
+        let cs = controllers
+        await Refresh.all(parts: (cs + waiting).map { c in { await c.refresh() } } + [{ await HubWatch.shared.refresh() }, { await SceneStore.shared.load(cs) }])
+    }
 
     /// Ask the controller at `host` (through the Tilt Hub) to let this phone join. A new one, with no owner yet, takes
     /// its first owner over Bluetooth only (BluetoothSetup), so it is not added from here.

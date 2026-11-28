@@ -211,7 +211,7 @@ struct AutomationsTab: View {
             .skyPage()
             .navigationTitle("Automations")
             .task { await store.load(model.controllers) }
-            .refreshable { await store.load(model.controllers) }
+            .refreshable { await model.refresh(); await store.load(model.controllers) }
             .sheet(item: $editing) { item in ScheduleEditor(schedule: item, isNew: !store.schedules.contains { $0.id == item.id }, everyBlind: store.everyBlind(model.controllers), panels: store.panels) { s, del in save(s, delete: del) } }
         }
     }

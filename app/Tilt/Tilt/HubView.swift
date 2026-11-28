@@ -81,6 +81,7 @@ struct HubView: View {
                         Text(TiltWords.hubPeopleFooter(owner: hub.isOwner))
                     }
                     .sheet(item: $letting) { HubLetInSheet(plan: HubLetIn(person: $0, controllers: i.c)) }
+                    if hub.isOwner { Section { LetSomeoneInRows() } header: { Text("Let Someone In") } }
                     Section {
                         ForEach(HubLight.all, id: \.what) { l in
                             HStack(spacing: 12) {
@@ -124,7 +125,7 @@ struct HubView: View {
         }
         .skyPage()
         .navigationTitle("Tilt Hub")
-        .refreshable { await load() }
+        .refreshable { await model.refresh(); await load() }
         .task { await load() }
         .sheet(item: $home, onDismiss: { Task { await load() } }) { HomeSheet(info: $0).presentationDetents([.large]) }
         .sheet(item: $alexa, onDismiss: { Task { await load() } }) { AlexaSheet(info: $0).presentationDetents([.large]) }

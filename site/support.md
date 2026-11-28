@@ -4,7 +4,7 @@ permalink: /support/
 ---
 # Support
 
-Have a question or found a problem with Tilt? [Open an issue]({{ site.issues }}) and describe what happened. Please
+Have a question or found a problem with [Tilt](https://apps.apple.com/app/id6837874705)? [Open an issue]({{ site.issues }}) and describe what happened. Please
 include your iPhone model, the version of Tilt (Settings, About) and the controller's firmware (a room's settings,
 About).
 

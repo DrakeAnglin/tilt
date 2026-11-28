@@ -5,9 +5,8 @@ Tilt 1.0 (build 3) was submitted to the App Store on 2026-11-21. Apple answered 
 notes (issue #126). Build 4 goes back with both. This page keeps the account steps, the answers given in App Store
 Connect, and how firmware is published, for the next release.
 
-**Status (2026-11-25):** build 4 resubmitted with the notes below, the recording attached (in App Review Information and
-in the Resolution Center reply), and a reply to Apple. Waiting for review. The version is set to release automatically
-once approved.
+**Status (2026-11-28):** released. Build 4 was resubmitted on 2026-11-25 with the notes below and the recording, and
+Tilt 1.0 went live on 2026-11-28: https://apps.apple.com/app/id6837874705
 
 ## Account steps (owner only)
 1. ~~App Store Connect record~~ done 2026-11-21: "Tilt: Smart Blinds" (the name Tilt was taken), bundle ID `app.tilt.blinds`, SKU TILT001. The home-screen name stays Tilt.
@@ -26,6 +25,7 @@ once approved.
    every update (the Mac tools need that key today).
 
 ## Listing status (filled in App Store Connect, 2026-11-21)
+- Listing: https://apps.apple.com/app/id6837874705 (Apple ID 6837874705). The app's Share Tilt sends this link (`TiltWords.appStoreLink`).
 - Version page: promotional text, description, keywords, support and marketing URLs, copyright, App Review notes,
   sign-in not required, automatic release, App Review contact, screenshots, build 3 (build 4 for the resubmission).
 - App Information: subtitle "Smart tilt for your blinds", Lifestyle / Utilities, no third-party content, rated 4+.

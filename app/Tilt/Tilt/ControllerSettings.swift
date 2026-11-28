@@ -91,6 +91,7 @@ struct ControllerSettingsView: View {
                 } header: { Text("People") } footer: {
                     Text(TiltWords.controllerPeopleFooter(owner: controller.record.owner))
                 }
+                if controller.record.owner { Section { LetSomeoneInRows() } header: { Text("Let Someone In") } }
               if controller.record.owner {
                 Section {
                     ForEach(Array(cfg.b.enumerated()), id: \.offset) { i, b in
@@ -127,7 +128,7 @@ struct ControllerSettingsView: View {
                         }
                     } message: {
                         Text(controller.record.owner ? "Reset makes the controller forget every iPhone, so it can be added again as new. Schedules and blind setup are kept."
-                                                     : "The blinds keep working. To use them here again you will need a new sharing code.")
+                                                     : "The blinds keep working. To use them here again, ask to join again.")
                     }
             }
         }
@@ -142,7 +143,7 @@ struct ControllerSettingsView: View {
         // Someone asked to join, or a request was answered (here or on the let-in page): show it in People right away.
         .onChange(of: controller.requests) { _, _ in Task { await load() } }
         .onChange(of: controller.state?.asks) { _, _ in Task { await load() } }
-        .refreshable { await load() }
+        .refreshable { await model.refresh(); await load() }
         .sheet(item: $review, onDismiss: { Task { await load() } }) { a in JoinSheet(ask: a) { review = nil }.presentationDetents([.height(480)]) }
         .alert("Name", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { p in
             TextField("Name", text: $newName)
