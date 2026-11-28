@@ -1,8 +1,9 @@
 // Tests for the controller's own code on the host board (test/host_esp/host_board.h): main/store.h, main/power.h,
 // main/lock.h, main/motion.h (with main/pwmin.h, main/request.h, main/handwatch.h and main/tilter.h), main/web.h with
 // every command in main/routes.h and the once-a-second work (webTick, main/schedules.h, main/scenes.h), the secured
-// channel and people rules (main/sec.h, main/api.h, main/people.h, main/update.h, main/fwkey.h), and with them
-// main/ardu.h and main/config.h, run on the Mac with real mbedtls: tools/firmware_tests.sh. The real files run
+// channel and people rules (main/sec.h, main/api.h, main/people.h, main/update.h, main/fwkey.h), the link to the Tilt
+// Hub (main/hub_link.h, on a fake of its chip side, with a test hub that speaks to it as the Tilt Hub does), and with
+// them main/ardu.h and main/config.h, run on the Mac with real mbedtls: tools/firmware_tests.sh. The real files run
 // unchanged; the include path picks the stand-in SDK headers in test/host_esp, and a stand-in tilter sits on each port
 // behind the pins (test/host_esp/host_tilter.h). A test phone (test/sim_phone.h) pairs, seals commands and opens the
 // answers. Built with TILT_DEVLOG, so the dev build's power log and light log are tested too.
@@ -12,11 +13,14 @@
 #include "../main/lock.h"
 #include "../main/motion.h"
 #include "../main/web.h"
+#include "../main/hub_link.h"
 #include "host_tilter.h"
 #include "sim_phone.h"
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <map>
+#include <new>
 #include <set>
 #include <sstream>
 #include <string>
@@ -36,22 +40,62 @@ void pokeBlinds() { pokes++; }
 int homesPaired() { return homes; }
 void openHomeWindow() { homeOpens++; }
 std::string homeCodeJson() { return "{\"ok\":1,\"code\":\"34970112332\"}"; }
-// hub_link.h's, until it comes under test (#266): the hub link's state as a test sets it, and its eight handlers,
-// which note the query they got and answer {"ok":1}.
-static bool hubUp = false, joined = false;
-static std::string threadJson = "{}";
-bool hubOk() { return hubUp; }
-bool hubJoined() { return joined; }
-void hubTick() {}
-std::string hubThreadJson() { return threadJson; }
-volatile uint32_t hubLinkSeen = 0;
-static int standIns = 0;
-static std::string standInGot;                   // "hHome b=0&lift=5000": the last stand-in handler run and its query
-#define TILT_STAND_IN(fn) \
-  esp_err_t fn(httpd_req_t *r) { standIns++; standInGot = std::string(#fn) + " " + (secQuery ? secQuery : ""); return ok(r); }
-TILT_STAND_IN(hHome) TILT_STAND_IN(hHubJoin) TILT_STAND_IN(hSwapFw) TILT_STAND_IN(hHubKey)
-TILT_STAND_IN(hHubNet) TILT_STAND_IN(hFactory) TILT_STAND_IN(hBackup) TILT_STAND_IN(hRestore)
-#undef TILT_STAND_IN
+// ---- hub_link.h's chip side (HubChip), as a fake: it notes every call, keeps what was sent and to whom, and has the
+// Thread facts a test sets. A send a test can make fail; the firmware file goes to flash in memory (MemSink), whose
+// hash a test sets.
+struct MemSink : HubOtaSink {
+  std::string written;                           // the image bytes, as they came
+  uint8_t sha[32] = {0};                         // what hash() gives: the hash of the image a test says it wrote
+  bool open() override { written.clear(); return true; }
+  bool openPatch() override { return true; }
+  bool write(const uint8_t *b, size_t n) override { written.append((const char *)b, n); return true; }
+  bool finishPatch() override { return true; }
+  void closePatch() override {}
+  void hash(uint8_t o[32]) override { memcpy(o, sha, 32); }
+  bool finalize() override { return true; }
+  bool newVersion(std::string &v) override { v = FW_VERSION; return true; }
+  bool setBoot() override { return esp_ota_set_boot_partition(esp_ota_get_next_update_partition(nullptr)) == ESP_OK; }
+  void abort() override { written.clear(); }
+  bool runningSha(uint8_t o[32]) override { memcpy(o, host::slots().sha, 32); return true; }
+};
+struct Sent { sockaddr_in6 to; std::string dg; };
+struct FakeChip : HubChip {
+  std::map<std::string, int> n;                  // calls by name
+  int calls = 0;                                 // every call
+  std::vector<Sent> sent;
+  HubThread th = {HUB_ROLE_CHILD, 15, -61, 0x2c01};   // the Thread facts a test sets
+  int sendErr = 0;                               // not 0: every send fails with this errno
+  std::string joinedDs;                          // the last network joined
+  bool radioOn = false;
+  MemSink sink;
+  void note(const char *what) { n[what]++; calls++; }
+  void listen() override { note("listen"); }
+  int send(const sockaddr_in6 &to, const std::string &dg) override {
+    note("send");
+    if (sendErr) { errno = sendErr; return -1; }
+    sent.push_back({to, dg});
+    return (int)dg.size();
+  }
+  sockaddr_in6 everyone() override {
+    note("everyone");
+    sockaddr_in6 d = {};
+    d.sin6_family = AF_INET6;
+    d.sin6_port = htons(HUB_PORT);
+    d.sin6_addr.s6_addr[0] = 0xff; d.sin6_addr.s6_addr[1] = 0x02; d.sin6_addr.s6_addr[15] = 0x01;
+    return d;
+  }
+  HubThread thread() override { note("thread"); return th; }
+  void join(const uint8_t *ds, size_t len) override { note("join"); joinedDs.assign((const char *)ds, len); }
+  void checkInFast() override { note("checkInFast"); }
+  void listenAlways(bool on) override { note("listenAlways"); radioOn = on; }
+  void leaveHomes() override { note("leaveHomes"); }
+  void openCommissioning() override { note("openCommissioning"); }
+  void closeCommissioning() override { note("closeCommissioning"); }
+  void eraseAndRestart() override { note("eraseAndRestart"); }
+  HubOtaSink &otaSink() override { return sink; }
+};
+HubChip &hubChip() { static FakeChip c; return c; }
+static FakeChip &chip() { return (FakeChip &)hubChip(); }
 
 // motion.h and pwmin.h: every global back to its start value.
 static void motionStartValues() {
@@ -105,17 +149,30 @@ static void secStartValues() {
   otaWindow = 0;
   otaPending = false;
   appSize = 0;
-  pokes = homeOpens = standIns = homes = 0;
-  standInGot.clear();
-  hubUp = joined = false;
-  threadJson = "{}";
+  pokes = homeOpens = homes = 0;
+}
+
+// hub_link.h: every global back to its start value, and the chip as it was.
+static void hubStartValues() {
+  hubSeen = 0;
   hubLinkSeen = 0;
+  hubWantsStatus = false;
+  bootN = 0;
+  hubOtaStallReq = false;
+  memset(&hubAddr, 0, sizeof hubAddr);
+  memset(&hubHelloAddr, 0, sizeof hubHelloAddr);
+  hubAddrOk = hubHelloOk = false;
+  hubMem = HubMem();
+  hubOtaRx.~OtaReceiver();
+  new (&hubOtaRx) OtaReceiver(hubChip().otaSink(), FW_VERSION);
+  chip() = FakeChip();
 }
 
 // A restart puts every global of the firmware back to its start value, as the chip does; flash stays.
 static void firmwareStartValues() {
   motionStartValues();
   secStartValues();
+  hubStartValues();
   memset(&cfg, 0, sizeof cfg);
   memset(&stats, 0, sizeof stats);
   memset(movesStalled, 0, sizeof movesStalled);
@@ -1684,6 +1741,101 @@ static void lockedPut(int slot, uint8_t used, uint8_t role, uint8_t idByte, cons
   });
 }
 
+// ---- the Tilt Hub as the controller meets it on Thread (hub_link.h): its own key, paired as a Guest and marked by
+// the owner through the real /api/hubkey; it builds each datagram with tilt_link.h as the hub does, hands it to
+// hubHeard from its address, and reads the answers (pieces joined with PieceJoin).
+static sockaddr_in6 addr6(uint8_t last) {            // fd00::last, port 49100
+  sockaddr_in6 a = {};
+  a.sin6_family = AF_INET6;
+  a.sin6_port = htons(HUB_PORT);
+  a.sin6_addr.s6_addr[0] = 0xfd;
+  a.sin6_addr.s6_addr[15] = last;
+  return a;
+}
+static bool sameAddr(const sockaddr_in6 &a, const sockaddr_in6 &b) { return !memcmp(&a.sin6_addr, &b.sin6_addr, 16); }
+static bool everyoneAddr(const sockaddr_in6 &a) { return a.sin6_addr.s6_addr[0] == 0xff && a.sin6_addr.s6_addr[1] == 0x02 && a.sin6_addr.s6_addr[15] == 1; }
+// The answer in the datagrams hubHeard gave back: the status and the rest, pieces joined (st 0: none, or not one answer).
+static Answer answerOf(const std::vector<std::string> &dgs, char type) {
+  if (dgs.empty()) return {0, ""};
+  std::string body;
+  if (dgs[0][0] == DG_PIECES) {
+    PieceJoin pj;
+    PieceJoin::Got g = PieceJoin::BAD;
+    for (const std::string &d : dgs) g = pj.add(d.substr(3), body);
+    if (g != PieceJoin::DONE) return {0, ""};
+  } else {
+    if (dgs.size() != 1 || dgs[0][0] != dgReply(type)) return {0, ""};
+    body = dgs[0].substr(3);
+  }
+  std::string ans;
+  int st = dgStatus(body, ans);
+  return {st, ans};
+}
+struct SimHub {
+  SimPhone key;                                      // its own key, as a phone's
+  sockaddr_in6 at = addr6(1);                        // its address on Thread
+  uint8_t link[32] = {0};                            // the link key, once its key is marked
+  uint16_t seq = 0x0100;
+  PushState ps;                                      // the hub's own rule for pushes (tilt_link.h pushAccept)
+  std::vector<std::string> raw(char type, const std::string &payload, const sockaddr_in6 *from = nullptr) {
+    std::string dg = dgEncode(type, ++seq, payload);
+    std::vector<std::string> out = hubHeard(dg.data(), (int)dg.size(), from ? *from : at);
+    CHECK(locksFree() && host::takeFaults() == 0, "hubHeard: the locks are free, no board fault");
+    return out;
+  }
+  Answer ask(char type, const std::string &payload, const sockaddr_in6 *from = nullptr) { return answerOf(raw(type, payload, from), type); }
+  Answer hello(const sockaddr_in6 *from = nullptr) { return ask(DG_HELLO, "", from); }
+  std::string proofOf(Proof p, const std::string &msg) const { return proof(link, p, bootId, msg); }
+  // The hub's answer to a push: the time, with its proof (mac "" for a good one).
+  bool timeAnswer(long epoch, const std::string &mac = "") {
+    std::string ts = std::to_string(epoch);
+    return raw(DG_TIME, "200" + ts + "." + (mac.empty() ? proofOf(Proof::HubTime, ts) : mac)).empty();
+  }
+  // A command sealed with the hub's key: the answer opened.
+  Answer command(const std::string &cmd) {
+    std::string frame = key.seal(cmd, bootId);
+    Answer a = ask(DG_COMMAND, frame);
+    if (a.st == 200) a.out = key.open(frame, a.out);
+    return a;
+  }
+  Answer begin(const std::string &spec, const std::string &mac = "") { return ask(DG_BEGIN, spec + "." + (mac.empty() ? proofOf(Proof::HubOta, spec) : mac)); }
+  Answer piece(uint32_t off, const std::string &bytes, const sockaddr_in6 *from = nullptr) {
+    std::string p(4, 0);
+    for (int i = 0; i < 4; i++) p[i] = (char)(off >> (24 - 8 * i));
+    return ask(DG_PIECE, p + bytes, from);
+  }
+  Answer end(const sockaddr_in6 *from = nullptr) { return ask(DG_END, "", from); }
+  // A push as the hub takes it: proven with the link key, and new by its boot count, boot id and count.
+  PushVerdict take(const std::string &dg) {
+    PushIn p = pushParse(dg.substr(3));
+    std::string boot = linkJsonStr(p.json, "boot");
+    uint8_t b[4] = {0};
+    bool proven = p.n && unhex(boot, b, 4) && proofOk(link, Proof::CtlPush, b, p.json + std::to_string(p.n), p.mac);
+    size_t at = p.json.find("\"bn\":");
+    uint32_t bn = at == std::string::npos ? 0 : (uint32_t)strtoul(p.json.c_str() + at + 5, nullptr, 10);
+    PushResult r = pushAccept(ps, proven, bn, boot, p.n);
+    ps = r.state;
+    return r.verdict;
+  }
+};
+// The hub let in: it asks to join, the owner approves it and marks its key (/api/hubkey). Its link key from then on.
+static bool hubIn(SimPhone &owner, SimHub &hub) {
+  bool ok = askJoin(hub.key, "Tilt Hub") && approve(owner, hub.key) && send(owner, "/api/hubkey?cid=" + hub.key.cidHex()).out == OK;
+  linkKey(hub.key.key, hub.link);
+  return ok && hubSlot() >= 0;
+}
+// What the fake chip sent of one type ('S' pushes, 'L' log lines, 'G' the goodbye), and the chip's calls of one name.
+static std::vector<Sent> sentOf(char type) {
+  std::vector<Sent> o;
+  for (const Sent &x : chip().sent) if (!x.dg.empty() && x.dg[0] == type) o.push_back(x);
+  return o;
+}
+static int calls(const char *what) { return chip().n[what]; }
+static void tick() { lockedDo(hubTick); }
+static void ticks(int seconds) { for (int i = 0; i < seconds; i++) { host::advanceMs(1000); tick(); } }
+static const char *const NET = "0e080000000000010000000300000f35060004001fffe00208dead00beef00cafe0708fddead00beef00000510f366cec7a446bab978d90d27abe38f23";
+static void saveNet() { std::vector<uint8_t> b = bytesOf(NET); host::putFlashBlob("blinds", "hubds", b.data(), b.size()); }
+
 static void testKeysEmptyFlash() {
   std::vector<uint8_t> rnd;
   for (int i = 0; i < 20; i++) rnd.push_back((uint8_t)(0x40 + i));
@@ -1826,12 +1978,15 @@ static void testLinkVector() {
   unplugAll();
   motionRestart(bytesOf(s("boot")));                // the boot id is the start's first random bytes: the vector's
   CHECK(hexOf(bootId, 4) == s("boot"), "the boot id is the vector's");
+  blind(0, 290);                                    // at open: the vector's command moves it
   host::queueRandom(bytesOf(s("replyRnd")));
   std::string resp;
-  CHECK(atoi(secDo(strOf(s("frame")), resp, &req)) == 200, "the vector's frame: 200");
-  CHECK(standInGot == "hHome " + s("cmd").substr(s("cmd").find('?') + 1), "it opens to the vector's command (hHome gets b=0&lift=5000)");
+  CHECK(s("cmd") == "/api/home?b=0&lift=5000" && atoi(secDo(strOf(s("frame")), resp, &req)) == 200, "the vector's frame: 200");
+  CHECK(movingPort(0) && near(bs[0].target, tiltOfHomeLift(5000, cfg.closeUp), 0.01) && !movingPort(1),
+        "it opens to the vector's command: blind 1 to the tilt for 50 % closed");
   CHECK(hexOf((const uint8_t *)resp.data(), (int)resp.size()) == s("reply"), "the answer is the vector's reply, byte for byte");
   CHECK(host::randomQueued() == 0 && locksFree(), "the reply took the vector's random bytes; the locks are free");
+  endsBy(60000);
 }
 
 static void testSealedRefused() {
@@ -1871,10 +2026,10 @@ static void testSealedRefused() {
   CHECK(has(logFrom(seq), "Kid took the request back") && keysInFlash(), "the log line, and flash");
 }
 
-// Nothing a handler does: no lock taken (Lock pokes the blinds task), no stand-in run, no home window opened.
-struct Quiet { int pokes, standIns, homeOpens; uint32_t lastWeb; bool restart; };
-static Quiet quiet() { return {pokes, standIns, homeOpens, lastWeb, restartSoon}; }
-static bool same(const Quiet &a) { Quiet b = quiet(); return a.pokes == b.pokes && a.standIns == b.standIns && a.homeOpens == b.homeOpens && a.lastWeb == b.lastWeb && a.restart == b.restart; }
+// Nothing a handler does: no lock taken (Lock pokes the blinds task), no call on the hub link's chip, no home window opened.
+struct Quiet { int pokes, chipCalls, homeOpens; uint32_t lastWeb; bool restart; };
+static Quiet quiet() { return {pokes, chip().calls, homeOpens, lastWeb, restartSoon}; }
+static bool same(const Quiet &a) { Quiet b = quiet(); return a.pokes == b.pokes && a.chipCalls == b.chipCalls && a.homeOpens == b.homeOpens && a.lastWeb == b.lastWeb && a.restart == b.restart; }
 static void testWhoMayDoWhat() {
   secStart();
   SimPhone o, g, o2;
@@ -2396,7 +2551,7 @@ static void testDevPage() {
   host::board().heapFree = 123456;
   host::board().heapMin = 99999;
   host::board().celsius = 31.3f;
-  threadJson = "{\"role\":\"child\"}";
+  chip().th = {2, 15, -61, 0x2c01};
   lockedDo([] { stats.otaOk = 4; stats.brownouts = 2; cfg.b[2].down = NAN; });
   Answer a = send(r.o, "/api/dev");
   std::string sys = rawOf(a.out, "sys");
@@ -2405,7 +2560,7 @@ static void testDevPage() {
         "/api/dev: the chip revision, MAC, free memory and temperature the board has");
   CHECK(jsonStr(sys, "part") == "ota_0" && num(sys, "appMax") == 0x1e0000 && num(sys, "pending") == 0 && jsonStr(sys, "rst") == "power on",
         "the running slot's label and size, nothing on trial, the reset reason");
-  CHECK(rawOf(a.out, "thread") == threadJson, "the Thread facts from the hub link");
+  CHECK(rawOf(a.out, "thread") == "{\"role\":2,\"ch\":15,\"parentRssi\":-61,\"rloc\":11265,\"hub\":0}", "the Thread facts from the hub link");
   std::string st = rawOf(a.out, "st");
   CHECK(num(st, "boots") == 1 && num(st, "brown") == 2 && num(st, "ota") == 4, "the counters");
   CHECK(rawOf(a.out, "tune") == "{\"grace\":8000,\"stall\":2500,\"deg10\":10,\"max\":180,\"lead10\":80}", "the stall tune");
@@ -2681,15 +2836,17 @@ static void testHello() {
   host::setMac(mac);
   for (int i = 0; i < 32; i++) host::slots().sha[i] = (uint8_t)i;
   std::string h = helloJson();
-  char want[400];
-  snprintf(want, sizeof want, "{\"id\":\"6055f9aabb0c\",\"name\":\"Blinds\",\"fw\":\"%s\",\"img\":\"%s\",\"boot\":\"%s\",\"owned\":0,\"home\":0,\"net\":\"thread\",\"hub\":0,\"proto\":%d}",
-           FW_VERSION, hexOf(host::slots().sha, 32).c_str(), hexOf(bootId, 4).c_str(), LINK_PROTO);
-  CHECK(h == want, "helloJson: id from the MAC, the name, the firmware, the slot's SHA-256, the boot id, not owned");
+  CHECK(topKeys(h) == topKeys(readFile(wireDir + "/hello.json")) && !topKeys(h).empty(), "helloJson: the keys of wire/hello.json, in its order");
+  CHECK(jsonStr(h, "id") == "6055f9aabb0c" && jsonStr(h, "name") == "Blinds" && jsonStr(h, "fw") == FW_VERSION && jsonStr(h, "img") == hexOf(host::slots().sha, 32) &&
+            jsonStr(h, "boot") == hexOf(bootId, 4) && num(h, "owned") == 0 && num(h, "home") == 0 && jsonStr(h, "net") == "thread" && num(h, "hub") == 0 &&
+            num(h, "proto") == LINK_PROTO,
+        "helloJson: id from the MAC, the name, the firmware, the slot's SHA-256, the boot id, not owned");
   CHECK(!host::held(mx), "helloJson: the controller lock is free after it");
   SimPhone o;
-  CHECK(pairFirst(o), "a first phone pairs");
+  SimHub hub;
+  CHECK(pairFirst(o) && hubIn(o, hub), "a first phone pairs, the hub let in");
   homes = 1;
-  hubUp = true;
+  CHECK(hub.command("/api/s").st == 200 && hubOk(), "the hub heard");
   host::slots().sha[0] = 0xEE;
   h = helloJson();
   CHECK(num(h, "owned") == 1 && num(h, "home") == 1 && num(h, "hub") == 1, "owned 1 after Pairing; home and hub as the hub link says");
@@ -2752,9 +2909,15 @@ static void trialStart() {
   host::slots().state = host::SLOT_ON_TRIAL;
   motionStart();
 }
+// The hub heard the real way: an owner lets it in, and a command sealed with its key comes through it.
+static void hubHeardNow() {
+  SimPhone o;
+  SimHub hub;
+  CHECK(pairFirst(o) && hubIn(o, hub) && hub.command("/api/s").st == 200 && hubOk(), "the hub heard (a command sealed with its key)");
+}
 static void testTrial() {
   trialStart();
-  hubUp = true;
+  hubHeardNow();
   seconds(60);
   CHECK(otaPending, "on trial, hub link up for a minute: still on trial");
   uint32_t seq = logSeq;
@@ -2762,12 +2925,12 @@ static void testTrial() {
   CHECK(!otaPending && host::slots().state == host::SLOT_KEPT && has(logFrom(seq), "confirmed"), "up for over a minute: kept");
 
   trialStart();
-  hubLinkSeen = 500;
+  CHECK(SimHub().hello().st == 200 && hubLinkSeen && !hubOk(), "a hello from the hub: Thread to it seen");
   seconds(62);
   CHECK(!otaPending, "Thread to the hub seen lately counts as the link up too: kept");
 
   trialStart();
-  joined = true;
+  saveNet();
   host::slots().otherHasFirmware = true;
   blind(0, 290);
   seconds(298);
@@ -2788,7 +2951,7 @@ static void testTrial() {
   host::slots().otherHasFirmware = false;
 
   trialStart();
-  joined = true;
+  saveNet();
   seq = logSeq;
   CHECK(!seconds(310), "the same with no firmware in the other slot: no restart");
   CHECK(count(logFrom(seq), "going back") == 1 && count(logFrom(seq), "cannot go back (ESP_ERR_OTA_ROLLBACK_FAILED): staying on this firmware") == 1,
@@ -2804,8 +2967,8 @@ static void testTrial() {
   CHECK(otaPending && !has(logFrom(seq), "going back"), "on trial but not joined: it waits");
   host::slots().state = host::SLOT_KEPT;
   motionStart();
-  hubUp = true;
-  joined = true;
+  hubHeardNow();
+  saveNet();
   seq = logSeq;
   seconds(400);
   CHECK(!otaPending && !has(logFrom(seq), "firmware"), "not on trial: nothing");
@@ -3183,16 +3346,654 @@ static void testScenes() {
   CHECK(send(r.o, "/api/scene?gid=200&mask=0").out == OK && send(r.o, "/api/scene?gid=999&mask=1").out == OK && scenesKept() == 16, "one deleted, then a new one: kept");
 }
 
-// ---- every route has a test: each path in routes[] was sent to its handler by a phone that may send it
-static void testHubRoutesReachStandIns() {
+// ---- the link to the Tilt Hub (hub_link.h), through hubHeard and hubTick, on the fake chip
+// A controller let onto the hub: an owner, the hub's key marked, and the link started (hubBegin).
+struct Linked { SimPhone o; SimHub hub; };
+static void linkStart(Linked &l, bool keyed = true) {
+  secStart();
+  CHECK(pairFirst(l.o), "an owner pairs");
+  if (keyed) CHECK(hubIn(l.o, l.hub), "the hub let in, its key marked");
+  hubBegin();
+}
+static std::string flashNow() {                      // every value in flash, as text: to see that nothing changed
+  std::string o;
+  for (auto &ns : host::board().flash)
+    for (auto &k : ns.second) o += ns.first + "/" + k.first + "=" + hexOf(k.second.bytes.data(), (int)k.second.bytes.size()) + ";";
+  return o;
+}
+
+static void testHubTime() {
+  secStart();
+  SimPhone o;
+  SimHub hub;
+  CHECK(pairFirst(o), "an owner pairs");
+  hubBegin();
+  long t0 = 1795370000;
+  CHECK(hub.timeAnswer(t0) && time(nullptr) < 1700000000 && !hubOk(), "before any hub key is marked: the time is not taken, nothing sent back");
+  CHECK(hubIn(o, hub), "the hub let in, its key marked");
+  std::string ts = std::to_string(t0), good = hub.proofOf(Proof::HubTime, ts), bent = good;
+  bent[3] = bent[3] == '0' ? '1' : '0';
+  uint8_t other[4];
+  memcpy(other, bootId, 4);
+  other[2] ^= 1;
+  int before = chip().calls;
+  CHECK(hub.timeAnswer(t0, bent) && hub.raw(DG_TIME, "200" + ts).empty() && hub.timeAnswer(t0, proof(hub.link, Proof::HubTime, other, ts)),
+        "one character of the proof changed, no proof, a proof for another boot id: nothing sent back");
+  CHECK(time(nullptr) < 1700000000 && !hubOk() && chip().calls == before, "and no clock change, not the hub");
+  uint32_t seq = logSeq;
+  CHECK(hub.timeAnswer(t0) && time(nullptr) == t0 && hubOk() && has(logFrom(seq), "time set by the Tilt Hub"), "a good proof: the clock set, logged, the hub heard");
+  CHECK(has(logFrom(seq), "first proven message from the hub ('s')"), "the first proven message, logged");
+  tick();
+  std::vector<Sent> p = sentOf(DG_PUSH);
+  CHECK(!p.empty() && sameAddr(p.back().to, hub.at), "pushes go to the hub's address from then on");
+  host::advanceMs(10000);
+  long now = time(nullptr);
+  seq = logSeq;
+  hub.timeAnswer(now + 2);
+  CHECK(time(nullptr) == now && !has(logFrom(seq), "time set"), "a time 2 s off is left alone");
+  hub.timeAnswer(now + 5);                           // a newer one, 3 s off from the one before
+  hub.timeAnswer(now + 8);
+  CHECK(time(nullptr) == now + 5 + 3 && count(logFrom(seq), "time set") == 2, "3 s off: set");
+  host::setWallClock(now + 100);
+  hub.timeAnswer(now + 8);
+  CHECK(time(nullptr) == now + 100, "the same good time answer again: not taken");
+  hub.timeAnswer(now + 7);
+  CHECK(time(nullptr) == now + 100, "an older one after a newer one: not taken (an old time is not taken again)");
+  host::setWallClock(0);
+  hub.timeAnswer(1600000000);
+  CHECK(time(nullptr) < 1700000000, "a time before 2023: refused");
+}
+
+static void testHubHello() {
+  secStart();
+  SimPhone o;
+  SimHub anyone;
+  anyone.at = addr6(9);
+  CHECK(pairFirst(o), "an owner pairs");
+  Answer a = anyone.hello();
+  CHECK(a.st == 200 && a.out == helloJson(), "a hello from anyone: the hello answer");
+  CHECK(hubLinkSeen && !hubOk() && hubWantsStatus && calls("checkInFast") == 1, "Thread to the hub seen, not proven, a status wanted, a fast check-in");
+  hubWantsStatus = false;
+  host::advanceMs(5000);
+  anyone.hello();
+  CHECK(calls("checkInFast") == 1 && !hubWantsStatus, "another hello 5 s later: no second check-in, no status asked");
+  host::advanceMs(15001);
+  anyone.hello();
+  CHECK(calls("checkInFast") == 2 && hubWantsStatus, "20 s after the first: both again");
+
+  secStart();
+  SimHub hub;
+  CHECK(pairFirst(o) && hubIn(o, hub), "an owner, the hub let in");
+  int fast = calls("checkInFast");
+  a = hub.ask(DG_COMMAND, std::string(40, 'x'));
+  CHECK(a.st == 401 && errOf(a.out) == "not paired" && !hubLinkSeen && !hubOk() && calls("checkInFast") == fast, "a bad frame: 401, nothing set, no check-in");
+  std::string frame = o.seal("/api/s", bootId);
+  a = hub.ask(DG_COMMAND, frame);
+  CHECK(a.st == 200 && num(o.open(frame, a.out), "me") == 1, "a sealed command with another phone's key: its answer");
+  CHECK(hubLinkSeen && !hubOk() && calls("checkInFast") == fast + 1, "Thread to the hub seen, not the hub");
+  a = hub.command("/api/s");
+  CHECK(a.st == 200 && num(a.out, "me") == 0 && hubOk(), "a command sealed with the hub's key: its answer, the hub heard");
+
+  secStart();
+  int c0 = chip().calls;
+  const char never[] = {'S', 'L', 'G', 'P', 'x', 'h', 'b'};
+  bool none = true;
+  for (char t : never) none = hub.raw(t, "{}").empty() && none;
+  char two[2] = {'H', 0};
+  char zero[1] = {'H'};
+  none = hubHeard(two, 2, hub.at).empty() && hubHeard(zero, 0, hub.at).empty() && none;
+  CHECK(none && chip().calls == c0 && !hubLinkSeen && !hubOk() && !hubWantsStatus, "types the hub never sends, 2 bytes, 0 bytes: nothing back, nothing changed");
+}
+
+static void testHubJoinAndRecovery() {
+  secStart();
+  SimPhone o, kid;
+  SimHub hub;
+  CHECK(pairFirst(o), "an owner pairs");
+  host::advanceMs(10001);
+  std::string dg = dgEncode(DG_ASK, 7, kid.body("Kid"));
+  uint32_t seq = logSeq;
+  std::vector<std::string> first = hubHeard(dg.data(), (int)dg.size(), hub.at);
+  Answer a = answerOf(first, DG_ASK);
+  CHECK(a.st == 200 && num(a.out, "wait") == 1 && kid.finish(a.out) && asksWaiting() == 1, "a Join request through the hub: the waiting answer");
+  CHECK(send(o, "/api/keys").out.find("\"code\":\"" + kid.code() + "\"") != std::string::npos, "with its code");
+  CHECK(calls("checkInFast") == 1, "and a fast check-in");
+  host::advanceMs(20000);
+  CHECK(hubHeard(dg.data(), (int)dg.size(), hub.at) == first && count(logFrom(seq), "asked to join") == 1 && asksWaiting() == 1,
+        "the same datagram again within 30 s: the same answer, no second request");
+  host::advanceMs(10001);
+  std::vector<std::string> later = hubHeard(dg.data(), (int)dg.size(), hub.at);
+  CHECK(!later.empty() && later != first, "after 30 s it is handled again");
+
+  SimPhone r;
+  recoverSetUp(o);
+  CHECK(hub.ask(DG_RECOVER_STATE, "").out == "{\"on\":0,\"step\":0,\"left\":0}" && calls("checkInFast") == 0, "Recovery's progress with none on: off, no fast check-in");
+  dg = dgEncode(DG_RECOVER, 9, r.body("Lost"));
+  first = hubHeard(dg.data(), (int)dg.size(), hub.at);
+  a = answerOf(first, DG_RECOVER);
+  CHECK(a.st == 200 && num(a.out, "recover") == 1 && jsonStr(a.out, "blindName") == "Blind 2" && r.finish(a.out), "a Recovery through the hub: people.h's answer");
+  CHECK(calls("checkInFast") == 1 && hubHeard(dg.data(), (int)dg.size(), hub.at) == first, "a fast check-in; sent again: the same answer");
+  a = hub.ask(DG_RECOVER_STATE, "");
+  CHECK(a.st == 200 && a.out == recoverStateJson() && num(a.out, "on") == 1 && calls("checkInFast") == 2, "its progress while it is on: a fast check-in each");
+}
+
+static void testHubPushes() {
+  Linked l;
+  secStart();
+  hubBegin();
+  tick();
+  std::vector<Sent> p = sentOf(DG_PUSH);
+  CHECK(p.size() == 1 && everyoneAddr(p[0].to) && p[0].dg.compare(0, 3, "S00") == 0, "the first tick on the network: one push, to everyone");
+  std::string j = p[0].dg.substr(3);
+  CHECK(j.find('\n') == std::string::npos, "no hub key yet: no proof");
+  CHECK(jsonStr(j, "id") == ctrlId() && jsonStr(j, "name") == "Blinds" && jsonStr(j, "fw") == FW_VERSION && jsonStr(j, "boot") == hexOf(bootId, 4),
+        "the id, name, firmware and boot id");
+  CHECK(num(j, "bn") == 1 && num(j, "sep") == 0 && num(j, "pct") == battPercent(3.9f) && num(j, "low") == 0 && num(j, "chg") == 0 && num(j, "src") == SRC_BATTERY &&
+            num(j, "closeUp") == 1 && num(j, "mv") == -1 && num(j, "own") == 0,
+        "the start count, the layout, the battery, the Power source, the close direction, no move, not owned");
+  std::vector<std::string> bl = items(rawOf(j, "b"));
+  CHECK(bl.size() == 3 && jsonStr(bl[1], "n") == "Blind 2" && num(bl[1], "ok") == 0 && rawOf(bl[1], "t") == "null" && num(bl[1], "st") == 0, "a row per blind");
+  ticks(4);
+  CHECK(sentOf(DG_PUSH).size() == 1, "no change: none for 4 s");
+  ticks(1);
+  CHECK(sentOf(DG_PUSH).size() == 2, "the next after 5 s with no hub");
+  CHECK(pairFirst(l.o) && hubIn(l.o, l.hub) && l.hub.command("/api/s").st == 200 && hubOk(), "the hub heard");
+  tick();
+  size_t n = sentOf(DG_PUSH).size();
+  uint32_t from = millis();
+  while (sentOf(DG_PUSH).size() == n && millis() - from < 700000) ticks(1);
+  CHECK(millis() - from == 600000, "with the hub there: the next after 10 minutes");
+  host::advanceMs(30000);
+  l.hub.hello();
+  n = sentOf(DG_PUSH).size();
+  tick();
+  CHECK(sentOf(DG_PUSH).size() == n + 1, "at once after a hello");
+
+  blind(0, 290);
+  tick();
+  n = sentOf(DG_PUSH).size();
+  tiltTo(0, -50);
+  tick();
+  CHECK(sentOf(DG_PUSH).size() == n + 1 && num(sentOf(DG_PUSH).back().dg.substr(3), "mv") == 0, "a blind moves: a push");
+  endsBy(60000);
+  tick();
+  n = sentOf(DG_PUSH).size();
+  lockedDo([] { strlcpy(cfg.name, "Den", sizeof cfg.name); });
+  tick();
+  CHECK(sentOf(DG_PUSH).size() == n + 1 && jsonStr(sentOf(DG_PUSH).back().dg.substr(3), "name") == "Den", "a name changes: a push");
+  int p0 = battPercent(vbatRest);
+  float v2 = vbatRest, v3 = vbatRest;
+  for (float v = vbatRest; v > 3.0f; v -= 0.001f) {
+    if (battPercent(v) == p0 - 2 && v2 == vbatRest) v2 = v;
+    if (battPercent(v) == p0 - 3) { v3 = v; break; }
+  }
+  n = sentOf(DG_PUSH).size();
+  lockedDo([&] { vbatRest = v2; });
+  tick();
+  CHECK(v2 < 3.9f && sentOf(DG_PUSH).size() == n, "the battery percent moves by 2: no push");
+  lockedDo([&] { vbatRest = v3; });
+  tick();
+  CHECK(v3 != 3.9f && sentOf(DG_PUSH).size() == n + 1 && num(sentOf(DG_PUSH).back().dg.substr(3), "pct") == p0 - 3, "by 3: a push with the new percent");
+}
+
+static void testHubPushProofs() {
+  Linked l;
+  linkStart(l);
+  ticks(1);
+  ticks(5);
+  std::vector<Sent> p = sentOf(DG_PUSH);
+  CHECK(p.size() == 2, "two pushes");
+  PushIn a = pushParse(p[0].dg.substr(3)), b = pushParse(p[1].dg.substr(3));
+  CHECK(a.n && b.n == a.n + 1 && b.mac.size() == 32 && p[1].dg == "S00" + b.json + "\n" + std::to_string(b.n) + "." + b.mac && b.json.back() == '}',
+        "with the hub's key: \\n count . proof after the JSON, the count one higher each push");
+  CHECK(proofOk(l.hub.link, Proof::CtlPush, bootId, a.json + std::to_string(a.n), a.mac) && proofOk(l.hub.link, Proof::CtlPush, bootId, b.json + std::to_string(b.n), b.mac),
+        "each proof good by the link key");
+  CHECK(l.hub.take(p[0].dg) == PushVerdict::Take && l.hub.take(p[1].dg) == PushVerdict::Take, "the hub's rule: each new push taken");
+  CHECK(l.hub.take(p[0].dg) == PushVerdict::Refuse, "an earlier one sent again: refused");
+  std::string old = p[1].dg;
+  motionRestart();
+  hubBegin();
+  ticks(1);
+  p = sentOf(DG_PUSH);
+  PushIn c = pushParse(p[0].dg.substr(3));
+  CHECK(p.size() == 1 && num(c.json, "bn") == num(a.json, "bn") + 1 && c.n == 1, "after a restart: the start count one higher, the push count from 1");
+  CHECK(l.hub.take(p[0].dg) == PushVerdict::Take, "and the first push taken");
+  CHECK(l.hub.take(old) == PushVerdict::Refuse, "a push recorded before the restart: refused (an old push is not taken again)");
+
+  chip().sendErr = ENETUNREACH;
+  uint32_t seq = logSeq;
+  ticks(60);
+  char want[60];
+  snprintf(want, sizeof want, "status to hub not sent (errno %d)", ENETUNREACH);
+  CHECK(count(logFrom(seq), want) == 3, "a send that fails: logged three times at most");
+}
+
+static void testHubWhere() {
+  secStart();
+  hubBegin();
+  tick();
+  CHECK(everyoneAddr(sentOf(DG_PUSH).back().to) && everyoneAddr(sentOf(DG_LOG).back().to), "before any hello: pushes and log lines to everyone");
+  SimHub hello;
+  hello.at = addr6(5);
+  hello.hello();
+  ticks(1);
+  CHECK(sameAddr(sentOf(DG_PUSH).back().to, hello.at), "after a hello: to where it came from");
+  host::advanceMs(1198000);
+  tick();
+  CHECK(sameAddr(sentOf(DG_PUSH).back().to, hello.at), "for 20 minutes");
+  host::advanceMs(6000);
+  tick();
+  CHECK(everyoneAddr(sentOf(DG_PUSH).back().to), "then to everyone again");
+
+  Linked l;
+  linkStart(l);
+  l.hub.hello(&hello.at);
+  CHECK(l.hub.command("/api/s").st == 200, "a hello from one address, then a proven message from the hub's");
+  tick();
+  CHECK(sameAddr(sentOf(DG_PUSH).back().to, l.hub.at) && sameAddr(sentOf(DG_LOG).back().to, l.hub.at), "pushes and log lines to the hub's address");
+  host::advanceMs(1199000);
+  tick();
+  CHECK(sameAddr(sentOf(DG_PUSH).back().to, l.hub.at), "for 20 minutes");
+  host::advanceMs(6000);
+  tick();
+  CHECK(everyoneAddr(sentOf(DG_PUSH).back().to), "then back to everyone");
+
+  secStart();
+  hubBegin();
+  for (int i = 0; i < 5; i++) event("early %d", i);
+  uint32_t first = logSeq;
+  tick();
+  std::vector<Sent> lines = sentOf(DG_LOG);
+  bool inOrder = lines.size() == 3;
+  for (size_t k = 0; inOrder && k < 3; k++) inOrder = lines[k].dg == "L00" + std::string(logLines[k % LOG_N].c_str());
+  CHECK(first == 5 && inOrder && has(lines[0].dg, "early 0") && has(lines[2].dg, "early 2"), "log lines: three a tick, oldest first, L00 and the line");
+  for (int i = 0; i < 70; i++) event("line %d", i);
+  chip().sent.clear();
+  tick();
+  lines = sentOf(DG_LOG);
+  uint32_t from = logSeq - LOG_N;
+  CHECK(lines.size() == 3 && lines[0].dg == "L00" + std::string(logLines[from % LOG_N].c_str()), "after more than 60 unsent lines: only the newest 60, from the oldest of them");
+}
+
+static void testHubTick() {
+  secStart();
+  ticks(100);
+  CHECK(chip().calls == 0, "before hubBegin(): no call on the chip at all");
+  hubBegin();
+  CHECK(calls("listen") == 1 && calls("join") == 0 && (host::flashBlob("blinds", "bootn") == std::vector<uint8_t>{1, 0, 0, 0}), "hubBegin: listen once, no network saved: no join, the start count 1");
+  saveNet();
+  motionRestart();
+  hubBegin();
+  CHECK(calls("listen") == 1 && calls("join") == 1 && chip().joinedDs == strOf(NET) && (host::flashBlob("blinds", "bootn") == std::vector<uint8_t>{2, 0, 0, 0}),
+        "the next start: the start count 2, the saved network joined");
+
+  uint32_t seq = logSeq;
+  tick();
+  tick();
+  chip().th.role = 3;
+  tick();
+  tick();
+  chip().th.role = 9;
+  tick();
+  CHECK(count(logFrom(seq), "Thread: joined (child)") == 1 && count(logFrom(seq), "Thread: router") == 1 && count(logFrom(seq), "Thread: ?") == 1,
+        "a role change is logged once, by name");
+
+  chip().th.role = 1;
+  chip().sent.clear();
+  int joins = calls("join");
+  while (millis() < 60000) ticks(1);
+  CHECK(calls("join") == joins && chip().sent.empty(), "off the network: no push, no log line");
+  ticks(2);
+  CHECK(calls("join") == joins + 1, "and the network joined again after 60 s");
+  ticks(30);
+  CHECK(calls("join") == joins + 1, "not again for a minute");
+  ticks(31);
+  CHECK(calls("join") == joins + 2 && chip().sent.empty(), "then again");
+
+  Linked l;
+  linkStart(l);
+  saveNet();
+  homes = 1;
+  seq = logSeq;
+  CHECK(l.hub.command("/api/s").st == 200, "in a Matter home, the hub heard");
+  joins = calls("join");
+  tick();
+  CHECK(calls("leaveHomes") == 1 && has(logFrom(seq), "left the home (the Tilt Hub shows these blinds now)"), "the homes left, logged");
+  ticks(2);
+  CHECK(calls("join") == joins, "the network not joined yet");
+  ticks(1);
+  CHECK(calls("join") == joins + 1, "joined again 3 s later");
+  ticks(20);
+  CHECK(calls("leaveHomes") == 1 && calls("join") == joins + 1, "never a second time");
+
+  secStart();
+  hubBegin();
+  ticks(59);
+  CHECK(calls("openCommissioning") == 0, "not owned, no hub: no window in the first minute");
+  ticks(2);
+  CHECK(calls("openCommissioning") == 1, "then commissioning opened");
+  ticks(30);
+  CHECK(calls("openCommissioning") == 1, "not again within a minute");
+  ticks(31);
+  CHECK(calls("openCommissioning") == 2 && calls("closeCommissioning") == 0, "once a minute");
+  SimPhone o;
+  SimHub hub;
+  CHECK(pairFirst(o) && hubIn(o, hub) && hub.command("/api/s").st == 200, "an owner, the hub heard");
+  tick();
+  CHECK(calls("closeCommissioning") == 1, "with the hub heard: commissioning closed");
+  ticks(60);
+  CHECK(calls("closeCommissioning") == 1, "not again within a minute");
+  ticks(2);
+  CHECK(calls("closeCommissioning") == 2 && calls("openCommissioning") == 2, "once a minute, never opened again");
+}
+
+static void testHubThreadFacts() {
+  secStart();
+  chip().th = {3, 25, -48, 0x6c00};
+  CHECK(hubThreadJson() == "{\"role\":3,\"ch\":25,\"parentRssi\":-48,\"rloc\":27648,\"hub\":0}", "hubThreadJson: the chip's role, channel, RSSI and RLOC, hub 0");
+  SimPhone o;
+  SimHub hub;
+  CHECK(pairFirst(o) && hubIn(o, hub) && hub.command("/api/s").st == 200, "the hub heard");
+  CHECK(hubThreadJson() == "{\"role\":3,\"ch\":25,\"parentRssi\":-48,\"rloc\":27648,\"hub\":1}", "hub 1");
+}
+
+// A firmware file through the hub: image | signature (64) | "TILTSIG1", the image's hash and signature wire/fw_sig.json's.
+static std::string fwFile(const std::vector<uint8_t> &sig) {
+  std::string f;
+  for (int i = 0; i < 300; i++) f += (char)(i * 7);
+  return f + std::string(sig.begin(), sig.end()) + "TILTSIG1";
+}
+static Answer sendFile(SimHub &hub, const std::string &f) {
+  for (size_t off = 0; off < f.size(); off += 100) {
+    Answer a = hub.piece((uint32_t)off, f.substr(off, 100));
+    if (a.st != 200) return a;
+  }
+  return hub.end();
+}
+static void testHubUpdate() {
+  std::string v = readFile(wireDir + "/fw_sig.json");
+  std::vector<uint8_t> hash = bytesOf(linkJsonStr(v, "hash")), sig = bytesOf(linkJsonStr(v, "sig"));
+  Linked l;
+  linkStart(l, false);
+  host::setWallClock(1795370000);
+  long ep = 1795370000;
+  auto spec = [&](size_t size) { return std::to_string(size) + "@" + std::to_string(++ep); };
+  std::string f = fwFile(sig);
+  CHECK(send(l.o, "/api/otaopen").out == OK, "the owner allows updates");
+  CHECK(l.hub.begin(spec(f.size()), std::string(32, 'a')).out == "{\"err\":\"not from the Tilt Hub\"}", "before a hub key: 403 not from the Tilt Hub");
+  CHECK(hubIn(l.o, l.hub), "the hub let in, its key marked");
+  std::string sp = spec(f.size()), bent = l.hub.proofOf(Proof::HubOta, sp);
+  bent[0] = bent[0] == 'a' ? 'b' : 'a';
+  Answer a = l.hub.begin(sp, bent), b = l.hub.ask(DG_BEGIN, spec(f.size()));
+  CHECK(a.st == 403 && errOf(a.out) == "not from the Tilt Hub" && b.st == 403 && errOf(b.out) == "not from the Tilt Hub", "a bad proof, no proof: 403 not from the Tilt Hub");
+  CHECK(!hubOtaRx.going() && !hubOk() && !chip().radioOn, "nothing opened");
+
+  blind(0, 290);
+  tiltTo(0, -50);
+  a = l.hub.begin(spec(f.size()));
+  CHECK(a.st == 200 && a.out == "0", "a begin with the hub's proof, inside the owner's 5 minutes: 200");
+  CHECK(!moving() && chip().radioOn && calls("listenAlways") == 1 && hubOk(), "the blinds stopped, the radio on, the hub heard");
+  SimHub other;
+  other.at = addr6(7);
+  CHECK(l.hub.piece(0, f.substr(0, 100), &other.at).st == 409 && l.hub.end(&other.at).st == 409, "a piece and the end from another address: 409");
+  memcpy(chip().sink.sha, hash.data(), 32);
+  std::string badSig = fwFile(sig);
+  badSig[300 + 5] ^= 1;
+  a = sendFile(l.hub, badSig);
+  CHECK(a.st == 403 && errOf(a.out) == "the file's signature is not valid" && !host::slots().bootOther && !restartSoon, "one byte of the signature changed: 403, nothing set");
+  CHECK(l.hub.piece(0, "abcde").st == 409, "a piece with no update going: 409");
+
+  CHECK(l.hub.begin(spec(f.size())).st == 200, "another begin");
+  a = sendFile(l.hub, f);
+  CHECK(a.st == 200 && a.out == "{\"ok\":1}" && chip().sink.written == f.substr(0, 300), "the whole file, fw_sig.json's hash and signature: 200");
+  CHECK(host::slots().bootOther && restartSoon && !chip().radioOn, "the other slot set to start, a restart soon, the radio back to sleeping");
+  Answer again = l.hub.end();
+  CHECK(again.st == 200 && again.out == a.out, "the end sent again after it finished: the same answer");
+  restartSoon = false;
+  host::slots().bootOther = false;
+
+  host::advanceMs(1000);
+  CHECK(l.hub.begin(spec(f.size())).st == 200 && l.hub.piece(0, f.substr(0, 100)).st == 200 && hubOtaBusy(), "a begin and a piece");
+  uint32_t seq = logSeq;
+  host::advanceMs(30001);
+  tick();
+  CHECK(hubOtaRx.going() && chip().radioOn, "nothing for 30 s: still open until the hub task looks");
+  hubHeard(nullptr, 0, l.hub.at);
+  CHECK(!hubOtaRx.going() && !hubOtaBusy() && !chip().radioOn && has(logFrom(seq), "update through the hub stopped (nothing came for 30 s)"),
+        "stopped at the next hubHeard: the radio back to sleeping, the log line");
+
+  Linked m;
+  linkStart(m);
+  host::setWallClock(1795370000);
+  a = m.hub.begin(std::to_string(f.size()) + "@1795370001");
+  CHECK(a.st == 403 && errOf(a.out).rfind("updates are locked", 0) == 0 && !hubOtaRx.going(), "a good proof but no window: 403 updates are locked, nothing opened");
+  CHECK(send(m.o, "/api/otaopen").out == OK, "the owner allows updates");
+  host::advanceMs(OTA_WINDOW_MS + 1000);
+  a = m.hub.begin(std::to_string(f.size()) + "@1795370400");
+  CHECK(a.st == 403 && errOf(a.out).rfind("updates are locked", 0) == 0 && !hubOtaRx.going(), "5 minutes and 1 s after /api/otaopen: updates are locked");
+}
+
+// ---- the eight commands of the hub link
+static void testHomeCommand() {
   Room r;
   roomStart(r);
-  const char *paths[] = {"/api/home?b=0&lift=5000", "/api/backup", "/api/hubjoin", "/api/swapfw", "/api/hubkey", "/api/hubnet", "/api/factory", "/api/restore"};
-  int before = standIns;
-  bool all = true;
-  for (const char *p : paths) all = send(r.o, p).out == OK && all;
-  CHECK(all && standIns == before + 8, "the eight hub-link routes reach their stand-in handlers (their bodies: #266)");
+  CHECK(send(r.o, "/api/home?b=0&lift=5000").out == OK && movingPort(0) && near(bs[0].target, tiltOfHomeLift(5000, cfg.closeUp), 0.01) && !movingPort(1),
+        "/api/home for one blind: it moves to the tilt for that lift");
+  endsBy(60000);
+  CHECK(send(r.g, "/api/home?b=all&lift=10000").out == OK && near(bs[0].target, 100, 0.01) && near(bs[1].target, 100, 0.01) && near(bs[2].target, 100, 0.01),
+        "all blinds, as a Guest (the hub): closed");
+  endsBy(60000);
+  CHECK(send(r.o, "/api/home?lift=0").out == OK && near(bs[0].target, 0, 0.01), "no b: all blinds");
+  endsBy(60000);
+  CHECK(send(r.o, "/api/home?b=1&lift=10001").out == refused("bad tilt") && noMotorOn(), "a bad lift: bad tilt");
+  lockedDo([] { vbatRest = 3.30f; });
+  CHECK(send(r.o, "/api/home?b=1&lift=3000").out == refused("battery too low") && noMotorOn(), "under the Motor cut-off: refused with the reason");
+  lockedDo([] { vbatRest = 3.9f; });
 }
+
+static void testHubNetwork() {
+  Room r;
+  roomStart(r);
+  CHECK(!hubJoined() && send(r.o, "/api/hubnet").out == refused("no Tilt Hub network"), "no network saved: not joined, /api/hubnet fails");
+  uint32_t seq = logSeq;
+  CHECK(send(r.o, std::string("/api/hubjoin?ds=") + NET).out == OK, "/api/hubjoin with a good network: ok");
+  CHECK(host::flashBlob("blinds", "hubds") == bytesOf(NET) && calls("join") == 1 && chip().joinedDs == strOf(NET) && has(logFrom(seq), "Tilt Hub network saved"),
+        "it is saved and joined");
+  CHECK(hubJoined(), "hubJoined() follows");
+  CHECK(jsonStr(send(r.o, "/api/hubnet").out, "ds") == NET, "/api/hubnet gives it back");
+  std::string flash = flashNow();
+  const std::string bad[] = {std::string(38, 'a'), std::string(510, 'a'), std::string(41, 'a'), std::string(40, 'g')};
+  bool all = true;
+  for (const std::string &b : bad) all = send(r.o, "/api/hubjoin?ds=" + b).out == refused("bad network") && all;
+  CHECK(all && flashNow() == flash && calls("join") == 1, "too short, too long, odd, not hex: bad network, nothing saved");
+}
+
+static void testHubKeyCommand() {
+  Room r;
+  roomStart(r);
+  SimPhone w;
+  CHECK(askJoin(w, "Kid"), "a phone asks to join");
+  std::string flash = flashNow();
+  CHECK(send(r.o, "/api/hubkey?cid=0011223344556677").out == refused("no such key") && send(r.o, "/api/hubkey?cid=" + w.cidHex()).out == refused("no such key") &&
+            send(r.o, "/api/hubkey?cid=xyz").out == refused("bad id"),
+        "an unknown id, a Join request's id, bad hex: refused");
+  CHECK(!hubKeySet && hubSlot() < 0 && flashNow() == flash && hubMac("x") == "", "and nothing changed");
+  uint32_t seq = logSeq;
+  CHECK(send(r.o, "/api/hubkey?cid=" + r.g.cidHex()).out == OK && hubSlot() == slotOf(r.g) && has(logFrom(seq), "Tilt Hub key marked"), "a paired phone's id: marked");
+  CHECK(host::flashBlob("blinds", "hubkey") == std::vector<uint8_t>(r.g.cid, r.g.cid + 8) && hubMac("x").size() == 32, "kept in flash, and proofs start");
+}
+
+static void testBackupRestore() {
+  Room r;
+  roomStart(r);
+  SimPhone o2;
+  const char *sets[] = {"name&v=Den", "closeUp&v=0", "par&v=0", "tz&v=MST7&n=America%2FDenver", "b1.speed&v=70", "b2.name&v=Right", "b0.fav&v=-20",
+                        "tune.grace&v=4000", "tune.max&v=90", "hksep&v=1", "loc&v=41.88%2C-87.63"};
+  bool ok = true;
+  for (const char *k : sets) ok = send(r.o, std::string("/api/set?k=") + k).out == OK && ok;
+  ok = send(r.o, "/api/sched?i=3&on=1&days=62&mask=5&min=420&tilt=-40&kind=3&off=10&ramp=5&gid=77").out == OK && ok;
+  restartSoon = false;
+  lockedDo([] { strlcpy(cfg.ssid, "HomeNet", sizeof cfg.ssid); strlcpy(cfg.pass, "hunter22", sizeof cfg.pass); syncMode = 1; pwmSaved = 5; });
+  CHECK(ok, "a board with other settings, a Schedule, tuning and switches");
+  Answer b = send(r.o, "/api/backup");
+  std::string d = jsonStr(b.out, "d"), cv = rawOf(b.out, "cv");
+  CHECK(num(b.out, "ok") == 1 && !cv.empty() && cv.find_first_not_of("0123456789") == std::string::npos, "/api/backup: cv a number, as the hub reads it");
+  CHECK(d.size() % 2 == 0 && d.size() / 2 <= 2048 && strOf(d).compare(0, 3, "TB1") == 0, "d: hex, under 2048 bytes, as the hub reads it");
+  CHECK(strOf(d).find("HomeNet") == std::string::npos && strOf(d).find("hunter22") == std::string::npos, "no Wi-Fi fields in the blob");
+  Settings want = cfg;
+  memset(want.ssid, 0, sizeof want.ssid); memset(want.pass, 0, sizeof want.pass);
+  Tune wantT = tune;
+  SchedExtra wantX = sx;
+  uint8_t sw[4] = {syncMode, parMode, hkSeparate, pwmSaved};
+  CHECK(send(r.o, "/api/reset?what=all").out == OK, "then everything reset");
+  lockedDo([] { tune.graceMs = 1; syncMode = 0; parMode = 1; hkSeparate = 0; pwmSaved = 0; memset(&sx, 0, sizeof sx); });
+  bool pieces = true;
+  for (size_t o = 0; o < d.size(); o += 600) {
+    bool last = o + 600 >= d.size();
+    pieces = send(r.o, "/api/restore?o=" + std::to_string(o / 2) + "&d=" + d.substr(o, 600) + (last ? "&end=1" : "")).out == OK && pieces;
+  }
+  CHECK(pieces && !memcmp(&cfg, &want, sizeof cfg) && !memcmp(&tune, &wantT, sizeof tune) && !memcmp(&sx, &wantX, sizeof sx), "restored in pieces: every setting, Mark, Schedule and tuning value back");
+  uint8_t now[4] = {syncMode, parMode, hkSeparate, pwmSaved};
+  CHECK(!memcmp(now, sw, 4) && rawOf(send(r.o, "/api/backup").out, "cv") == cv, "the switches back, cv equal");
+  motionRestart();
+  CHECK(!strcmp(cfg.name, "Den") && tune.graceMs == 4000 && sx.x[3].gid == 77 && hkSeparate == 1 && pwmSaved == 5, "and kept in flash");
+
+  // Refused: nothing changes (settings, tuning, Schedules and flash byte for byte).
+  Room q;
+  roomStart(q);
+  std::string good = jsonStr(send(q.o, "/api/backup").out, "d"), blob = strOf(good);
+  auto hexOfS = [](const std::string &s) { return hexOf((const uint8_t *)s.data(), (int)s.size()); };
+  std::string magic = blob, size = blob.substr(0, blob.size() - 1), zone = blob;
+  magic[2] = '2';
+  memset(&zone[9 + offsetof(Settings, tz)], 'x', sizeof cfg.tz);
+  Settings c0 = cfg;
+  Tune t0 = tune;
+  SchedExtra x0 = sx;
+  std::string f0 = flashNow();
+  struct { std::string cmd, why; } cases[] = {
+      {"/api/restore?o=0&end=1&d=" + hexOfS(magic), "not a Tilt backup"},
+      {"/api/restore?o=0&end=1&d=" + hexOfS(size), "this backup is from a different firmware"},
+      {"/api/restore?o=0&end=1&d=" + hexOfS(zone), "bad time zone"},
+      {"/api/restore?o=5&d=00", "pieces out of order"},
+      {"/api/restore?o=0&d=zz", "bad piece"},
+      {"/api/restore?o=0&d=" + std::string(2050 * 2, 'a'), "pieces out of order"}};
+  bool all = true;
+  for (auto &c : cases) {
+    std::string out = send(q.o, c.cmd).out;
+    if (out != refused(c.why.c_str())) { all = false; printf("  %s: %s\n", c.cmd.substr(0, 40).c_str(), out.c_str()); }
+  }
+  CHECK(all && !memcmp(&cfg, &c0, sizeof cfg) && !memcmp(&tune, &t0, sizeof tune) && !memcmp(&sx, &x0, sizeof sx) && flashNow() == f0,
+        "a refused backup (wrong magic, wrong size, a bad time zone, pieces out of order, bad hex, over 2048 bytes): the error, nothing changed");
+
+  // Another Schedule in a slot: that slot's Light trigger latch cleared, the others kept. Names kept as typed, ended.
+  Settings named = cfg;
+  memset(named.b[1].name, 'y', sizeof named.b[1].name);           // not ended
+  strlcpy(named.name, "Caf\xC3\xA9 \"East\"", sizeof named.name);
+  SchedExtra other = sx;
+  other.x[2].gid = 999;
+  other.x[2].kind = 3;
+  other.x[4].gid = 6;
+  other.x[4].kind = 3;
+  std::string in = blob;
+  memcpy(&in[9], &named, sizeof named);
+  memcpy(&in[9 + sizeof cfg + sizeof tune], &other, sizeof other);
+  lockedDo([] { sx.x[2].gid = 5; sx.x[2].kind = 3; sx.x[4].gid = 6; sx.x[4].kind = 3; lite.l[2].day = 20261123; lite.l[4].day = 20261123; });
+  CHECK(send(q.o, "/api/restore?o=0&end=1&d=" + hexOfS(in)).out == OK, "a backup with another Schedule in slot 3");
+  CHECK(lite.l[2].day == 0 && lite.l[4].day == 20261123, "that slot's Light trigger latch cleared, the others kept");
+  CHECK(!strcmp(cfg.name, "Caf\xC3\xA9 \"East\"") && strlen(cfg.b[1].name) == sizeof cfg.b[1].name - 1, "names kept as typed, every string ended");
+}
+
+static void testFactory() {
+  Linked l;
+  linkStart(l);
+  CHECK(send(l.o, "/api/factory").out == refused("add sure=yes") && chip().sent.empty() && calls("eraseAndRestart") == 0, "/api/factory without sure=yes: fails, nothing sent");
+  CHECK(l.hub.command("/api/s").st == 200, "the hub heard");
+  chip().sent.clear();
+  uint32_t seq = logSeq;
+  CHECK(send(l.o, "/api/factory?sure=yes").out == OK && has(logFrom(seq), "factory reset"), "with sure=yes: the answer, logged");
+  std::vector<Sent> g = sentOf(DG_BYE);
+  CHECK(g.size() == 1 && sameAddr(g[0].to, l.hub.at) && g[0].dg.compare(0, 3, "G00") == 0 && proofOk(l.hub.link, Proof::CtlBye, bootId, "", g[0].dg.substr(3)),
+        "one goodbye to the hub, with a good proof");
+  CHECK(calls("eraseAndRestart") == 1, "and the wipe asked");
+  blind(0, 290);
+  tiltTo(0, -50);
+  run(200);
+  int before = host::restarts();
+  bool restarted = false;
+  try { factoryWipe(); } catch (host::Restarted &) { restarted = true; }
+  CHECK(restarted && host::restarts() == before + 1, "factoryWipe: a restart");
+  int duty = 0;
+  CHECK(host::board().flash.empty(), "flash empty");
+  CHECK(!host::enHigh(0) && !host::enHigh(1) && !host::enHigh(2) && host::motorDir(0, &duty) == 0, "every motor off, its driver asleep");
+
+  Linked m;
+  linkStart(m);
+  CHECK(send(m.o, "/api/factory?sure=yes").out == OK && sentOf(DG_BYE).empty() && calls("eraseAndRestart") == 1, "with no hub heard: no goodbye");
+}
+
+static void testSwapFw() {
+  Room r;
+  roomStart(r);
+  CHECK(send(r.o, "/api/swapfw").out == refused("no other firmware") && !restartSoon, "no firmware in the other slot: no other firmware");
+  host::slots().otherHasFirmware = true;
+  host::slots().refuseSwitch = true;
+  CHECK(send(r.o, "/api/swapfw").out == refused("could not switch") && !restartSoon, "a switch refused: could not switch");
+  host::slots().refuseSwitch = false;
+  uint32_t seq = logSeq;
+  CHECK(send(r.o, "/api/swapfw").out == "{\"ok\":1,\"fw\":\"2.2.9\"}" && restartSoon && host::slots().bootOther, "another firmware there: its version, a restart soon");
+  CHECK(has(logFrom(seq), "switching to the other firmware (2.2.9)"), "the log line");
+  restartSoon = false;
+  host::slots().otherHasFirmware = host::slots().bootOther = false;
+}
+
+static void testLongAnswers() {
+  Linked l;
+  linkStart(l);
+  std::string frame = l.hub.key.seal("/api/backup", bootId);
+  std::vector<std::string> dgs = l.hub.raw(DG_COMMAND, frame);
+  Answer a = answerOf(dgs, DG_COMMAND);
+  std::string direct = send(l.o, "/api/backup").out;
+  CHECK(dgs.size() > 1 && dgs[0][0] == DG_PIECES && a.st == 200 && l.hub.key.open(frame, a.out) == direct,
+        "a sealed /api/backup through the hub: # pieces that PieceJoin joins to the same answer");
+}
+
+// hubStatusJson of a board put in wire/push.json's state: the fixture's keys in its order, and its values but for the
+// three that follow the firmware and this start (fw, boot, cv).
+static void testPushFixture() {
+  Room r;
+  roomStart(r);
+  const uint8_t mac[6] = {0x60, 0x55, 0xF9, 0xAA, 0xBB, 0x0C};
+  host::setMac(mac);
+  uint32_t six = 6;
+  host::putFlashBlob("blinds", "bootn", &six, sizeof six);
+  hubBegin();
+  const char *sets[] = {"name&v=Den%20%22Caf%C3%A9%22", "hksep&v=1", "b0.name&v=Left", "b1.name&v=Middle", "b1.hid&v=1", "b2.name&v=Right"};
+  bool ok = true;
+  for (const char *k : sets) ok = send(r.o, std::string("/api/set?k=") + k).out == OK && ok;
+  restartSoon = false;
+  host::unplug(1);
+  lockedDo([] { cfg.b[1].up = cfg.b[1].open = cfg.b[1].down = NAN; });
+  pulseRead(1);
+  blind(0, 252.2f);
+  blind(2, 20);
+  lockedDo([] { movesStalled[2] = 2; vin = 4.3f; powered = true; sx.lat = 41.88f; sx.lon = -87.63f; });
+  host::setWallClock(localAt(2026, 11, 23, 2, 0, 0));
+  tiltTo(0, -50);
+  std::string got;
+  lockedDo([&] { got = hubStatusJson(64); });
+  std::string fix = readFile(wireDir + "/push.json");
+  CHECK(ok && topKeys(got) == topKeys(fix) && !topKeys(fix).empty(), "hubStatusJson: wire/push.json's keys, in its order");
+  bool same = true;
+  walkTop(fix, [&](const std::string &k, size_t) {
+    if (k == "fw" || k == "boot" || k == "cv") return;
+    if (rawOf(got, k.c_str()) != rawOf(fix, k.c_str())) { same = false; printf("  %s: %s, push.json %s\n", k.c_str(), rawOf(got, k.c_str()).c_str(), rawOf(fix, k.c_str()).c_str()); }
+  });
+  CHECK(same, "and its values, but fw, boot and cv");
+  CHECK(jsonStr(got, "fw") == FW_VERSION && jsonStr(got, "boot") == hexOf(bootId, 4), "fw and boot: this firmware's and this start's");
+  endsBy(60000);
+}
+
+// ---- every route has a test: each path in routes[] was sent to its handler by a phone that may send it
 static void checkEveryRoute() {
   std::string left;
   for (int i = 0; i < routeCount; i++) if (!reached.count(routes[i].uri)) left += std::string(" ") + routes[i].uri;
@@ -3340,7 +4141,23 @@ int main(int argc, char **argv) {
   testSchedSlotLatch();
   testPowerSourceAndPanel();
   testScenes();
-  testHubRoutesReachStandIns();
+  testHubTime();
+  testHubHello();
+  testHubJoinAndRecovery();
+  testHubPushes();
+  testHubPushProofs();
+  testHubWhere();
+  testHubTick();
+  testHubThreadFacts();
+  testHubUpdate();
+  testHomeCommand();
+  testHubNetwork();
+  testHubKeyCommand();
+  testBackupRestore();
+  testFactory();
+  testSwapFw();
+  testLongAnswers();
+  testPushFixture();
   checkEveryRoute();
   failed += host::takeFaults();
   printf("%d passed, %d failed\n", passed, failed);

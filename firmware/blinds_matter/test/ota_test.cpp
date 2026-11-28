@@ -64,7 +64,7 @@ struct FakeSink : OtaSink {
   std::string image, running, calls;             // calls: what was asked of it, in order
   std::vector<std::string> events;
   std::set<std::string> signedPairs;
-  bool patching = false, failOpen = false, failPatchFinish = false, booted = false, restart = false, radioOn = false;
+  bool patching = false, failOpen = false, failPatchFinish = false, failFinalize = false, booted = false, restart = false, radioOn = false;
   bool open() override { calls += "open "; image.clear(); return !failOpen; }
   bool openPatch() override { calls += "patch "; patching = true; return true; }
   bool write(const uint8_t *b, size_t n) override { image.append((const char *)b, n); return true; }
@@ -72,7 +72,7 @@ struct FakeSink : OtaSink {
   void closePatch() override { calls += "closepatch "; patching = false; }
   void hash(uint8_t o[32]) override { sha256(image, o); }
   bool verify(const uint8_t h[32], const uint8_t sig[64]) override { return signedPairs.count(hex(h, 32) + " " + hex(sig, 64)) > 0; }
-  bool finalize() override { calls += "finalize "; return true; }
+  bool finalize() override { calls += "finalize "; return !failFinalize; }
   bool newVersion(std::string &v) override {
     if (image.size() < 80 || (uint8_t)image[32] != 0x32 || (uint8_t)image[35] != 0xAB) return false;   // the app description
     v = std::string(image.c_str() + 48);
@@ -175,6 +175,8 @@ static void refused() {
     CHECK(!strcmp(e.status, "403") && e.out.find("older") != std::string::npos && !s.booted && s.logged("2.2.0 is older than 2.3.0"), "a signed but older firmware is refused"); }
   { FakeSink s = fresh(); OtaReply e = sendFile(s, f, "x", "2.4.0");
     CHECK(!strcmp(e.status, "200") && s.booted, "the same version again is taken"); }
+  { FakeSink s = fresh(); s.failFinalize = true; OtaReply e = sendFile(s, f);
+    CHECK(!strcmp(e.status, "500") && e.out == "{\"err\":\"the file was not accepted\"}" && !s.booted && !s.restart, "a signed file the flash does not accept: 500, not set to start"); }
   { FakeSink s = fresh(); std::string g = f; g[32] = 0;               // signed, but no app description in it
     s.signedPairs.clear(); uint8_t h[32]; sha256(g.substr(0, g.size() - 72), h);
     s.signedPairs.insert(hex(h, 32) + " " + hex((const uint8_t *)g.data() + g.size() - 72, 64));

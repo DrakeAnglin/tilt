@@ -1023,6 +1023,18 @@ int main() {
   CHECK(!fixCfg.empty(), "wire/cfg.json is there");
   CHECK(cfgJson(FIX) == fixCfg, "/api/cfg matches wire/cfg.json byte for byte");
   if (cfgJson(FIX) != fixCfg) printf("  got: %s\n", cfgJson(FIX).c_str());
+  // The status push and the hello: the bodies the Tilt Hub takes apart (its reading tests use the same files, #275)
+  {
+    const WirePushBlind pb[3] = {{"Left", 0, 1, 42.3f, -50, 1, 0}, {"Middle", 1, 0, NAN, NAN, 0, 0}, {"Right", 0, 1, -100, NAN, 0, 2}};
+    const WirePush push = {"6055f9aabb0c", "Den \"Caf\xC3\xA9\"", "2.3.0", "a1b2c3d4", 7, 1, 64, 0, 1, SRC_USB, 1, 0, 3735928559u, 1, pb, 3};
+    std::string fixPush = readFile("wire/push.json");
+    CHECK(!fixPush.empty() && statusPushJson(push) == fixPush, "the status push matches wire/push.json byte for byte");
+    if (statusPushJson(push) != fixPush) printf("  got: %s\n", statusPushJson(push).c_str());
+    const WireHello hello = {"6055f9aabb0c", "Den \"Caf\xC3\xA9\"", "2.3.0", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "a1b2c3d4", 1, 0, 1, 1};
+    std::string fixHello = readFile("wire/hello.json");
+    CHECK(!fixHello.empty() && ctrlHelloJson(hello) == fixHello, "the hello matches wire/hello.json byte for byte");
+    if (ctrlHelloJson(hello) != fixHello) printf("  got: %s\n", ctrlHelloJson(hello).c_str());
+  }
   // /api/s, one blind each: a set-up PWM blind, a blind whose sensor was never burned to PWM ("an":1), an empty port,
   // and one not checked yet since a restart (no "an" until it has been seen)
   {

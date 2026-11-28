@@ -27,7 +27,7 @@
 #include "ble.h"
 #include "home_code.h"
 #include "home_view.h"
-#include "hub_link.h"
+#include "hub_chip.h"
 #include <app/server/CommissioningWindowManager.h>
 
 static const char *TAG = "blinds";

@@ -1,7 +1,9 @@
 // Tests for main/ctrl_link.h (the hub's link to one controller), run on the Mac: tools/firmware_tests.sh. A fake
-// controller answers the way blinds_matter/main/sec.h secDo does: a hello with its boot id, and sealed commands whose
+// controller answers the way blinds_matter/main/sec.h secDo does: a hello with its boot id (built by the controller's
+// own wire.h ctrlHelloJson), and sealed commands whose
 // counter must rise (409 stale otherwise, 401 for a key it does not know).
 #include "../main/ctrl_link.h"
+#include "wire.h"                                // the controller's hello (blinds_matter/main)
 #include <atomic>
 #include <cstdio>
 #include <set>
@@ -25,9 +27,10 @@ struct FakeController : LinkSeam {
   void restart() { std::lock_guard<std::mutex> l(m); bootId[0]++; last = 0; }
   int ask(char type, const std::string &payload, std::string &ans) override {
     std::lock_guard<std::mutex> l(m);
-    if (type == DG_HELLO) {                      // as web.h helloJson: the name comes before the boot id
+    if (type == DG_HELLO) {                      // the controller's own builder (wire.h, as web.h helloJson)
       hellos++;
-      ans = "{\"id\":\"a0b1c2d3e4f5\",\"name\":\"" + name + "\",\"fw\":\"2.3.0\",\"boot\":\"" + hexOf(bootId, 4) + "\",\"owned\":1}";
+      std::string boot = hexOf(bootId, 4);
+      ans = ctrlHelloJson({"a0b1c2d3e4f5", name.c_str(), "2.3.0", "", boot.c_str(), 1, 0, 1, LINK_PROTO});
       return 200;
     }
     if (type != DG_COMMAND) return 400;

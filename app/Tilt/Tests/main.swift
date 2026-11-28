@@ -1049,11 +1049,14 @@ for how in [Secure.Joining.first, .ask, .recover] {
 }
 check(Secure.Joining.first.rawValue == "/x/pair" && Secure.Joining.ask.rawValue == "/x/ask" && Secure.Joining.recover.rawValue == "/x/recover", "the three ways in")
 
-// hello and recovery
-let helloJSON = #"{"id":"aa11","name":"Den","fw":"2.3.0","boot":"a1b2c3d4","owned":1,"net":"thread","hub":1}"#
-let gotHello = try await Secure.hello("h") { host, path, body in (host == "h" && path == "/x/hello" && body == nil ? 200 : 500, Data(helloJSON.utf8)) }
-check(gotHello.id == "aa11" && gotHello.boot == "a1b2c3d4" && gotHello.net == "thread" && gotHello.img == nil, "a controller's hello decodes")
-check(await thrown { try await Secure.hello("h") { _, _, _ in (404, Data(helloJSON.utf8)) } } == "That is not a Tilt controller.", "a 404 hello: not a Tilt controller")
+// hello and recovery: the controller's hello is the shared fixture (wire/hello.json, made by its builder in wire.h)
+let helloData = try Data(contentsOf: wireDir.appendingPathComponent("hello.json"))
+let gotHello = try await Secure.hello("h") { host, path, body in (host == "h" && path == "/x/hello" && body == nil ? 200 : 500, helloData) }
+check(gotHello.id == "6055f9aabb0c" && gotHello.name == "Den \"Caf\u{E9}\"" && gotHello.fw == "2.3.0" && gotHello.boot == "a1b2c3d4" && gotHello.owned == 1,
+      "a controller's hello decodes (wire/hello.json)")
+check(gotHello.img == "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f" && gotHello.home == 0 && gotHello.net == "thread" && gotHello.hub == 1,
+      "its firmware image, home, net and hub")
+check(await thrown { try await Secure.hello("h") { _, _, _ in (404, helloData) } } == "That is not a Tilt controller.", "a 404 hello: not a Tilt controller")
 check(await thrown { try await Secure.hello("h") { _, _, _ in (200, Data("<html>".utf8)) } } == "That is not a Tilt controller.", "a hello that is not JSON: not a Tilt controller")
 let recSent = Cell<[String]>([])
 let recOn = try await Secure.recovery("h") { _, path, _ in recSent.value.append(path); return (200, Data(#"{"on":1,"step":2,"left":40}"#.utf8)) }
@@ -1245,8 +1248,8 @@ let inInfo = try JSONDecoder().decode(HubInfo.self, from: Data(hubInfoJSON("x", 
 check(waitingInfo.c[0].hubWaiting && !inInfo.c[0].hubWaiting, "the hub waits on a controller while its key is 1")
 
 // ---- Bluetooth setup's wire (Shared/Bluetooth.swift)
-let bwHello = try await BluetoothWire { d in d == Data("H".utf8) ? Data("2".utf8) + Data(helloJSON.utf8) : Data("4".utf8) }.hello()
-check(bwHello.id == "aa11" && bwHello.boot == "a1b2c3d4", "a hello over Bluetooth decodes")
+let bwHello = try await BluetoothWire { d in d == Data("H".utf8) ? Data("2".utf8) + helloData : Data("4".utf8) }.hello()
+check(bwHello.id == "6055f9aabb0c" && bwHello.boot == "a1b2c3d4", "a hello over Bluetooth decodes")
 check(await thrown { try await BluetoothWire { _ in Data("x{}".utf8) }.hello() } == "The controller gave a bad answer.", "a first byte that is not a digit")
 check(await thrown { try await BluetoothWire { _ in Data() }.hello() } == "The controller gave a bad answer.", "no answer at all")
 check(await thrown { try await BluetoothWire { _ in Data("4{}".utf8) }.hello() } == "That is not a Tilt controller.", "a refused hello")

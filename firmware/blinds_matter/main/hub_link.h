@@ -22,33 +22,47 @@
 // After any message from the hub the controller checks in fast (Matter's active mode, 200 ms) for a few seconds.
 // The controller finds the hub with a link-local multicast (the hub is its parent), then uses the hub's own address. Commands are
 // sealed end to end with the sender's own key: the hub can pass a phone's command along but cannot read or change it.
+// Every decision is here and runs on the Mac (test/controller_test.cpp); every chip call (the UDP socket, OpenThread,
+// Matter, the firmware flash) is behind HubChip, which hub_chip.h gives on the chip and the test gives itself.
 //
 #pragma once
 #include <cstddef>
 #include <string>
-#include <lwip/sockets.h>
+#include <vector>
+#include <lwip/sockets.h>                        // the address type only
 #include <esp_ota_ops.h>
 #include <nvs_flash.h>
 #include <esp_crc.h>
-#include <esp_openthread.h>
-#include <esp_openthread_lock.h>
-#include <esp_openthread_netif_glue.h>
-#include <esp_netif.h>
-#include <openthread/dataset.h>
-#include <openthread/thread.h>
-#include <openthread/ip6.h>
-#include <openthread/link.h>
-#include <app/server/Server.h>
-#include <app/icd/server/ICDNotifier.h>
-#include <app/server/CommissioningWindowManager.h>
 #include "api.h"
 #include "sec.h"
+#include "web.h"                                 // helloJson, ctrlId, FW_VERSION
 #include "home_view.h"
 #include "update.h"                              // otaWindow, fwSignatureOk, otaPending
 #include "ota.h"                                 // OtaReceiver: the decisions about a firmware file
-#include <esp_delta_ota.h>
 
 const uint16_t HUB_PORT = 49100;
+const int HUB_ROLE_CHILD = 2;                    // OpenThread's roles: 0 off, 1 detached, 2 child, 3 router, 4 leader
+
+// ---- the chip's side (hub_chip.h on the chip, a fake in the test): calls only, no decisions
+struct HubThread { int role, ch, rssi; uint16_t rloc; };   // where this controller is on Thread
+struct HubOtaSink;
+struct HubChip {
+  virtual void listen() = 0;                     // open UDP port 49100 and start the hub task (it calls hubHeard)
+  virtual int send(const sockaddr_in6 &to, const std::string &dg) = 0;   // bytes sent, or -1 with errno as the socket left it
+  virtual sockaddr_in6 everyone() = 0;           // every Thread device next to this one (ff02::1, out of the Thread side)
+  virtual HubThread thread() = 0;
+  virtual void join(const uint8_t *dataset, size_t n) = 0;   // join that Thread network
+  virtual void checkInFast() = 0;                // Matter's active mode for a few seconds
+  virtual void listenAlways(bool on) = 0;        // the radio stays on (while a firmware file comes in)
+  virtual void leaveHomes() = 0;                 // drop every Matter fabric
+  virtual void openCommissioning() = 0;          // Matter's window, and the Bluetooth advertising with it
+  virtual void closeCommissioning() = 0;
+  virtual void eraseAndRestart() = 0;            // 1.5 s later, on its own task: factoryWipe()
+  virtual HubOtaSink &otaSink() = 0;             // where a firmware file's bytes go
+  virtual ~HubChip() {}
+};
+HubChip &hubChip();
+
 volatile uint32_t hubSeen = 0;                   // millis of the last message from the hub (0 = none since this start)
 // Thread to the hub works (a hello from it, or a sealed command through it): enough to keep a new firmware on trial,
 // even before this controller knows which key is the hub's (an update does not wait for that).
@@ -56,12 +70,31 @@ volatile uint32_t hubLinkSeen = 0;
 volatile bool hubWantsStatus = false;
 static uint32_t bootN = 0;                       // counts every start (flash): pushes carry it, so an old one is never taken again
 static volatile bool hubOtaStallReq = false;     // the blinds task saw an update stall; the hub task stops it
-static int hubSock = -1;
 // The hub's addresses: written by the hub task and read by the blinds task, so both hold mx for them.
 static sockaddr_in6 hubAddr;                     // where the hub last answered from (Thread build)
 static bool hubAddrOk = false;
 static sockaddr_in6 hubHelloAddr;                // where the hub's last hello came from (not proven: only for sending)
 static bool hubHelloOk = false;
+// What the link keeps between calls. started: hubBegin() ran (hubTick does nothing before). in: a backup coming in
+// (hRestore). lastT: the newest time taken from the hub. lastJoin: the last ask or recovery ('A', 'R'): the same one
+// sent again gets the same answer. lastHello: the last hello that asked for a status. The rest is hubTick's: the last
+// status sent and when, the rejoin after leaving the homes, the last join try, the log lines sent, the role, the homes
+// left, the last open and close of commissioning, the battery percent sent, the push count, the failed sends logged.
+struct HubMem {
+  bool started = false;
+  std::string in;
+  long lastT = 0;
+  KeptAnswer lastJoin;
+  uint32_t lastHello = 0;
+  std::string last;
+  uint32_t lastAt = 0, rejoinAt = 0, lastTry = 0, logSent = 0;
+  int lastRole = -1;
+  bool left = false;
+  uint32_t lastOpen = 0, lastClose = 0;
+  int lastPct = -100;
+  uint32_t pushN = 0;
+  int fails = 0;
+} hubMem;
 
 // One Thread message carries about 1.2 KB; a longer answer to the hub goes in pieces (tilt_link.h LINK_PIECE, the hub
 // joins them).
@@ -70,16 +103,14 @@ bool hubOk() { return hubSeen && millis() - hubSeen < 1200000; }   // heard from
 static uint32_t backupCrc();
 // What the hub needs to show the blinds in Apple Home. Whole numbers, so it only changes when a blind really moves.
 std::string hubStatusJson(int pct) {
-  std::string j;
-  ap(j, "{\"id\":\"%s\",\"name\":%s,\"fw\":\"" FW_VERSION "\",\"boot\":\"%s\",\"bn\":%lu,\"sep\":%d,\"pct\":%d,\"low\":%d,\"chg\":%d,\"src\":%d,\"closeUp\":%d,\"mv\":%d,\"cv\":%lu,\"own\":%d,\"b\":[", ctrlId().c_str(),
-     jq(cfg.name).c_str(), hexOf(bootId, 4).c_str(), (unsigned long)bootN, hkSeparate, pct, battOkToMove() ? 0 : 1, strcmp(chargeState(), "battery") ? 1 : 0, powerSource(), cfg.closeUp, firstMoving(), (unsigned long)backupCrc(), owned() ? 1 : 0);
+  std::string id = ctrlId(), boot = hexOf(bootId, 4);
+  WirePushBlind b[PORTS];
   for (int i = 0; i < PORTS; i++) {
-    BlindReport b = blindNow(i);
-    ap(j, "%s{\"n\":%s,\"h\":%d,\"ok\":%d,\"t\":%s,\"g\":%s,\"m\":%d,\"st\":%u}", i ? "," : "", jq(cfg.b[i].name).c_str(), cfg.b[i].hidden, b.movable ? 1 : 0,
-       jn(b.tilt, 0).c_str(), jn(b.target, 0).c_str(), b.busy ? 1 : 0, (unsigned)movesStalled[i]);
+    BlindReport r = blindNow(i);
+    b[i] = {cfg.b[i].name, cfg.b[i].hidden, r.movable ? 1 : 0, r.tilt, r.target, r.busy ? 1 : 0, (unsigned)movesStalled[i]};
   }
-  j += "]}";
-  return j;
+  return statusPushJson({id.c_str(), cfg.name, FW_VERSION, boot.c_str(), bootN, hkSeparate, pct, battOkToMove() ? 0 : 1, strcmp(chargeState(), "battery") ? 1 : 0,
+                         powerSource(), cfg.closeUp, firstMoving(), backupCrc(), owned() ? 1 : 0, b, PORTS});   // wire.h
 }
 
 // ---- the commands (owner; /api/home also for a Guest, so a hub let in as a Guest can move the blinds)
@@ -135,7 +166,7 @@ esp_err_t hBackup(httpd_req_t *r) {              // the owner, or the hub (a Gue
 // restore at setup.
 esp_err_t hRestore(httpd_req_t *r) {
   Lock l;
-  static std::string in;
+  std::string &in = hubMem.in;
   uint32_t o = strtoul(arg(r, "o").c_str(), nullptr, 10);
   std::string hex = arg(r, "d");
   if (o == 0) in.clear();
@@ -184,19 +215,19 @@ esp_err_t hFactory(httpd_req_t *r) {
   Lock l;
   if (arg(r, "sure") != "yes") return fail(r, "add sure=yes");
   event("factory reset");
-  if (hubSock >= 0 && hubAddrOk) {               // tell the hub: gone (with proof, so nobody else can say it)
-    std::string g = dgEncode(DG_BYE, 0x3030, hubMac(proofText(Proof::CtlBye, bootId, "")));   // seq "00"
-    sendto(hubSock, g.data(), g.size(), 0, (sockaddr *)&hubAddr, sizeof hubAddr);
-  }
+  if (hubAddrOk)                                 // tell the hub: gone (with proof, so nobody else can say it)
+    hubChip().send(hubAddr, dgEncode(DG_BYE, 0x3030, hubMac(proofText(Proof::CtlBye, bootId, ""))));   // seq "00"
   ok(r);
-  xTaskCreate([](void *) {
-    vTaskDelay(pdMS_TO_TICKS(1500));             // the answer goes out first
-    for (int i = 0; i < PORTS; i++) { motorRaw(i, 0, 0); digitalWrite(P_EN[i], LOW); }
-    nvs_flash_deinit();
-    nvs_flash_erase();
-    esp_restart();
-  }, "factory", 4096, nullptr, 3, nullptr);
+  hubChip().eraseAndRestart();                   // the answer goes out first: factoryWipe() 1.5 s later
   return ESP_OK;
+}
+// The factory reset itself: no motor runs unasked (motors off and their drivers asleep first), then flash erased and a
+// restart. Never returns.
+void factoryWipe() {
+  for (int i = 0; i < PORTS; i++) { motorRaw(i, 0, 0); digitalWrite(P_EN[i], LOW); }
+  nvs_flash_deinit();
+  nvs_flash_erase();
+  esp_restart();
 }
 // Owner: mark which key is the Tilt Hub's (the app does this right after letting the hub in). From then on only
 // messages proven with it count as the hub's.
@@ -232,38 +263,19 @@ esp_err_t hSwapFw(httpd_req_t *r) {
 void hubApply() {
   uint8_t tlv[254];
   size_t n = nvs.getBytes("hubds", tlv, sizeof tlv);
-  if (!n) return;
-  esp_openthread_lock_acquire(portMAX_DELAY);
-  otInstance *ot = esp_openthread_get_instance();
-  otOperationalDatasetTlvs cur, ds;
-  bool same = otDatasetGetActiveTlvs(ot, &cur) == OT_ERROR_NONE && cur.mLength == n && !memcmp(cur.mTlvs, tlv, n);
-  if (!same) {
-    memcpy(ds.mTlvs, tlv, n);
-    ds.mLength = n;
-    otThreadSetEnabled(ot, false);
-    otDatasetSetActiveTlvs(ot, &ds);
-  }
-  if (!otIp6IsEnabled(ot)) otIp6SetEnabled(ot, true);
-  otThreadSetEnabled(ot, true);
-  esp_openthread_lock_release();
+  if (n) hubChip().join(tlv, n);
 }
 // Where the hub is: the address it last answered from. Until it has answered, every Thread device next to this one
 // (link-local all-nodes, ff02::1): the hub is this controller's parent, so it hears that, and answers from its own address.
-static bool hubDest(sockaddr_in6 &d) {
-  if (hubAddrOk && hubOk()) { d = hubAddr; return true; }
+static sockaddr_in6 hubDest() {
+  if (hubAddrOk && hubOk()) return hubAddr;
   // Not proven yet (no hub key here, or just restarted): where the hub's hello came from. A sleepy device's multicast
   // does not reliably reach its parent. Only status and log lines go this way; nothing is trusted from it.
-  if (hubHelloOk && hubLinkSeen && millis() - hubLinkSeen < 1200000) { d = hubHelloAddr; return true; }
-  memset(&d, 0, sizeof d);
-  d.sin6_family = AF_INET6;
-  d.sin6_port = htons(HUB_PORT);
-  uint8_t *a = (uint8_t *)&d.sin6_addr;
-  a[0] = 0xff; a[1] = 0x02; a[15] = 0x01;
-  d.sin6_scope_id = esp_netif_get_netif_impl_index(esp_openthread_get_netif());   // link-local: out of the Thread side
-  return true;
+  if (hubHelloOk && hubLinkSeen && millis() - hubLinkSeen < 1200000) return hubHelloAddr;
+  return hubChip().everyone();
 }
 static bool hubTime(const std::string &s) {     // "epoch.mac"
-  static long lastT = 0;
+  long &lastT = hubMem.lastT;
   size_t dot = s.find('.');
   if (dot == std::string::npos) return false;
   std::string ts = s.substr(0, dot);
@@ -280,66 +292,18 @@ static bool hubTime(const std::string &s) {     // "epoch.mac"
 // (OtaReceiver). Here: what it does to this controller (OtaSink).
 // A patch is only what changed since the firmware this controller runs (esp_delta_ota): usually a tenth of the size,
 // so it comes over Thread in about a minute.
-struct EspOtaSink : OtaSink {
-  esp_ota_handle_t h = 0;
-  const esp_partition_t *to = nullptr;
-  mbedtls_sha256_context sha;                    // of the image being written (for a patch: what the patch makes)
-  esp_delta_ota_handle_t patch = nullptr;
-  // Where the new image's bytes go (the file itself, or what the patch makes): flash, and the hash for the signature.
-  static esp_err_t out(const uint8_t *b, size_t n, void *me) {
-    EspOtaSink *k = (EspOtaSink *)me;
-    if (esp_ota_write(k->h, b, n) != ESP_OK) return ESP_FAIL;
-    mbedtls_sha256_update(&k->sha, b, n);
-    return ESP_OK;
-  }
-  static esp_err_t src(uint8_t *b, size_t n, int off, void *) { return esp_partition_read(esp_ota_get_running_partition(), off, b, n); }
-  bool open() override {
-    to = esp_ota_get_next_update_partition(nullptr);
-    if (!to || esp_ota_begin(to, OTA_WITH_SEQUENTIAL_WRITES, &h) != ESP_OK) return false;
-    mbedtls_sha256_init(&sha); mbedtls_sha256_starts(&sha, 0);
-    return true;
-  }
-  bool openPatch() override {
-    esp_delta_ota_cfg_t dc = {};
-    dc.read_cb_with_user_data = src;
-    dc.write_cb_with_user_data = out;
-    dc.user_data = this;
-    patch = esp_delta_ota_init(&dc);
-    return patch != nullptr;
-  }
-  bool write(const uint8_t *b, size_t n) override { return patch ? esp_delta_ota_feed_patch(patch, b, n) == ESP_OK : out(b, n, this) == ESP_OK; }
-  bool finishPatch() override { return esp_delta_ota_finalize(patch) == ESP_OK; }
-  void closePatch() override { if (patch) { esp_delta_ota_deinit(patch); patch = nullptr; } }
-  void hash(uint8_t o[32]) override { mbedtls_sha256_finish(&sha, o); mbedtls_sha256_free(&sha); }
+// The six calls that are the controller's own; the flash, the patch and the hash are the chip's (hub_chip.h EspOtaSink).
+struct HubOtaSink : OtaSink {
   bool verify(const uint8_t hs[32], const uint8_t sig[64]) override { return fwSignatureOk(hs, sig); }
-  bool finalize() override { return esp_ota_end(h) == ESP_OK; }
-  bool newVersion(std::string &v) override {
-    esp_app_desc_t d;
-    if (esp_ota_get_partition_description(to, &d) != ESP_OK) return false;
-    v = d.version;
-    return true;
-  }
-  bool setBoot() override { return esp_ota_set_boot_partition(to) == ESP_OK; }
-  void abort() override { closePatch(); esp_ota_abort(h); }
-  bool runningSha(uint8_t o[32]) override { return esp_partition_get_sha256(esp_ota_get_running_partition(), o) == ESP_OK; }
   // While a file comes in, keep the radio on (like a mains-powered device) so the hub can send at full speed instead of
   // one piece per check-in; back to sleeping once it is done or stalls.
-  void radio(bool on) override {
-    esp_openthread_lock_acquire(portMAX_DELAY);
-    otInstance *ot = esp_openthread_get_instance();
-    otLinkModeConfig m = otThreadGetLinkMode(ot);
-    if (m.mRxOnWhenIdle != on) { m.mRxOnWhenIdle = on; otThreadSetLinkMode(ot, m); }
-    esp_openthread_lock_release();
-  }
+  void radio(bool on) override { hubChip().listenAlways(on); }
   void stopBlinds() override { Lock l; stopAll("stopped"); }
-  void fastPoll() override {                     // check in quickly while the file comes in
-    chip::DeviceLayer::PlatformMgr().ScheduleWork([](intptr_t) { chip::app::ICDNotifier::GetInstance().NotifyNetworkActivityNotification(); }, 0);
-  }
+  void fastPoll() override { hubChip().checkInFast(); }   // check in quickly while the file comes in
   void accepted() override { Lock l; statsSave(); restartSoon = true; }
   void log(const std::string &line) override { event("%s", line.c_str()); }
 };
-static EspOtaSink hubOtaSink;
-static OtaReceiver hubOtaRx(hubOtaSink, FW_VERSION);
+static OtaReceiver hubOtaRx(hubChip().otaSink(), FW_VERSION);
 bool hubOtaBusy() { return hubOtaRx.busy(millis()); }
 // 'B': the proof first (only the hub may start one), then the receiver's own checks.
 static OtaReply hubOtaBegin(const std::string &in) {
@@ -350,77 +314,58 @@ static OtaReply hubOtaBegin(const std::string &in) {
   { QuietLock l; allowed = otaWindowOpen(otaWindow, uptimeMs()); }   // set by the owner's /api/otaopen
   return hubOtaRx.begin(in.substr(0, dot), (long)time(nullptr), allowed, millis());
 }
-static void hubTask(void *) {
-  hubSock = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
-  sockaddr_in6 me = {};
-  me.sin6_family = AF_INET6;
-  me.sin6_port = htons(HUB_PORT);
-  me.sin6_addr = in6addr_any;
-  int no = 0;
-  setsockopt(hubSock, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, &no, sizeof no);   // never hear its own call for the hub
-  if (hubSock < 0 || bind(hubSock, (sockaddr *)&me, sizeof me) < 0) { event("hub link did not start (socket %d, errno %d)", hubSock, errno); vTaskDelete(nullptr); return; }
-  event("hub link listening");
-  timeval tmo = {1, 0};                          // wake once a second: an update that stalled is stopped here
-  setsockopt(hubSock, SOL_SOCKET, SO_RCVTIMEO, &tmo, sizeof tmo);
-  static char buf[2400];
-  static KeptAnswer lastJoin;                    // the last ask or recovery ('A', 'R'): the same one sent again gets the same answer
-  for (;;) {
-    sockaddr_in6 from;
-    socklen_t fl = sizeof from;
-    int n = recvfrom(hubSock, buf, sizeof buf, 0, (sockaddr *)&from, &fl);
-    if (hubOtaStallReq) { hubOtaStallReq = false; hubOtaRx.stopIfStalled(millis()); }
-    if (n < 0) { if (errno != EAGAIN && errno != EWOULDBLOCK) vTaskDelay(pdMS_TO_TICKS(100)); continue; }   // never spin on an error
-    // Only what the hub sends. (Anything else, such as this controller's own multicast or an answer, is ignored:
-    // answering it could start an endless exchange.) Pairing as the first owner is Bluetooth only, never over Thread.
-    if (n < 3 || !hubAsks(buf[0])) continue;
-    char t = buf[0];
-    std::string in(buf + 3, n - 3), out;
-    // The hub, proven (a good proof, or a command sealed with its key): where to send pushes, and "the hub is there".
-    auto heard = [&]() {
-      if (!hubSeen) event("first proven message from the hub ('%c')", t);
-      hubSeen = millis() ? millis() : 1;
-      QuietLock l;                               // the blinds task sends pushes there (hubDest)
-      hubAddr = from; hubAddrOk = true;
-    };
-    // Check in fast for a few seconds: the next message (the app's command after its hello, or more) comes soon. Only
-    // for a message that was accepted (anything else on the network must not keep the radio busy), and a hello at
-    // most every 20 seconds.
-    auto awake = []() { chip::DeviceLayer::PlatformMgr().ScheduleWork([](intptr_t) { chip::app::ICDNotifier::GetInstance().NotifyNetworkActivityNotification(); }, 0); };
-    if (t == 's') { if (in.size() > 3 && hubTime(in.substr(3))) heard(); continue; }
-    const char *st = "400";
-    if (t == 'H') {
-      static uint32_t lastHello = 0;
-      out = helloJson(); st = "200";
-      hubLinkSeen = millis() ? millis() : 1;
-      { QuietLock l; hubHelloAddr = from; hubHelloOk = true; }
-      if (!lastHello || millis() - lastHello > 20000) { lastHello = millis() ? millis() : 1; hubWantsStatus = true; awake(); }
-    } else if (t == 'X') {
-      bool fromHub = false;
-      st = secDo(in, out, nullptr, &fromHub);
-      if (st[0] == '2') { awake(); hubLinkSeen = millis() ? millis() : 1; if (fromHub) heard(); }
-    } else if ((t == 'A' || t == 'R') && lastJoin.again(std::string(1, t) + in, millis())) { st = lastJoin.st; out = lastJoin.out; }   // its answer was lost
-    else if (t == 'A' || t == 'R') {
-      st = t == 'A' ? pairDo(in, out, true) : recoverDo(in, out);
-      if (st[0] == '2') { awake(); lastJoin.keep(std::string(1, t) + in, st, out, millis()); }
-    } else if (t == 'Q') {
-      out = recoverStateJson(); st = "200";
-      if (out.find("\"on\":1") != std::string::npos) awake();   // a recovery is running: its next poll comes in a second
-    }
-    else if (t == 'B') { OtaReply r = hubOtaBegin(in); st = r.status; out = r.out; if (st[0] == '2') { heard(); awake(); } }
-    else if (t == 'E' && !hubOtaRx.going()) { OtaReply r = hubOtaRx.end(millis()); st = r.status; out = r.out; }   // its answer was lost: the same again
-    else if (t == 'W' || t == 'E') {             // pieces only from where the proven begin came from
-      if (!hubOtaRx.going() || !hubAddrOk || memcmp(&from.sin6_addr, &hubAddr.sin6_addr, 16)) { out = "{\"err\":\"no update going\"}"; st = "409"; }
-      else { OtaReply r = t == 'W' ? hubOtaRx.piece(in, millis()) : hubOtaRx.end(millis()); st = r.status; out = r.out; }
-    } else out = "{\"err\":\"unknown request\"}";
-    // Most answers are one message; a long one (the log, a backup) goes in pieces ('#' seq, piece, count, part).
-    uint16_t seq = (uint16_t)((uint8_t)buf[1] << 8 | (uint8_t)buf[2]);
-    std::vector<std::string> reps = dgAnswerDatagrams(t, seq, std::string(st, 3) + out);
-    if (reps.empty()) reps = dgAnswerDatagrams(t, seq, "500{\"err\":\"answer too long for the Tilt Hub\"}");
-    for (size_t i = 0; i < reps.size(); i++) {
-      sendto(hubSock, reps[i].data(), reps[i].size(), 0, (sockaddr *)&from, fl);
-      if (i + 1 < reps.size()) vTaskDelay(pdMS_TO_TICKS(15));   // let the radio send it before queuing the next
-    }
+// One datagram from the Thread network, from the hub task (hub_chip.h; n 0 when nothing came for a second): the
+// datagrams to send back to `from`, in order (none for anything that is not the hub's, and for a time answer).
+std::vector<std::string> hubHeard(const char *buf, int n, const sockaddr_in6 &from) {
+  if (hubOtaStallReq) { hubOtaStallReq = false; hubOtaRx.stopIfStalled(millis()); }   // an update that stalled is stopped here
+  // Only what the hub sends. (Anything else, such as this controller's own multicast or an answer, is ignored:
+  // answering it could start an endless exchange.) Pairing as the first owner is Bluetooth only, never over Thread.
+  if (n < 3 || !hubAsks(buf[0])) return {};
+  char t = buf[0];
+  std::string in(buf + 3, n - 3), out;
+  // The hub, proven (a good proof, or a command sealed with its key): where to send pushes, and "the hub is there".
+  auto heard = [&]() {
+    if (!hubSeen) event("first proven message from the hub ('%c')", t);
+    hubSeen = millis() ? millis() : 1;
+    QuietLock l;                                 // the blinds task sends pushes there (hubDest)
+    hubAddr = from; hubAddrOk = true;
+  };
+  // Check in fast for a few seconds: the next message (the app's command after its hello, or more) comes soon. Only
+  // for a message that was accepted (anything else on the network must not keep the radio busy), and a hello at
+  // most every 20 seconds.
+  auto awake = []() { hubChip().checkInFast(); };
+  if (t == 's') { if (in.size() > 3 && hubTime(in.substr(3))) heard(); return {}; }
+  KeptAnswer &lastJoin = hubMem.lastJoin;
+  const char *st = "400";
+  if (t == 'H') {
+    uint32_t &lastHello = hubMem.lastHello;
+    out = helloJson(); st = "200";
+    hubLinkSeen = millis() ? millis() : 1;
+    { QuietLock l; hubHelloAddr = from; hubHelloOk = true; }
+    if (!lastHello || millis() - lastHello > 20000) { lastHello = millis() ? millis() : 1; hubWantsStatus = true; awake(); }
+  } else if (t == 'X') {
+    bool fromHub = false;
+    st = secDo(in, out, nullptr, &fromHub);
+    if (st[0] == '2') { awake(); hubLinkSeen = millis() ? millis() : 1; if (fromHub) heard(); }
+  } else if ((t == 'A' || t == 'R') && lastJoin.again(std::string(1, t) + in, millis())) { st = lastJoin.st; out = lastJoin.out; }   // its answer was lost
+  else if (t == 'A' || t == 'R') {
+    st = t == 'A' ? pairDo(in, out, true) : recoverDo(in, out);
+    if (st[0] == '2') { awake(); lastJoin.keep(std::string(1, t) + in, st, out, millis()); }
+  } else if (t == 'Q') {
+    out = recoverStateJson(); st = "200";
+    if (out.find("\"on\":1") != std::string::npos) awake();   // a recovery is running: its next poll comes in a second
   }
+  else if (t == 'B') { OtaReply r = hubOtaBegin(in); st = r.status; out = r.out; if (st[0] == '2') { heard(); awake(); } }
+  else if (t == 'E' && !hubOtaRx.going()) { OtaReply r = hubOtaRx.end(millis()); st = r.status; out = r.out; }   // its answer was lost: the same again
+  else {                                         // 'W' or 'E': pieces only from where the proven begin came from
+    if (!hubOtaRx.going() || !hubAddrOk || memcmp(&from.sin6_addr, &hubAddr.sin6_addr, 16)) { out = "{\"err\":\"no update going\"}"; st = "409"; }
+    else { OtaReply r = t == 'W' ? hubOtaRx.piece(in, millis()) : hubOtaRx.end(millis()); st = r.status; out = r.out; }
+  }
+  // Most answers are one message; a long one (the log, a backup) goes in pieces ('#' seq, piece, count, part).
+  uint16_t seq = (uint16_t)((uint8_t)buf[1] << 8 | (uint8_t)buf[2]);
+  std::vector<std::string> reps = dgAnswerDatagrams(t, seq, std::string(st, 3) + out);
+  if (reps.empty()) reps = dgAnswerDatagrams(t, seq, "500{\"err\":\"answer too long for the Tilt Hub\"}");
+  return reps;
 }
 // After Matter has started.
 void hubBegin() {
@@ -429,108 +374,67 @@ void hubBegin() {
   bootN = b + 1;
   nvs.putBytes("bootn", &bootN, sizeof bootN);
   hubApply();
-  xTaskCreate(hubTask, "hub", 8192, nullptr, 5, nullptr);
-}
-static int hubRole() {
-  esp_openthread_lock_acquire(portMAX_DELAY);
-  int r = otThreadGetDeviceRole(esp_openthread_get_instance());
-  esp_openthread_lock_release();
-  return r;
+  hubChip().listen();
+  hubMem.started = true;
 }
 // Once a second from webTick (the lock is held).
 void hubTick() {
-  static std::string last;
-  static uint32_t lastAt = 0, rejoinAt = 0, lastTry = 0, logSent = 0;
-  static int lastRole = -1;
-  static bool left = false;
-  if (hubSock < 0) return;
+  HubMem &m = hubMem;
+  if (!m.started) return;
   uint32_t now = millis();
-  int role = hubRole();
-  if (role != lastRole) {
-    static const char *names[] = {"off", "detached", "joined (child)", "router", "leader"};
+  int role = hubChip().thread().role;
+  if (role != m.lastRole) {
+    static const char *const names[] = {"off", "detached", "joined (child)", "router", "leader"};
     event("Thread: %s", role >= 0 && role <= 4 ? names[role] : "?");
-    lastRole = role;
+    m.lastRole = role;
   }
-  if (role < OT_DEVICE_ROLE_CHILD && now - lastTry > 60000) { lastTry = now; hubApply(); }   // not on the network: try again
+  if (role < HUB_ROLE_CHILD && now - m.lastTry > 60000) { m.lastTry = now; hubApply(); }   // not on the network: try again
   // A controller on a hub is not in a home itself: the hub is. Matter forgets its network when it leaves its last
   // home, so this waits until the hub has answered, then joins the hub's network again right away.
-  if (!left && hubOk() && homesPaired()) {
-    left = true;
-    chip::DeviceLayer::PlatformMgr().ScheduleWork([](intptr_t) {
-      auto &ft = chip::Server::GetInstance().GetFabricTable();
-      chip::FabricIndex idx[8];
-      int n = 0;
-      for (auto &f : ft) if (n < 8) idx[n++] = f.GetFabricIndex();
-      for (int i = 0; i < n; i++) ft.Delete(idx[i]);
-    }, 0);
+  if (!m.left && hubOk() && homesPaired()) {
+    m.left = true;
+    hubChip().leaveHomes();
     event("left the home (the Tilt Hub shows these blinds now)");
-    rejoinAt = now + 3000;
+    m.rejoinAt = now + 3000;
   }
-  if (rejoinAt && (int32_t)(now - rejoinAt) >= 0) { rejoinAt = 0; hubApply(); }
+  if (m.rejoinAt && (int32_t)(now - m.rejoinAt) >= 0) { m.rejoinAt = 0; hubApply(); }
   if (hubOtaRx.stalled(now)) hubOtaStallReq = true;   // the hub task stops it
   // Nobody owns it yet (new, or just reset): keep it findable over Bluetooth until it is set up. Matter's window
   // closes after 15 minutes; open it again (the Tilt service advertises with it).
-  static uint32_t lastOpen = 0;
-  if (!owned() && !hubOk() && firstPairOpen() && now - lastOpen > 60000) {
-    lastOpen = now;
-    chip::DeviceLayer::PlatformMgr().ScheduleWork([](intptr_t) {
-      auto &mgr = chip::Server::GetInstance().GetCommissioningWindowManager();
-      chip::DeviceLayer::ConnectivityMgr().SetBLEAdvertisingEnabled(true);
-      if (!mgr.IsCommissioningWindowOpen()) mgr.OpenBasicCommissioningWindow(chip::System::Clock::Seconds16(900), chip::CommissioningWindowAdvertisement::kAllSupported);
-    }, 0);
-  }
-  // On a hub this controller is never added to a home itself: stop offering it for Matter pairing (Apple Home would
-  // try to add it over Thread and spin). Checked every minute: Matter opens the window again after a start.
-  static uint32_t lastClose = 0;
-  if (hubOk() && now - lastClose > 60000) {
-    lastClose = now;
-    chip::DeviceLayer::PlatformMgr().ScheduleWork([](intptr_t) {
-      auto &mgr = chip::Server::GetInstance().GetCommissioningWindowManager();
-      if (mgr.IsCommissioningWindowOpen()) { mgr.CloseCommissioningWindow(); event("Matter pairing closed (the Tilt Hub is this controller's home)"); }
-      chip::DeviceLayer::ConnectivityMgr().SetBLEAdvertisingEnabled(false);
-    }, 0);
-  }
-  sockaddr_in6 d;
-  if (role < OT_DEVICE_ROLE_CHILD || !hubDest(d)) return;
+  if (!owned() && !hubOk() && firstPairOpen() && now - m.lastOpen > 60000) { m.lastOpen = now; hubChip().openCommissioning(); }
+  // On a hub this controller is never added to a home itself: stop offering it for Matter commissioning (Apple Home
+  // would try to add it over Thread and spin). Checked every minute: Matter opens the window again after a start.
+  if (hubOk() && now - m.lastClose > 60000) { m.lastClose = now; hubChip().closeCommissioning(); }
+  if (role < HUB_ROLE_CHILD) return;
+  sockaddr_in6 d = hubDest();
   // The event log, for whoever watches the hub's USB log (a controller on Thread has no other way to show it).
   {
     LogLock ll;
-    if (logSent > logSeq || logSeq - logSent > LOG_N) logSent = logSeq > LOG_N ? logSeq - LOG_N : 0;
-    for (int k = 0; k < 3 && logSent < logSeq; k++, logSent++) {
-      std::string m = std::string("L00") + logLines[logSent % LOG_N].c_str();
-      sendto(hubSock, m.data(), m.size(), 0, (sockaddr *)&d, sizeof d);
-    }
+    if (m.logSent > logSeq || logSeq - m.logSent > LOG_N) m.logSent = logSeq > LOG_N ? logSeq - LOG_N : 0;
+    for (int k = 0; k < 3 && m.logSent < logSeq; k++, m.logSent++) hubChip().send(d, std::string("L00") + logLines[m.logSent % LOG_N].c_str());
   }
   // The status, when it changed, and every 10 minutes. The battery percent jitters by a point: it only counts as a
   // change once it has moved by 3 (else every reading would wake the hub and cost battery).
-  static int lastPct = -100;
   int pct = battPercent(vbatRest);
-  if (abs(pct - lastPct) < 3) pct = lastPct;
+  if (abs(pct - m.lastPct) < 3) pct = m.lastPct;
   std::string j = hubStatusJson(pct);
-  if (j == last && lastAt && now - lastAt < (hubOk() ? 600000u : 5000u) && !hubWantsStatus) return;   // no answer yet: again in 5 s
-  lastPct = pct;
+  if (j == m.last && m.lastAt && now - m.lastAt < (hubOk() ? 600000u : 5000u) && !hubWantsStatus) return;   // no answer yet: again in 5 s
+  m.lastPct = pct;
   hubWantsStatus = false;
-  static uint32_t pushN = 0;
-  ++pushN;
+  ++m.pushN;
   // No hub key yet (setup): no proof, and the hub takes it without.
-  std::string m = dgEncode(DG_PUSH, 0x3030, pushPayload(j, pushN, hubMac(proofText(Proof::CtlPush, bootId, j + std::to_string(pushN)))));
-  int sent = sendto(hubSock, m.data(), m.size(), 0, (sockaddr *)&d, sizeof d);
-  static int fails = 0;
-  if (sent != (int)m.size() && fails++ < 3) event("status to hub not sent (errno %d)", errno);
-  last = j; lastAt = now ? now : 1;
+  std::string dg = dgEncode(DG_PUSH, 0x3030, pushPayload(j, m.pushN, hubMac(proofText(Proof::CtlPush, bootId, j + std::to_string(m.pushN)))));
+  int sent = hubChip().send(d, dg);
+  if (sent != (int)dg.size() && m.fails++ < 3) event("status to hub not sent (errno %d)", errno);
+  m.last = j; m.lastAt = now ? now : 1;
 }
 
-bool hubJoined() { uint8_t t[4]; return nvs.getBytes("hubds", t, sizeof t) > 0; }   // setup gave it a hub network
+// Setup gave it a hub network. (Read whole: NVS refuses a blob read into a buffer smaller than the blob.)
+bool hubJoined() { uint8_t t[254]; return nvs.getBytes("hubds", t, sizeof t) > 0; }
 // For the developer page: where it is on Thread.
 std::string hubThreadJson() {
-  esp_openthread_lock_acquire(portMAX_DELAY);
-  otInstance *ot = esp_openthread_get_instance();
-  int role = otThreadGetDeviceRole(ot), ch = otLinkGetChannel(ot);
-  int8_t rssi = 0;
-  otThreadGetParentAverageRssi(ot, &rssi);
-  uint16_t rloc = otThreadGetRloc16(ot);
-  esp_openthread_lock_release();
+  HubThread t = hubChip().thread();
   std::string j;
-  ap(j, "{\"role\":%d,\"ch\":%d,\"parentRssi\":%d,\"rloc\":%u,\"hub\":%d}", role, ch, rssi, rloc, hubOk() ? 1 : 0);
+  ap(j, "{\"role\":%d,\"ch\":%d,\"parentRssi\":%d,\"rloc\":%u,\"hub\":%d}", t.role, t.ch, t.rssi, t.rloc, hubOk() ? 1 : 0);
   return j;
 }

@@ -1,3 +1,4 @@
 # Controller firmware files the coverage gate leaves out: one per line, `<path from this folder>  # <why>`.
 # Only files where nothing can run off the chip. The rule: docs/agents/workflow.md, "Coverage".
 main/ot_config.h  # OpenThread radio settings (macros for esp_openthread)
+main/hub_chip.h  # the UDP socket, OpenThread, Matter and firmware-flash calls behind hub_link.h's seam: chip calls only

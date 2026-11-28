@@ -113,9 +113,9 @@ inline const char *proofLabel(Proof p) {
     case Proof::CtlPush: return "ctl-push";      // controller -> hub: a status push (msg: the JSON, then its count)
     case Proof::CtlBye: return "ctl-bye";        // controller -> hub: leaving (msg: empty)
     case Proof::HubTime: return "hub-time";      // hub -> controller: the time (msg: epoch seconds)
-    case Proof::HubOta: return "hub-ota";        // hub -> controller: begin a firmware file (msg: size[,d]@epoch)
+    case Proof::HubOta: break;                   // hub -> controller: begin a firmware file (msg: size[,d]@epoch)
   }
-  return "";
+  return "hub-ota";                              // (the last case, out of the switch: no line that cannot run)
 }
 // What a proof covers: label | the controller's boot id (4) | msg.
 inline std::string proofText(Proof p, const uint8_t boot[4], const std::string &msg) { return proofLabel(p) + std::string((const char *)boot, 4) + msg; }
