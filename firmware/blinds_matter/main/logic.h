@@ -340,6 +340,16 @@ inline bool homeCodeKeep(const HomeCode &c, size_t n) {
 inline std::string manualCodeDashed(const std::string &d) {
   return d.size() == 11 ? d.substr(0, 4) + "-" + d.substr(4, 3) + "-" + d.substr(7) : d;
 }
+// A new code from random numbers: 8 digits, a 12-bit discriminator, 1000 rounds; the salt and the verifier come after.
+// Digits that setupPinValid refuses: the caller draws again.
+inline HomeCode homeCodeDraft(uint32_t pinRandom, uint16_t discRandom) {
+  return {HOME_CODE_MAGIC, pinRandom % 100000000, 1000, (uint16_t)(discRandom & 0xFFF), {}, {}};
+}
+// {"ok":1,"code":"xxxx-xxx-xxxx","qr":"MT:..."}: the code to type and the QR text, for the app. manual: the 11 digits.
+inline std::string homeCodeAnswer(const std::string &manual, const std::string &qr) {
+  if (manual.empty() || qr.empty()) return "{\"err\":\"no setup code\"}";
+  return "{\"ok\":1,\"code\":\"" + manualCodeDashed(manual) + "\",\"qr\":\"" + qr + "\"}";
+}
 
 // ---- secured commands: nonce = boot id (4) | counter (8, big-endian). Fresh = this start's boot id and a counter
 // above the last one accepted from that phone (so a captured command cannot be replayed).

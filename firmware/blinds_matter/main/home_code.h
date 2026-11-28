@@ -11,7 +11,7 @@
 #include <setup_payload/SetupPayload.h>
 #include <setup_payload/ManualSetupPayloadGenerator.h>
 #include <setup_payload/QRCodeSetupPayloadGenerator.h>
-#include "logic.h"                               // HomeCode, homeCodeKeep
+#include "logic.h"                               // HomeCode and its rules
 #include "store.h"                               // nvs, event
 
 static_assert(sizeof(HomeCode::verifier) == chip::Crypto::kSpake2p_VerifierSerialized_Length, "verifier size");
@@ -35,11 +35,12 @@ HomeCodeProvider homeCodeProvider;
 // Before Bluetooth and Matter start (the random source is only good while the radio is off).
 void homeCodeBegin() {
   if (!homeCodeKeep(homeCode, nvs.getBytes("homecode", &homeCode, sizeof homeCode))) {
-    HomeCode c = {HOME_CODE_MAGIC, 0, 1000, 0, {}, {}};
+    uint32_t pin;
+    uint16_t disc;
     bootloader_random_enable();
-    do esp_fill_random(&c.pin, sizeof c.pin); while (!setupPinValid(c.pin %= 100000000));
-    esp_fill_random(&c.disc, sizeof c.disc);
-    c.disc &= 0xFFF;
+    do esp_fill_random(&pin, sizeof pin); while (!setupPinValid(homeCodeDraft(pin, 0).pin));
+    esp_fill_random(&disc, sizeof disc);
+    HomeCode c = homeCodeDraft(pin, disc);      // the rules: logic.h
     esp_fill_random(c.salt, sizeof c.salt);
     bootloader_random_disable();
     chip::Crypto::Spake2pVerifier v;
@@ -67,6 +68,6 @@ std::string homeCodeJson() {
   chip::MutableCharSpan m(manual), q(qr);
   if (chip::ManualSetupPayloadGenerator(p).payloadDecimalStringRepresentation(m) != CHIP_NO_ERROR ||
       chip::QRCodeBasicSetupPayloadGenerator(p).payloadBase38Representation(q) != CHIP_NO_ERROR)
-    return "{\"err\":\"no setup code\"}";
-  return "{\"ok\":1,\"code\":\"" + manualCodeDashed(std::string(m.data(), m.size())) + "\",\"qr\":\"" + std::string(q.data(), q.size()) + "\"}";
+    return homeCodeAnswer("", "");
+  return homeCodeAnswer(std::string(m.data(), m.size()), std::string(q.data(), q.size()));   // logic.h
 }
