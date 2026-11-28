@@ -105,8 +105,8 @@ def vol(a, b):
 
 
 # parts that are meant to touch or pass through each other
-MATES = [('RJ12 1', 'RJ12 1'), ('RJ12 2', 'RJ12 2'), ('RJ12 3', 'RJ12 3'), ('ESP', 'ESP'), ('USB-C socket', 'Board'),
-         ('M3', 'Board'), ('M3', 'Lid'), ('M3', 'Tray'), ('USB-C plug', 'USB-C socket'), ('Solar plug', 'Solar jack'),
+MATES = [('RJ12 1', 'RJ12 1'), ('RJ12 2', 'RJ12 2'), ('RJ12 3', 'RJ12 3'), ('ESP', 'ESP'),
+         ('M3', 'Board'), ('M3', 'Lid'), ('M3', 'Tray'), ('DC plug', 'DC jack'),
          ('RJ12 plug', 'RJ12 1'),
          ('ESP flashing plug', 'Lid')]         # that cable is only plugged in with the lid off
 
@@ -136,7 +136,7 @@ for i in range(len(own)):
 pokes = KIT.stays_inside(tbm, [(nm, b) for g, nm, b in own if g not in ('Rail', 'Plugs', 'Pads')], outline)
 fronts = {}
 for g, nm, b in own:
-    if g == 'Parts' and (('RJ12' in nm and 'jack' in nm) or nm in ('USB-C socket', 'Solar jack', 'Reset button')):
+    if g == 'Parts' and (('RJ12' in nm and 'jack' in nm) or nm in ('DC jack', 'Reset button')):
         q = b.boundingBox
         end_b = nm.startswith('RJ12') and nm[5] in '23'
         fronts[nm] = round((L - q.maxPoint.x * 10) if end_b else q.minPoint.x * 10, 2)     # + = inside the wall's outer face
@@ -174,7 +174,7 @@ lumps = {g: groups[g][0][1].lumps.count for g in ('Tray', 'Lid')}
 # The assembly path, walked backwards from seated: tilt end B up about the foot of end wall A, slide the board back out
 # of wall A along its own tilted length, then lift it clear. A search over (tilt, slide, lift) finds a way or reports
 # none. Only the board and the parts near its edges are moved: the rest stand inside them.
-EDGE = ('Board', 'RJ12', 'USB-C socket', 'Solar jack', 'Reset button', 'Cell contact', 'C 470uF', 'ESP32-C6 board', 'ESP socket', 'JST',
+EDGE = ('Board', 'RJ12', 'DC jack', 'Reset button', 'Cell contact', 'C 470uF', 'ESP32-C6 board', 'ESP socket', 'JST',
         'F cell', 'D backwards', 'P1 fuse', 'P2 fuse', 'P3 fuse', 'P2 C', 'P2 R I', 'P2 R a', 'P3 C', 'P3 R I', 'P3 R a')
 
 
@@ -183,7 +183,7 @@ def path_check():
     names = [nm for g, nm, b in own if g in ('Board', 'Parts') and nm.startswith(EDGE)]
     moving = [b for g, nm, b in own if g in ('Board', 'Parts') and nm.startswith(EDGE)]
     pivot = P3(C['ia'], 0, C['zt'])
-    out_of_wall = C['end_t'] - min(C['sol_in'], C['usb_in']) + 0.2     # the solar jack's face is clear of end wall A, with the margin
+    out_of_wall = C['end_t'] - C['sol_in'] + 0.2     # the DC jack's face is clear of end wall A, with the margin
 
     def pose(theta, d, lift=0.0):
         m = adsk.core.Matrix3D.create()
@@ -212,7 +212,7 @@ def path_check():
     TS, DS, LS = 0.5, 0.1, 0.125          # steps: tilt (deg), slide (mm), lift (mm)
     if not free(0, 0):
         return 'the seated board touches the tray'
-    # the way it is meant to go: lifted a hair off its bosses, slid flat toward end B until the solar jack's face is out
+    # the way it is meant to go: lifted a hair off its bosses, slid flat toward end B until the DC jack's face is out
     # of end wall A, then straight up
     n = int(math.ceil(out_of_wall / DS - 1e-9))
     flat = [(0, 0, LS)] + [(0, k * DS, LS) for k in range(1, n + 1)]
@@ -258,7 +258,7 @@ APPEAR = {'Tray': 'Plastic - Matte (White)', 'Lid': 'Plastic - Matte (White)', '
           'Screws': 'Steel - Satin', 'Rail': 'Plastic - Matte (White)', 'Plugs': 'Plastic - Matte (Gray)', 'Pads': 'Plastic - Matte (Black)'}
 # by the start of a part's name
 COLOR = [('ESP32-C6 board', 'Plastic - Glossy (Blue)'), ('18650 cell', 'Plastic - Glossy (Blue)'), ('Cell contact', 'Steel - Satin'),
-         ('USB-C socket', 'Steel - Satin'), ('Tilt rod', 'Steel - Satin'), ('Lift cord', 'Plastic - Matte (Yellow)'),
+         ('Tilt rod', 'Steel - Satin'), ('Lift cord', 'Plastic - Matte (Yellow)'),
          ('C 470uF', 'Plastic - Glossy (Blue)'), ('Charge light', 'Plastic - Glossy (Red)'), ('Temperature', 'Plastic - Matte (Yellow)'),
          ('P1 fuse', 'Plastic - Matte (Yellow)'), ('P2 fuse', 'Plastic - Matte (Yellow)'), ('P3 fuse', 'Plastic - Matte (Yellow)'), ('F cell', 'Plastic - Matte (Yellow)'),
          ('JST', 'Plastic - Matte (White)'), ('P1 R 6.8', 'Plastic - Matte (Gray)'), ('P2 R 6.8', 'Plastic - Matte (Gray)'), ('P3 R 6.8', 'Plastic - Matte (Gray)')]

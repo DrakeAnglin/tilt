@@ -172,8 +172,8 @@ class ControllerV3Fit(unittest.TestCase):
         self.assertEqual(len(V3.pads(c)), 4)
 
     def test_lengths(self):
-        self.assertAlmostEqual(V3.params(3)['L'], 114.5, places=1)
-        self.assertAlmostEqual(V3.params(1)['L'], 96.4, places=1)
+        self.assertAlmostEqual(V3.params(3)['L'], 128.7, places=1)
+        self.assertAlmostEqual(V3.params(1)['L'], 104.8, places=1)
         self.assertLess(V3.params(3)['L'], V2.C['L'])
 
     def test_cell_and_contacts(self):
@@ -200,17 +200,16 @@ class ControllerV3Fit(unittest.TestCase):
     def test_fronts_are_flush(self):
         f = V3.facts(V3.params(3))['fronts_behind_wall_face']
         self.assertLessEqual(f['RJ12'], 0.3)
-        self.assertLessEqual(f['solar'], 0.3)
-        self.assertLessEqual(f['USB-C'], 1.0)                              # as far out as its shell stakes allow
+        self.assertLessEqual(f['DC jack'], 0.3)
+        self.assertNotIn('USB-C', f)                                       # one jack: a 5 V charger or the panels
         c = V3.params(3)
         self.assertGreater(f['button'], c['end_t'])                        # the button is all inside: a pin reaches it
         self.assertLessEqual(c['btn_hole_r'], 1.2)
         for web in V3.facts(c)['end_a_webs'].values():                     # solid wall between end A's openings
             self.assertGreaterEqual(web, 3.0)
-        self.assertGreaterEqual(V3.facts(c)['solar_plug_max_dia'], 9.5)    # a barrel plug beside a USB-C plug
+        self.assertGreaterEqual(V3.facts(c)['dc_plug_max_dia'], 9.5)       # a barrel plug does not cover the pin hole
         # the board is slid home into end wall A: the room for that is at end B
-        self.assertGreaterEqual(c['end_gap_b'], c['end_t'] - min(c['sol_in'], c['usb_in']) + 0.5)
-        self.assertGreaterEqual(V3.facts(V3.params(3))['usb_board_edge_behind_mouth'], 1.2 - 1e-9)
+        self.assertGreaterEqual(c['end_gap_b'], c['end_t'] - c['sol_in'] + 0.5)
 
     def test_every_part_has_a_place(self):
         for ports in (1, 3):
@@ -219,13 +218,36 @@ class ControllerV3Fit(unittest.TestCase):
         self.assertGreater(len(V3.comps(V3.params(3))), len(V3.comps(V3.params(1))))   # ports 2 and 3 left off
         names = [p[0] for p in V3.comps(V3.params(3))]
         self.assertEqual(len(names), len(set(names)))
-        self.assertEqual(len(names), 71)                                   # none dropped for want of a slot
-        self.assertEqual(len(V3.comps(V3.params(1))), 45)
+        self.assertEqual(len(names), 78)                                   # none dropped for want of a slot
+        self.assertEqual(len(V3.comps(V3.params(1))), 52)
         for must in ('R EN pull-up', 'C EN', 'Charge light'):
             self.assertIn(must, names)
-        for must in ('U1 charger BQ21040', 'U2 regulator RT9080', 'D USB 1N5817', 'D solar 1 1N4001', 'F cell fuse MF-RG400', 'C 470uF',
+        for must in ('U1 charger BQ21040', 'U2 regulator RT9080', 'R DC sense a', 'C DC sense 100n', 'F cell fuse MF-RG400', 'C 470uF',
                      'P1 fuse MF-R110', 'P3 switch AO3401A', 'Temperature sensor NTC', 'P2 C IN1 10n'):
             self.assertIn(must, names)
+
+    def test_small_parts_are_through_hole(self):
+        """Resistors and capacitors are the ordinary kind with legs. Only the six chips that are not made with long
+        legs are surface-mount."""
+        cs = V3.comps(V3.params(3))
+        chips = sorted(p[0] for p in cs if p[6] == 'chip')
+        self.assertEqual(chips, ['P1 switch AO3401A', 'P2 switch AO3401A', 'P3 switch AO3401A', 'Q4 input switches AO4805',
+                                 'U1 charger BQ21040', 'U2 regulator RT9080'])
+        for p in cs:
+            nm = p[0].split(' ', 1)[1] if p[0][:1] == 'P' and p[0][1:2].isdigit() else p[0]
+            if nm.startswith(('R ', 'C ')):
+                self.assertIn(p[6], ('stand', 'cap', 'axial', 'radial'), p[0])
+        self.assertFalse([p[0] for p in cs if 'USB' in p[0]])              # one jack: no USB-C parts left
+
+    def test_one_jack_input_parts_are_by_the_jack(self):
+        c = V3.params(3)
+        cs = {p[0]: p for p in V3.comps(c)}
+        for nm in ('Q4 input switches AO4805', 'D in 1 1N4001', 'D in 2 1N4001', 'D in 3 1N4001', 'Z guard gate 12V',
+                   'U3 TL431', 'Q5 2N3906', 'R trip 14.3k', 'R trip 10.0k', 'R drive 2.2k', 'R drive 4.7k',
+                   'R guard gate 100k', 'R bypass gate 100k', 'R bleed 10k', 'R hold 1M'):
+            self.assertIn(nm, cs)
+            self.assertLess(cs[nm][4], c['esp_by'] + c['esp_l'])           # all before the ESP's far end: a short power path
+        self.assertAlmostEqual(c['ct_by0'], 21.5)                          # the cell starts 8.4 further in to make that room
 
     def test_layout_check_finds_a_misplaced_part(self):
         c = V3.params(3)
