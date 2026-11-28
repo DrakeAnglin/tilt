@@ -290,7 +290,7 @@ static uint32_t cloudPass() {
       xSemaphoreGive(alertMx);
       if (ok) { ESP_LOGI(TAG, "alert %lu (%s, %s) sent to %s", (unsigned long)a.n, a.kind, a.name, CK_ENVS[e]); run.fails[e] = 0; continue; }
       run.fails[e]++;
-      uint32_t back = run.fails[e] > 6 ? 900000 : 15000u << run.fails[e];   // 30 s, 1 min, ... up to 15 minutes
+      uint32_t back = run.fails[e] >= 6 ? 900000 : 15000u << run.fails[e];   // 30 s, 1, 2, 4, 8 min, then 15 minutes
       run.nextTry[e] = (ms() + back) | 1;
       ESP_LOGW(TAG, "alert %lu not sent to %s yet (%s): again in %lu s", (unsigned long)a.n, CK_ENVS[e], ckLastErr, (unsigned long)(back / 1000));
       break;
