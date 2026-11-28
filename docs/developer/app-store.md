@@ -27,6 +27,9 @@ It waits, and the daily run tries again, while:
 - Apple rejected a version: answer that in App Store Connect first,
 - no version is on the App Store yet (the first one is sent by hand).
 
+The action takes over a version or an unsent review submission started by hand, and sends again a version you pulled
+from review once the app changes. Disable the workflow before doing any of that by hand.
+
 The version goes up by a patch each time (1.0.1, 1.0.2). For a bigger step, raise `MARKETING_VERSION` in the Xcode
 project. The "What's New" text is `app/Tilt/whats-new.txt`: change it with a change people will notice.
 

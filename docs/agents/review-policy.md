@@ -10,7 +10,7 @@ The door says how easy it is to go back. It does not decide the merge on its own
 
 Merging puts code on `main`. It does not put it on a controller or a hub: firmware gets there only through a release, which the owner makes. The app is different: the `App release` workflow sends app changes on `main` to Apple, and they reach phones once approved (`docs/developer/app-store.md`, "Automatic releases"). It holds while a merged app change has `bench-check`. For everything else, reverting the commit before the next release puts everything back.
 
-**Two-way door**: reverting the commit puts everything back. Almost every change: app screens, firmware logic, the update path, stored data, the wire format, tools, docs.
+**Two-way door**: reverting the commit puts everything back. Almost every change (what ships in the app is the exception, see "Blast radius"): firmware logic, the update path, stored data, the wire format, tools, docs.
 
 **One-way door**: merging itself does something a revert does not undo. In this repo:
 
