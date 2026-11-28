@@ -11,7 +11,7 @@ current version (PCB v2.2).
 - **One DC jack takes a 5 V charger or the solar panels.** The USB-C socket is gone, and with it the hardest
   solder joints on the board.
 
-The box is 8 mm longer for one blind and 14 mm longer for three than rev 5's. It is a **bare board, hand-soldered**.
+The box is 9 mm longer for one blind and 11 mm longer for three than rev 5's. It is a **bare board, hand-soldered**.
 Every part that is not a plain resistor, capacitor or diode has a maker's datasheet, linked in
 [the parts table](#parts-and-their-datasheets).
 ## What it is, in short
@@ -31,10 +31,10 @@ A mock-up from the [fit study](#fit-study-the-board-in-the-box): the real board 
 | Solar | 2-pin plug inside the box | the same DC jack, at the end wall |
 | 3.3 V for the ESP and the sensors | sags to about 3.0 V (sensors drop out, [#139](https://github.com/DrakeAnglin/tilt/issues/139)) | its own regulator: 3.3 V down to about a 3.5 V cell |
 | Reset | unplug the cell | a button behind a pin hole in the end wall |
-| One blind | same long board | cut the end section off: 24 mm shorter |
+| One blind | same long board | cut the end section off: 21 mm shorter |
 | Charger or solar | cannot tell | one sense line on the jack: a steady 5 V is a charger |
 | Soldering | about 45 through-hole parts + a crimped harness | about 87 parts for three ports (about 59 for one). All have wire legs except six chips that are not made that way ([decision 1](#1-hand-soldered-with-ordinary-through-hole-parts)) |
-| Box | 157.4 × 51.8 × 23.0 mm | 128.7 × 51.8 × 23.0 mm, or 104.8 mm long for one blind. Same width and height; the rod groove is where it was, measured from the rail |
+| Box | 157.4 × 51.8 × 23.0 mm | 125.6 × 51.8 × 23.0 mm, or 105.0 mm long for one blind. Same width and height; the rod groove is where it was, measured from the rail |
 | Cost per board, 3 ports, no ESP or cell | about $21 | about $16–18 |
 
 ## Decisions and why
@@ -48,7 +48,7 @@ the 6.8 Ω resistors, the 470 µF and the sockets.
 - **Six parts are surface-mount**, because they are not made with long legs: the charger (6 legs), the regulator
   (5 legs), the three sensor switches (3 legs each) and the input switches (8 legs, 1.27 mm apart, the easiest of
   the six). A fine tip, flux and tweezers. Their legs are 0.95 mm apart.
-- **What it costs in size:** the box is 104.8 mm for one blind and 128.7 mm for three. With 0805 chips and USB-C
+- **What it costs in size:** the box is 105.0 mm for one blind and 125.6 mm for three. With 0805 chips and USB-C
   (rev 5) it was 96.4 and 114.5 mm. v2.2 is 157.4 mm.
 - **Order:** the parts between the ESP's two sockets go on first and are tested before the sockets are soldered.
 - **Fuses are through-hole too:** Bourns says not to hand-solder its surface-mount resettable fuses.
@@ -174,7 +174,7 @@ Port 1 is at end A with the DC jack. Ports 2 and 3 sit on a section at end B, on
 the rod groove, joined to the board by a 10 mm neck with a printed **cut line**.
 
 - **For one blind:** cut the neck with a small saw and file the edge. The board is then 99.5 mm instead of
-  123.4 mm, and goes in the short box. Leave out the parts for ports 2 and 3.
+  120.1 mm, and goes in the short box. Leave out the parts for ports 2 and 3.
 - The end section has its own screw hole, so a cord pushed into its jacks does not lever on the neck. The copper
   stays 0.5 mm back from the cut line.
 - **For two blinds:** keep the section, fit one jack. Same box as three.
@@ -321,7 +321,7 @@ board with US duty, which is why rev 4 was dropped.
    ends with the board's own load on; the 3.3 V line holds through radio bursts at a 3.5 V cell.
 8. **At layout:** keep to the fit study's places for everything that meets the box (jacks, the DC jack,
    button, contacts, sockets, screw holes, the tall parts). Copper for the charger chip goes on the board's
-   underside. The RJ12 jacks at end B hang 3.1 mm over the board's edge (2.95 on v2.2): check the jack's pegs
+   underside. The RJ12 jacks at end B hang 3.5 mm over the board's edge (2.95 on v2.2): check the jack's pegs
    against the drawing. The fuses' sizes come from Bourns' tables; check them on the parts.
 9. **Measure an ESP32-C6 SuperMini:** its length, width and pin rows (the study takes 26 × 18 mm).
 
@@ -342,15 +342,24 @@ It is not a print file yet.
 **How it is laid out**
 
 - **The cell and the input parts set the length.** The main board is 99.5 mm: the cell with its two contacts, and
-  8.4 mm more at end A for the one-jack input parts, right beside the jack. Beside the cell, on the room side, are
+  in front of the cell at end A, the DC jack and the one-jack input parts. Beside the cell, on the room side, are
   the ESP on its sockets (with the charger and the regulator between the sockets), then the ports' parts, the fuses
   and the 470 µF.
-- **End A:** port 1's jack, the reset button's pin hole and the DC jack. **End B (three ports):** jacks 2 and 3,
-  one each side of the rod groove, with 16 mm of wall between them, behind a 6 mm strip of their small parts.
-- **Flush fronts.** The jacks and the DC jack hang over the board's edge and stop 0.3 mm inside the wall's outer
-  face.
+- **End A:** port 1's jack on the room side, the reset button's pin hole in the middle, and the DC jack on the
+  back wall's side, 32 mm from port 1 and in front of the cell. A plug in it is 8 mm to the side of the rod
+  groove's edge, so its cable does not run under the tilt rod. **End B (three ports):** jacks 2 and 3, one each
+  side of the rod groove, with 16 mm of wall between them. Their capacitors are in one row behind them and their
+  resistors between them.
+- **Flush fronts.** The RJ12 jacks and the DC jack hang over the board's edge and stop 0.1 mm inside the wall's
+  outer face, the same at both ends: flush to the eye and to a finger. Exactly even would leave some builds with a
+  jack standing proud, since the parts and the print each vary by a tenth or two.
 - **Tight openings.** 0.2 mm round the RJ12 jacks, 0.25 mm round the DC jack (the part itself varies by 0.2 mm).
   Each opening is that tight for its outer 0.8 mm and wider behind.
+- **How full the board is.** About three quarters of the three-port board is under a part or a post. The rest is not spare: through-hole
+  legs close both sides of the board to tracks, so the copper has to pass between the parts.
+- **What sets the length** (one blind, 105.0 mm): the cell with its two contacts is 71.3 mm and the + contact's
+  base 6.7 mm; in front of the cell are the DC jack and the input parts, 21.5 mm; the end walls and the room to
+  slide the board in, 5.5 mm.
 - **Real footprints.** Every part takes the room of KiCad's own footprint for it: a standing resistor 3.1 × 5.2 mm,
   a kit capacitor 3.1 × 7.2 mm.
 - **No cut-outs for the board.** The board's corners are rounded 2 mm to follow the box. The tray has no pockets.
@@ -359,23 +368,23 @@ It is not a print file yet.
   the corners of the square rod as it turns.
 - **Tray and lid meet at the top of the jacks.** Each jack sits in a slot open to the tray's rim, and the lid's rim
   closes it. The lid has no thin fingers.
-- **Putting the board in needs no tilt:** lower it flat, 1.5 mm toward end B, then slide it home so the DC jack
+- **Putting the board in needs no tilt:** lower it flat, 1.7 mm toward end B, then slide it home so the DC jack
   goes into its opening. The screws hold it there.
 - **Screws:** M3 from below into inserts in the lid, in one line down the middle. Three on the short box. The long
   box has a fourth on the end section, so a cord pushed into jack 2 or 3 does not lever on the neck.
 
 | Check, both lengths | Result |
 |---|---|
-| Box | 128.7 mm (3 ports) or 104.8 mm (1 port) × 51.8 × 23.0 mm, on 2 mm pads. v2.2 is 157.4 mm long |
+| Box | 125.6 mm (3 ports) or 105.0 mm (1 port) × 51.8 × 23.0 mm, on 2 mm pads. v2.2 is 157.4 mm long |
 | Every part has a place | 78 small parts (52 for one port) plus the connectors: none off the board, none overlapping, none too tall for the room above it |
 | Parts against each other, the tray and the lid | no collisions (118 bodies; 87 for one port) |
 | Nothing outside the box's outside shape | none |
 | Rod groove | the square rod's corners clear it by 1.8 mm with the box on its pads |
 | Tilting into the rail | goes in without spreading the rail's walls (the top bevel is 3.5 mm; v2.2 has 3.0) |
 | Cell | 0.3 mm under the lid, 2.4 mm from the groove, 1.1 mm from the board's edge |
-| Putting the board in | flat, slid 1.5 mm, with 0.15 mm to spare all the way |
-| Wall between end A's openings | 4.4 mm or more |
-| DC plug | up to 13.9 mm across without covering the reset pin hole |
+| Putting the board in | flat, slid 1.7 mm, with 0.15 mm to spare all the way |
+| Wall between end A's openings | 4.5 mm or more |
+| DC plug | up to 17 mm across; a dia 8 plug is 8 mm to the side of the rod groove's edge |
 | Printed parts | tray and lid are each one piece |
 | A cable in the ESP's own USB, lid off | clear path |
 
@@ -384,7 +393,7 @@ contact's base hanging off the board, footprints drawn as part bodies and not as
 end A. All are fixed above. The second round agreed, once two parts that had dropped off the list were back.
 
 Not proven by this study: the contacts on two legs (sample test), the ESP board's exact size, the RJ12 jack's pegs
-with 3.1 mm of overhang, and anything about the real copper: through-hole parts close both sides of the board to
+with 3.5 mm of overhang, and anything about the real copper: through-hole parts close both sides of the board to
 tracks, so the KiCad layout is the proof that these places can be wired. To check on the first print: the lid's
 long edges (the screws are all on the middle line), lifting the cell out by its finger notch, and the 0.8 mm lips
 round the openings. The outside review above was of rev 5's study; this layout has not had one yet.

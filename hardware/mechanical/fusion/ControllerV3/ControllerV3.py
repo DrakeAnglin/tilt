@@ -3,10 +3,10 @@ and the box, before the board is drawn in KiCad. Not a print file yet: the board
 body for every part at a place that can be routed), not a KiCad export.
 
 Layout, end A to end B:
-  * End A wall: port 1's RJ12 jack, the reset button and the DC jack (a 5 V charger or the solar panels: one jack
-    for both). The jacks hang over the board's edge and stop 0.3 inside the wall's outer face; the button is all
-    inside, behind a pin hole. Beside the DC jack are the one-jack input parts, which is why the cell starts
-    8.4 mm further in.
+  * End A wall: port 1's RJ12 jack on the room side, the reset button in the middle, and the DC jack (a 5 V charger
+    or the solar panels: one jack for both) on the back wall's side, in front of the cell and well to the side of
+    the rod. The jacks hang over the board's edge and stop 0.1 inside the wall's outer face: flush, never proud. The
+    button is all inside, behind a pin hole. Between the DC jack and the button are the one-jack input parts.
   * The 18650 lies in the board's notch along the back wall, on two tray saddles, between a Keystone 596 button
     contact (+, fixed) and a Keystone 590 leaf contact (-, sprung) that stand on the board at the notch's ends.
     The cell sets the board's length.
@@ -59,20 +59,20 @@ def params(ports=PORTS):
         # board: 2.4 above the floor (RJ12 tails), 1.6 thick, 47 wide, 0.3 off each end wall, corners rounded 2.0
         pcb_gap=2.4, pcb_t=1.6, pcb_y=-25.0, pcb_w=47.0, pcb_body=27.0, pcb_r=2.0, end_gap=0.3,
         # at end B the gap is 1.8: the board is lowered flat, 1.5 toward end B, then slid home into end wall A's openings
-        end_gap_b=1.8,
+        end_gap_b=2.0,
         neck=(18.5, 28.5, 3.0),       # the neck: bx from, to; length
-        tab_len=20.9,                 # the end section: a 6 mm strip of small parts, then the two jacks
-        # RJ12 Amphenol 87180-066LF: 13.25 W x 11.5 H, 16.77 deep; its front 0.3 inside the wall's outer face
+        tab_len=17.6,                 # the end section: a 6 mm strip of small parts, then the two jacks
+        # RJ12 Amphenol 87180-066LF: 13.25 W x 11.5 H, 16.77 deep; its front 0.1 inside the wall's outer face
         # (flush to the eye, and never proud whatever the parts' tolerances)
-        rj_w=13.25, rj_h=11.5, rj_d=16.77, rj_recess=0.3, rj_bx=(8.6, 8.6, 38.4), rj_mouth_w=9.65, rj_mouth=(1.73, 8.50),
+        rj_w=13.25, rj_h=11.5, rj_d=16.77, rj_recess=0.1, rj_bx=(8.6, 8.6, 38.4), rj_mouth_w=9.65, rj_mouth=(1.73, 8.50),
         jack_clear=0.2, jack_clear_top=0.25, jack_clear_bot=0.15, rj_tail=2.1,
         # every opening is tight for its outer 0.8 mm (two lines of a 0.4 nozzle) and 0.5 wider behind that, inside the
         # wall: it looks tight, and a part a little out of square still goes in
         win_lip=0.8, win_flare=0.5,
         # DC jack (a 5 V charger or the solar panels) Same Sky PJ-007 (3.5 x 1.35 plug): 5.0 wide, 11.1 long, 7.4 high (its rear 3.7 is 5.5 high),
         # barrel axis 4.7 above the board, pins 6.0 / 8.3 / 10.9 behind its face (the 8.3 one 2.8 off the axis); its face
-        # 0.3 inside the wall's face. Its size is +-0.2, so its window is 0.25 clear
-        sol=(29.25, 5.0, 11.1, 7.4), sol_axis=4.7, sol_in=0.3, sol_clear=0.25,
+        # 0.1 inside the wall's face. Its size is +-0.2, so its window is 0.25 clear
+        sol=(40.6, 5.0, 11.1, 7.4), sol_axis=4.7, sol_in=0.1, sol_clear=0.25,
         # reset button C&K PTS645VL39 (right-angle): actuator dia 3.5, its tip 3.85 in front of the front leads and
         # 4.05 above the board; body 4.2 deep behind the leads, 7.5 wide (8.5 over its frame legs), 7.3 high. It is all
         # inside the box: its tip stops 0.3 behind the wall, and a dia 2.2 hole lets a pin or a paper clip reach it
@@ -92,7 +92,7 @@ def params(ports=PORTS):
         # (scaled from the drawing); its top fold stands about 12.5 high. L = cell + 2.3 (p35: AA 50.3 -> 52.6)
         ct_w=9.1, ct_h=11.4, ct_fold=12.5, ct_base=6.3, ct_t=0.3, ct_leg_back=3.0, ct_leg_span=8.9,
         ct_btn_d=6.4, ct_btn_z=7.0, ct_btn_proud=0.2, leaf_w=5.1, leaf_reach=4.1, leaf_z=(6.2, 5.0), ct_l_extra=2.3, ct_by0=21.5,
-        # ct_by0: the - contact's line. The first 8.4 mm of it is room for the one-jack input parts, beside the DC jack
+        # ct_by0: the - contact's line. In front of it: the DC jack (9.9 deep on the board) and the one-jack input parts
         ct_edge=0.5,                  # the notch starts this far behind each plate (the cell's end must not meet the board)
         boss_d=7.0, post_d=7.0, screw_l=10.0,
         pull_r=7.0,                   # finger notch in the back wall beside the cell (a tab on the lid fills it)
@@ -131,7 +131,7 @@ def params(ports=PORTS):
     # screw holes (bx, by): one line down the middle, under the rod's groove (the pads take the corners). Three on the
     # main board; the end section has its own, between its jacks, so a cord pushed in there does not lever on the neck
     c['holes'] = ((23.5, 12.8), (23.5, c['main_len'] - 3.9), (23.5, 46.0))
-    c['hole_tab'] = (23.5, c['pcb_len'] - 7.55)
+    c['hole_tab'] = (23.5, c['pcb_len'] - 7.0)
     return c
 
 
@@ -254,18 +254,19 @@ def comps(c=None):
             _p('C 10u (regulator in)', 7.6, y, CB, 'x', 'cap'), _p('C 22u (regulator out)', 7.6, y + 4.1, CB, 'x', 'cap')]
     # its on/off parts: the capacitor by the reset button, the pull-up by the battery line
     out += [_p('C EN', 16.2, 9.2, CK, shape='cap'), _p('R EN pull-up', 15.0, 67.1)]
-    # --- one jack for a 5 V charger or the panels (docs/pcb-v3-concept.md, "One jack"): in the corner beside the DC
-    # jack, the two switches in one SOIC-8 (backwards-plug guard and diode bypass), the three series diodes and
-    # four resistors; the comparator's two TO-92 parts between the jack and the cell's - contact
-    out += [_p('Q4 input switches AO4805', 33.0, 0.6, SOIC8, 'x', 'chip'), _p('R bleed 10k', 40.7, 0.6),
-            _p('D in 1 1N4001', 33.0, 6.1, DV, shape='stand'), _p('D in 2 1N4001', 36.3, 6.1, DV, shape='stand'),
-            _p('D in 3 1N4001', 39.6, 6.1, DV, shape='stand'), _p('R guard gate 100k', 42.9, 6.1),
-            _p('R bypass gate 100k', 33.0, 11.8, along='x'), _p('Z guard gate 12V', 38.2, 11.8, along='x'),
-            _p('R hold 1M', 42.4, 15.3),
-            _p('U3 TL431', 27.3, 10.0, TO92, 'x', 'box'), _p('Q5 2N3906', 27.6, 15.0, TO92, shape='box')]
+    # --- one jack for a 5 V charger or the panels (docs/pcb-v3-concept.md, "One jack"). The DC jack is at the back
+    # wall's side of end A, in front of the cell and well clear of the rod. Its input parts fill the room between it
+    # and the reset button: the two switches in one SOIC-8 (backwards-plug guard and diode bypass), the three series
+    # diodes, the comparator's two TO-92 parts and five resistors
+    out += [_p('Q4 input switches AO4805', 25.4, 0.6, SOIC8, 'x', 'chip'), _p('R bleed 10k', 33.1, 0.4),
+            _p('D in 1 1N4001', 25.4, 6.1, DV, 'x', 'stand'), _p('D in 2 1N4001', 31.0, 6.1, DV, 'x', 'stand'),
+            _p('D in 3 1N4001', 43.3, 2.0, DV, shape='stand'),
+            _p('R guard gate 100k', 43.3, 7.7), _p('Z guard gate 12V', 43.3, 13.0),
+            _p('U3 TL431', 27.3, 10.0, TO92, 'x', 'box'), _p('Q5 2N3906', 33.0, 10.0, TO92, 'x', 'box'),
+            _p('R bypass gate 100k', 27.3, 15.1, along='x')]
     # --- beside the ESP, under the groove, one part to a row: the comparator's resistors, then the charge light and
     # the temperature sensor at the cell's edge, well away from the charger chip
-    names = ['R trip 14.3k', 'R trip 10.0k', 'R drive 2.2k', 'R drive 4.7k']
+    names = ['R trip 14.3k', 'R trip 10.0k', 'R drive 2.2k', 'R drive 4.7k', 'R hold 1M']
     out += [_p(nm, 18.8, 16.5 + ROW * k, along='x') for k, nm in enumerate(names)]
     y = 16.5 + ROW * 6 + 0.1
     out += [_p('Charge light', 18.8, y, LED3, 'x', 'box'),
@@ -281,15 +282,14 @@ def comps(c=None):
             fy = e1 + 1.0 + (n - 1) * (fl + 0.6)
             out.append(('P%d fuse MF-R110' % n, 0.4, 0.4 + ft, fy, fy + fl, fh, 'box'))
             out += _port_block(n, b0, y0)
-    # --- ports 2 and 3's static capacitors and series resistors: on the end section, in a strip two rows deep
-    # behind its jacks; each port's are on its own side
+    # --- ports 2 and 3's static capacitors and series resistors, on the end section: the capacitors in one row behind
+    # the jacks, the resistors between the jacks, round the screw's post; each port's are on its own side
     if c['ports'] > 1:
-        s0 = c['main_len'] + c['neck'][2] + 0.4
-        places = {2: ([(1.2, 0), (1.2, 1), (14.3, 0)], [(8.4, 0), (8.4, 1), (14.3, 1)]),
-                  3: ([(38.6, 0), (38.6, 1), (25.5, 0)], [(33.4, 0), (33.4, 1), (27.5, 1)])}
-        for n, (caps, res) in places.items():
-            out += [_p('P%d %s' % (n, nm), b0, s0 + ROW * r, CK, 'x', 'cap') for nm, (b0, r) in zip(JACK_C, caps)]
-            out += [_p('P%d %s' % (n, nm), b0, s0 + ROW * r, along='x') for nm, (b0, r) in zip(JACK_R, res)]
+        t0 = c['main_len'] + c['neck'][2]
+        for n, k0, res in ((2, 0, [(15.4, 3.8, 'y'), (15.4, 9.0, 'y'), (20.9, 3.8, 'x')]),
+                           (3, 3, [(28.5, 3.8, 'y'), (28.5, 9.0, 'y'), (20.9, 14.2, 'x')])):
+            out += [_p('P%d %s' % (n, nm), 1.9 + 7.2 * (k0 + k), t0 + 0.6, CK, 'x', 'cap') for k, nm in enumerate(JACK_C)]
+            out += [_p('P%d %s' % (n, nm), b0, t0 + dy, along=al) for nm, (b0, dy, al) in zip(JACK_R, res)]
     # --- the battery line, toward the + contact's end: fuse, backwards-cell diode, 470 uF; the header for a cell
     # with a lead
     cl, ct_, ch = c['fuse_cell']
@@ -419,7 +419,9 @@ def facts(c=None):
     hw = {'jack 1': c['rj_w'] / 2 + c['jack_clear'], 'button': c['btn_hole_r'], 'DC jack': c['sol'][1] / 2 + c['sol_clear']}
     order = sorted(ys, key=ys.get)
     f['end_a_webs'] = {'%s | %s' % (a, b): round(ys[b] - hw[b] - ys[a] - hw[a], 2) for a, b in zip(order, order[1:])}
-    f['dc_plug_max_dia'] = round(2 * (ys['DC jack'] - ys['button'] - c['btn_hole_r']) - 0.4, 1)     # without covering the pin hole
+    # the DC plug's room: to the box's outer wall on one side, to the rod groove's edge on the other
+    f['dc_plug_max_dia'] = round(2 * min(c['out_hi'] - ys['DC jack'], ys['DC jack'] - (c['groove_y'] + c['groove_r'])) - 0.4, 1)
+    f['dc_plug_to_groove_edge'] = round(ys['DC jack'] - 4.0 - (c['groove_y'] + c['groove_r']), 2)     # a dia 8 plug, sideways
     f['groove'] = (c['groove_y'], round(c['groove_floor'], 2), c['groove_r'], c['groove_t'])
     return f
 

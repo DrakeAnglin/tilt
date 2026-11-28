@@ -172,8 +172,8 @@ class ControllerV3Fit(unittest.TestCase):
         self.assertEqual(len(V3.pads(c)), 4)
 
     def test_lengths(self):
-        self.assertAlmostEqual(V3.params(3)['L'], 128.7, places=1)
-        self.assertAlmostEqual(V3.params(1)['L'], 104.8, places=1)
+        self.assertAlmostEqual(V3.params(3)['L'], 125.6, places=1)
+        self.assertAlmostEqual(V3.params(1)['L'], 105.0, places=1)
         self.assertLess(V3.params(3)['L'], V2.C['L'])
 
     def test_cell_and_contacts(self):
@@ -199,17 +199,23 @@ class ControllerV3Fit(unittest.TestCase):
 
     def test_fronts_are_flush(self):
         f = V3.facts(V3.params(3))['fronts_behind_wall_face']
-        self.assertLessEqual(f['RJ12'], 0.3)
-        self.assertLessEqual(f['DC jack'], 0.3)
+        for k in ('RJ12', 'DC jack'):                                      # flush: a hair inside the face, never proud
+            self.assertLessEqual(f[k], 0.15)
+            self.assertGreater(f[k], 0.0)
         self.assertNotIn('USB-C', f)                                       # one jack: a 5 V charger or the panels
         c = V3.params(3)
         self.assertGreater(f['button'], c['end_t'])                        # the button is all inside: a pin reaches it
         self.assertLessEqual(c['btn_hole_r'], 1.2)
         for web in V3.facts(c)['end_a_webs'].values():                     # solid wall between end A's openings
             self.assertGreaterEqual(web, 3.0)
-        self.assertGreaterEqual(V3.facts(c)['dc_plug_max_dia'], 9.5)       # a barrel plug does not cover the pin hole
+        self.assertGreaterEqual(V3.facts(c)['dc_plug_max_dia'], 9.5)       # room for a barrel plug's body
+        # the DC jack is on the back wall's side, away from port 1 and clear of the rod: a dia 8 plug is this far
+        # sideways from the groove's edge, and the jack is on the far side of the box's middle from jack 1
+        self.assertGreaterEqual(V3.facts(c)['dc_plug_to_groove_edge'], 6.0)
+        self.assertGreater(c['sol'][0], c['pcb_w'] / 2 + 10)
+        self.assertLess(c['rj_bx'][0], c['pcb_w'] / 2 - 10)
         # the board is slid home into end wall A: the room for that is at end B
-        self.assertGreaterEqual(c['end_gap_b'], c['end_t'] - c['sol_in'] + 0.5)
+        self.assertGreaterEqual(c['end_gap_b'], c['end_t'] - c['sol_in'] + 0.5 - 1e-9)
 
     def test_every_part_has_a_place(self):
         for ports in (1, 3):
