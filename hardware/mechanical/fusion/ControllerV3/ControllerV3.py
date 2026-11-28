@@ -3,14 +3,17 @@ and the box, before the board is drawn in KiCad. Not a print file yet: the board
 body for every part at a place that can be routed), not a KiCad export.
 
 Layout, end A to end B:
-  * End A wall: port 1's RJ12 jack, the reset button, the solar jack and the USB-C socket. The jack and the solar jack
-    hang over the board's edge and stop flush with the wall's outer face; the USB-C socket's mouth is 0.7 inside it
-    (as far as its shell stakes allow); the button stands 0.4 proud.
+  * End A wall: port 1's RJ12 jack, the reset button and the DC jack (a 5 V charger or the solar panels: one jack
+    for both). The jacks hang over the board's edge and stop 0.3 inside the wall's outer face; the button is all
+    inside, behind a pin hole. Beside the DC jack are the one-jack input parts, which is why the cell starts
+    8.4 mm further in.
   * The 18650 lies in the board's notch along the back wall, on two tray saddles, between a Keystone 596 button
     contact (+, fixed) and a Keystone 590 leaf contact (-, sprung) that stand on the board at the notch's ends.
     The cell sets the board's length.
   * Beside the cell, on the room side: the ESP32-C6 on sockets (small parts under it), then the ports' parts, the
     fuses, the 470 uF and the battery header.
+  * The resistors and small capacitors are ordinary through-hole parts, at the size of KiCad's footprints for them;
+    the resistors stand on end.
   * Ports 2 and 3 are on an end section joined by a 10 mm neck, one jack each side of the rod's groove; their jacks
     come through end wall B. PORTS = 1 builds the short box for a board with the end section sawn off.
   * The box stands on four 2 mm foam pads (the blind's lift cords run under it), so its floor is 2 mm above the
@@ -18,7 +21,7 @@ Layout, end A to end B:
 
 The tray's walls stop at the top of the jacks; each jack sits in a slot that is open upward and the lid's rim closes
 it. Putting the board in needs no tilt: it is lowered flat, 1.5 mm toward end B (the jacks there stand out through
-their slots meanwhile), then slid home so the USB-C socket and the solar jack enter their windows in end wall A. The
+their slots meanwhile), then slid home so the DC jack enters its window in end wall A. The
 screws then hold it there. The Fusion driver walks that path backwards as a check, with 0.15 mm to spare.
 
 The contacts are made for a cell that rests on the board. Here the cell hangs through the board, so each contact's
@@ -58,7 +61,7 @@ def params(ports=PORTS):
         # at end B the gap is 1.8: the board is lowered flat, 1.5 toward end B, then slid home into end wall A's openings
         end_gap_b=1.8,
         neck=(18.5, 28.5, 3.0),       # the neck: bx from, to; length
-        tab_len=15.1,                 # the end section
+        tab_len=20.9,                 # the end section: a 6 mm strip of small parts, then the two jacks
         # RJ12 Amphenol 87180-066LF: 13.25 W x 11.5 H, 16.77 deep; its front 0.3 inside the wall's outer face
         # (flush to the eye, and never proud whatever the parts' tolerances)
         rj_w=13.25, rj_h=11.5, rj_d=16.77, rj_recess=0.3, rj_bx=(8.6, 8.6, 38.4), rj_mouth_w=9.65, rj_mouth=(1.73, 8.50),
@@ -66,11 +69,7 @@ def params(ports=PORTS):
         # every opening is tight for its outer 0.8 mm (two lines of a 0.4 nozzle) and 0.5 wider behind that, inside the
         # wall: it looks tight, and a part a little out of square still goes in
         win_lip=0.8, win_flare=0.5,
-        # USB-C GCT USB4125: 8.94 x 6.8 x 3.16, a rounded shell. Its front stakes are 2.6 behind the mouth (pads 1.7
-        # long), so the board's edge can be 1.2 behind the mouth at most: the mouth is 0.7 inside the wall's face.
-        # A plug's overmold stops 1.85 before the mouth (GCT's mating view): 1.15 outside the wall
-        usb=(40.6, 8.94, 6.8, 3.16), usb_in=0.7, usb_clear=0.15,
-        # solar jack Same Sky PJ-007 (3.5 x 1.35 plug): 5.0 wide, 11.1 long, 7.4 high (its rear 3.7 is 5.5 high),
+        # DC jack (a 5 V charger or the solar panels) Same Sky PJ-007 (3.5 x 1.35 plug): 5.0 wide, 11.1 long, 7.4 high (its rear 3.7 is 5.5 high),
         # barrel axis 4.7 above the board, pins 6.0 / 8.3 / 10.9 behind its face (the 8.3 one 2.8 off the axis); its face
         # 0.3 inside the wall's face. Its size is +-0.2, so its window is 0.25 clear
         sol=(29.25, 5.0, 11.1, 7.4), sol_axis=4.7, sol_in=0.3, sol_clear=0.25,
@@ -92,14 +91,15 @@ def params(ports=PORTS):
         # 590: leaf 5.1 wide, 4.1 free reach, its contact bend about 6.2 above the board free and 5.0 fully pressed
         # (scaled from the drawing); its top fold stands about 12.5 high. L = cell + 2.3 (p35: AA 50.3 -> 52.6)
         ct_w=9.1, ct_h=11.4, ct_fold=12.5, ct_base=6.3, ct_t=0.3, ct_leg_back=3.0, ct_leg_span=8.9,
-        ct_btn_d=6.4, ct_btn_z=7.0, ct_btn_proud=0.2, leaf_w=5.1, leaf_reach=4.1, leaf_z=(6.2, 5.0), ct_l_extra=2.3, ct_by0=13.1,
+        ct_btn_d=6.4, ct_btn_z=7.0, ct_btn_proud=0.2, leaf_w=5.1, leaf_reach=4.1, leaf_z=(6.2, 5.0), ct_l_extra=2.3, ct_by0=21.5,
+        # ct_by0: the - contact's line. The first 8.4 mm of it is room for the one-jack input parts, beside the DC jack
         ct_edge=0.5,                  # the notch starts this far behind each plate (the cell's end must not meet the board)
         boss_d=7.0, post_d=7.0, screw_l=10.0,
         pull_r=7.0,                   # finger notch in the back wall beside the cell (a tab on the lid fills it)
         # fuses standing, through-hole (Bourns says not to hand-solder its surface-mount ones). Per port a Bourns
         # MF-R110 (1.1 A, 30 V): 3.0 thick, 8.9 wide, 14.0 high at most. For the cell a Bourns MF-RG400 (4 A, 16 V,
         # 2.8 A at 60 C): 9.9 wide, 3.0 thick, 12.8 high at most
-        fuse=(3.0, 8.9, 14.0), fuse_cell=(9.9, 3.0, 12.8),
+        fuse=(3.0, 8.9, 14.0), fuse_cell=(10.5, 3.6, 12.8),
     )
     c['floor_z'] = c['pad_t']
     c['top'] = c['floor_z'] + c['height']
@@ -130,8 +130,8 @@ def params(ports=PORTS):
     c['esp_z0'] = c['zt'] + c['sock_h'] + c['spacer']
     # screw holes (bx, by): one line down the middle, under the rod's groove (the pads take the corners). Three on the
     # main board; the end section has its own, between its jacks, so a cord pushed in there does not lever on the neck
-    c['holes'] = ((23.5, 12.8), (23.5, 86.0), (23.5, 46.0))
-    c['hole_tab'] = (23.5, c['main_len'] + c['neck'][2] + c['tab_len'] / 2)
+    c['holes'] = ((23.5, 12.8), (23.5, c['main_len'] - 3.9), (23.5, 46.0))
+    c['hole_tab'] = (23.5, c['pcb_len'] - 7.55)
     return c
 
 
@@ -195,31 +195,39 @@ def room_under_lid(y, c=None):
 
 
 # ---------------------------------------------------------------------------------------------- the parts on the board
-# Footprints are courtyards: the part with its solder pads and the room an iron needs. Two courtyards may touch.
-S0805 = (1.9, 3.7, 0.6)       # a hand-solder 0805: across, along (pad to pad), high
-S1206 = (2.3, 4.9, 1.6)       # a 10 or 22 uF capacitor, hand-solder 1206
-SOT23 = (3.6, 4.4, 1.3)       # SOT-23, SOT-23-5 and -6 with their legs' pads
-DO41 = (3.0, 12.4, 2.7)       # lying, legs 10.16 apart, dia 2 pads
+# Footprints are courtyards, the sizes of KiCad's own footprints for these parts: the part with its solder pads. Two
+# courtyards may touch. The resistors and small capacitors are ordinary through-hole parts, as in any maker's kit;
+# the resistors stand on end to save room.
+RV = (3.1, 5.2, 9.5)          # a 1/4 W resistor standing: legs 2.54 apart, body dia 2.5 x 6.3 upright, the other leg bent over
+CK = (3.1, 7.2, 7.0)          # a kit ceramic capacitor: legs 5.08 apart, body 5 x 2.5, 6 high
+CB = (4.1, 7.6, 8.5)          # a 10 or 22 uF ceramic capacitor with legs 5.08 apart, body 7 x 3.5
+LED3 = (4.6, 5.0, 6.0)        # a 3 mm light
+SOT23 = (3.6, 4.4, 1.3)       # SOT-23, SOT-23-5 and -6 with their legs' pads (these chips are not made with long legs)
 PR02 = (4.2, 17.2, 3.9)       # Vishay PR02 2 W: body dia 3.9 x 10 (12 over its caps), legs 15 apart
-DO201 = (5.4, 18.0, 5.3)      # 1N5822 lying: body dia 5.3 x 9.5, legs 15.24 apart, dia 2.6 pads
+SOIC8 = (5.4, 7.6, 1.8)        # SOIC-8 with its legs' pads
+TO92 = (4.9, 5.6, 6.0)        # TO-92, legs in a line
+DV = (3.3, 5.6, 9.0)          # a 1N4001 standing
+DO201 = (5.8, 16.5, 5.3)      # 1N5822 lying: body dia 5.3 x 9.5, legs 12.7 apart, dia 3.2 pads
 
 
-def _p(name, bx0, by0, size=S0805, along='y', shape='smd'):
+def _p(name, bx0, by0, size=RV, along='y', shape='stand'):
     """A part whose long side runs along the board ('y') or across it ('x')."""
     s, l, h = size
     return (name, bx0, bx0 + (s if along == 'y' else l), by0, by0 + (l if along == 'y' else s), h, shape)
 
 
 def _port_block(n, bx0, by0):
-    """A port's parts that stay by the ESP, in an 8.1 x 17.2 block: the 6.8 ohm 2 W resistor, the switch and the
-    four small parts round it."""
-    out = [_p('P%d R 6.8R 2W' % n, bx0, by0, PR02, shape='axial'), _p('P%d switch AO3401A' % n, bx0 + 4.3, by0, SOT23, shape='chip')]
-    names = ['R gate', 'R pull-up', 'C gate', 'C angle 100n']
-    slots = [(bx0 + r, by0 + k) for k in (4.6, 8.4) for r in (4.3, 6.2)]
-    return out + [_p('P%d %s' % (n, nm), sx, sy) for nm, (sx, sy) in zip(names, slots)]
+    """A port's parts that stay on the main board, in an 11.1 x 17.2 block: the 6.8 ohm 2 W resistor lying, the switch
+    with two standing resistors under it, and two capacitors beside them."""
+    return [_p('P%d R 6.8R 2W' % n, bx0, by0, PR02, shape='axial'), _p('P%d switch AO3401A' % n, bx0 + 4.3, by0, SOT23, shape='chip'),
+            _p('P%d R gate' % n, bx0 + 4.3, by0 + 4.6), _p('P%d R pull-up' % n, bx0 + 4.3, by0 + 9.8),
+            _p('P%d C gate' % n, bx0 + 8.0, by0, CK, shape='cap'), _p('P%d C angle 100n' % n, bx0 + 8.0, by0 + 7.2, CK, shape='cap')]
 
 
-JACK_SIDE = ['C IN1 10n', 'C IN2 10n', 'C EN 100n', 'R IN1 220', 'R IN2 220', 'R angle 1k']     # the parts that sit by a port's jack
+JACK_C = ['C IN1 10n', 'C IN2 10n', 'C EN 100n']        # a port's static capacitors: right behind its jack
+JACK_R = ['R IN1 220', 'R IN2 220', 'R angle 1k']       # and its series resistors
+JACK_SIDE = JACK_C + JACK_R
+ROW = 3.1                                               # one row of standing parts
 
 
 def comps(c=None):
@@ -229,53 +237,66 @@ def comps(c=None):
     c = c or C
     out = []
     e0, e1 = c['esp_by'], c['esp_by'] + c['esp_l']
-    # --- port 1's static capacitors and series resistors, right behind its jack
-    out += [_p('P1 %s' % nm, 1.0 + 3.9 * (k % 3), 15.9 + 2.1 * (k // 3), along='x') for k, nm in enumerate(JACK_SIDE)]
-    # --- between the ESP's two sockets (soldered before the sockets): the charger in the middle, 4 mm from either
-    # socket, its copper on the board's underside; the regulator; the sense dividers
-    u1 = _p('U1 charger BQ21040', 7.9, e0 + 0.6, SOT23, shape='chip')
-    u2 = _p('U2 regulator RT9080', 7.9, e0 + 15.4, SOT23, shape='chip')
-    c10 = _p('C 10u (regulator in)', 4.1, e0 + 15.4, S1206)
-    c22 = _p('C 22u (regulator out)', 11.7, e0 + 15.4, S1206)
-    out += [u1, u2, c10, c22]
-    taken = [p[1:5] for p in (u1, u2, c10, c22)]
-    names = ['R ISET 1k', 'C charger in 1u', None, None, 'C charger out 1u', 'R TS 1.0k', 'R TS 237k', None,     # round the charger
-             'R USB sense 390', 'R USB sense 620', 'R USB sense 10k', 'R solar sense a', 'R solar sense b', 'R charge light',
-             'R cell sense 1M a', 'R cell sense 1M b', 'C cell sense 100n', 'Charge light', None, None,
-             'R EN pull-up', 'C EN']
-    slots = []
-    for k in range(7):
-        for r in range(6):
-            sx, sy = 4.1 + 1.9 * r, e0 + 0.6 + 3.7 * k
-            if not any(sx < t[1] - 1e-6 and sx + S0805[0] > t[0] + 1e-6 and sy < t[3] - 1e-6 and sy + S0805[1] > t[2] + 1e-6 for t in taken):
-                slots.append((sx, sy))
-    assert len(slots) >= len(names), 'no room between the sockets for %d parts' % len(names)
-    out += [_p(nm, sx, sy) for nm, (sx, sy) in zip(names, slots) if nm]
-    # --- beside the ESP, under the groove: the three input diodes and the place for a fourth
-    for nm, b0, y0 in (('D USB 1N5817', 19.2, 16.5), ('D solar 1 1N4001', 23.4, 16.5), ('D solar 2 1N4001', 23.4, 29.3), ('D solar 3 (place)', 19.2, 29.3)):
-        out.append(_p(nm, b0, y0, DO41, shape='axial'))
-    # --- by the USB-C socket: its two 5.1 k resistors
-    out += [_p('R CC1 5.1k', 31.9, 0.5, along='x'), _p('R CC2 5.1k', 31.9, 2.7, along='x')]
+    # --- behind port 1's jack and on between the ESP's two sockets (soldered before the sockets), in rows across:
+    # port 1's static capacitors and series resistors first, a capacitor and a resistor to a row
+    y = 15.9
+    for k, (cn, rn) in enumerate(zip(JACK_C, JACK_R)):
+        out += [_p('P1 %s' % cn, 3.7, y + ROW * k, CK, 'x', 'cap'), _p('P1 %s' % rn, 10.9, y + ROW * k, along='x')]
+    # the charger with its parts, 4 mm from either socket
+    y += 3 * ROW
+    out += [_p('U1 charger BQ21040', 3.8, y + 0.1, SOT23, shape='chip'),
+            _p('C charger in 1u', 7.6, y, CK, 'x', 'cap'), _p('C charger out 1u', 7.6, y + ROW, CK, 'x', 'cap'),
+            _p('R ISET 1k', 3.7, y + 2 * ROW, along='x'), _p('R TS 1.0k', 8.9, y + 2 * ROW, along='x'),
+            _p('R TS 237k', 3.7, y + 3 * ROW, along='x'), _p('R charge light', 8.9, y + 3 * ROW, along='x')]
+    # the regulator with its two capacitors
+    y += 4 * ROW
+    out += [_p('U2 regulator RT9080', 3.8, y + 0.1, SOT23, shape='chip'),
+            _p('C 10u (regulator in)', 7.6, y, CB, 'x', 'cap'), _p('C 22u (regulator out)', 7.6, y + 4.1, CB, 'x', 'cap')]
+    # its on/off parts: the capacitor by the reset button, the pull-up by the battery line
+    out += [_p('C EN', 16.2, 9.2, CK, shape='cap'), _p('R EN pull-up', 15.0, 67.1)]
+    # --- one jack for a 5 V charger or the panels (docs/pcb-v3-concept.md, "One jack"): in the corner beside the DC
+    # jack, the two switches in one SOIC-8 (backwards-plug guard and diode bypass), the three series diodes and
+    # four resistors; the comparator's two TO-92 parts between the jack and the cell's - contact
+    out += [_p('Q4 input switches AO4805', 33.0, 0.6, SOIC8, 'x', 'chip'), _p('R bleed 10k', 40.7, 0.6),
+            _p('D in 1 1N4001', 33.0, 6.1, DV, shape='stand'), _p('D in 2 1N4001', 36.3, 6.1, DV, shape='stand'),
+            _p('D in 3 1N4001', 39.6, 6.1, DV, shape='stand'), _p('R guard gate 100k', 42.9, 6.1),
+            _p('R bypass gate 100k', 33.0, 11.8, along='x'), _p('Z guard gate 12V', 38.2, 11.8, along='x'),
+            _p('R hold 1M', 42.4, 15.3),
+            _p('U3 TL431', 27.3, 10.0, TO92, 'x', 'box'), _p('Q5 2N3906', 27.6, 15.0, TO92, shape='box')]
+    # --- beside the ESP, under the groove, one part to a row: the comparator's resistors, then the charge light and
+    # the temperature sensor at the cell's edge, well away from the charger chip
+    names = ['R trip 14.3k', 'R trip 10.0k', 'R drive 2.2k', 'R drive 4.7k']
+    out += [_p(nm, 18.8, 16.5 + ROW * k, along='x') for k, nm in enumerate(names)]
+    y = 16.5 + ROW * 6 + 0.1
+    out += [_p('Charge light', 18.8, y, LED3, 'x', 'box'),
+            ('Temperature sensor NTC', 24.5, 26.6, y, y + 4.6, 6.0, 'box')]           # its bead is bent over to touch the cell
+    # --- past the + contact's line, along end B's edge: the two sense dividers
+    y = c['main_len'] - 8.5
+    names = [('R DC sense a', RV), ('R DC sense b', RV), ('C DC sense 100n', CK), ('R cell sense 1M a', RV), ('R cell sense 1M b', RV), ('C cell sense 100n', CK)]
+    out += [_p(nm, 1.2 + ROW * k, y, size, shape='stand' if size is RV else 'cap') for k, (nm, size) in enumerate(names)]
     # --- past the ESP: the port fuses standing along the room-side edge, one block per port
     ft, fl, fh = c['fuse']
-    for n, (b0, y0) in enumerate(((3.8, e1 + 0.6), (11.9, e1 + 0.6), (3.8, e1 + 18.0)), 1):
+    for n, (b0, y0) in enumerate(((3.8, e1 + 0.6), (15.0, e1 + 3.7), (3.8, e1 + 18.0)), 1):
         if n == 1 or c['ports'] > 1:
             fy = e1 + 1.0 + (n - 1) * (fl + 0.6)
             out.append(('P%d fuse MF-R110' % n, 0.4, 0.4 + ft, fy, fy + fl, fh, 'box'))
             out += _port_block(n, b0, y0)
-    # --- ports 2 and 3's static capacitors and series resistors: on the end section, between its two jacks
+    # --- ports 2 and 3's static capacitors and series resistors: on the end section, in a strip two rows deep
+    # behind its jacks; each port's are on its own side
     if c['ports'] > 1:
-        s0 = c['main_len'] + c['neck'][2] + 0.5
-        for n, b0 in ((2, 15.6), (3, 27.6)):
-            out += [_p('P%d %s' % (n, nm), b0 + 1.9 * (k % 2), s0 + 3.8 * (k // 2)) for k, nm in enumerate(JACK_SIDE)]
-    # --- the battery line, at the + contact's end: fuse, backwards-cell diode, 470 uF; the header for a cell with a
-    # lead; the temperature sensor by the cell, well away from the charger and the input diodes
+        s0 = c['main_len'] + c['neck'][2] + 0.4
+        places = {2: ([(1.2, 0), (1.2, 1), (14.3, 0)], [(8.4, 0), (8.4, 1), (14.3, 1)]),
+                  3: ([(38.6, 0), (38.6, 1), (25.5, 0)], [(33.4, 0), (33.4, 1), (27.5, 1)])}
+        for n, (caps, res) in places.items():
+            out += [_p('P%d %s' % (n, nm), b0, s0 + ROW * r, CK, 'x', 'cap') for nm, (b0, r) in zip(JACK_C, caps)]
+            out += [_p('P%d %s' % (n, nm), b0, s0 + ROW * r, along='x') for nm, (b0, r) in zip(JACK_R, res)]
+    # --- the battery line, toward the + contact's end: fuse, backwards-cell diode, 470 uF; the header for a cell
+    # with a lead
     cl, ct_, ch = c['fuse_cell']
-    out += [('F cell fuse MF-RG400', 12.2, 12.2 + ct_, 72.9, 72.9 + cl, ch, 'box'),
-            _p('D backwards cell 1N5822', 21.2, 62.7, DO201, shape='axial'),
-            ('C 470uF', 3.9, 11.9, 82.3, 90.3, 11.5, 'radial'),
-            ('JST-XH header', 12.2, 18.4, 64.2, 72.2, 7.0, 'box'),              # clear of the groove: its plug stands 10 high
-            ('Temperature sensor NTC', 24.6, 26.6, 58.0, 62.5, 6.0, 'box')]           # its bead is bent over to touch the cell
+    out += [('F cell fuse MF-RG400', 15.0, 15.0 + ct_, 72.8, 72.8 + cl, ch, 'box'),
+            _p('D backwards cell 1N5822', 20.9, 67.0, DO201, shape='axial'),
+            ('C 470uF', 0.5, 9.1, 82.2, 90.8, 11.5, 'radial'),
+            ('JST-XH header', 9.3, 17.8, 83.8, 90.7, 7.0, 'box')]               # its plug stands 10 high
     return out
 
 
@@ -287,12 +308,10 @@ def keepouts(c=None):
     for p, y, xf, xr, s in jacks(c):
         a, b = sorted((xf, xr))
         out.append(('RJ12 %d' % p, y - c['pcb_y'] - c['rj_w'] / 2, y - c['pcb_y'] + c['rj_w'] / 2, a - px - (0.0 if s < 0 else 0.6), b - px + (0.6 if s < 0 else 0.0)))
-    ux, uw, ul, uh = c['usb']
-    out.append(('USB-C socket', ux - uw / 2 - 0.3, ux + uw / 2 + 0.3, c['usb_in'] - px, c['usb_in'] - px + ul + 0.9))
     sx, sw, sl, sh = c['sol']
     f0 = c['sol_in'] - px
-    out.append(('Solar jack', sx - sw / 2, sx + sw / 2, f0, f0 + sl + 0.4))
-    out.append(('Solar jack pin 3', sx - 2.8 - 1.0, sx - 2.8 + 1.0, f0 + 8.3 - 1.0, f0 + 8.3 + 1.0))       # 2.8 off the axis, toward the room side
+    out.append(('DC jack', sx - sw / 2, sx + sw / 2, f0, f0 + sl + 0.4))
+    out.append(('DC jack pin 3', sx - 2.8 - 1.0, sx - 2.8 + 1.0, f0 + 8.3 - 1.0, f0 + 8.3 + 1.0))       # 2.8 off the axis, toward the room side
     b_, bw, bl, bh = c['btn']
     lead = c['btn_tip'] + c['btn_reach'] - px
     out.append(('Reset button', b_ - c['btn_frame'] / 2, b_ + c['btn_frame'] / 2, c['btn_tip'] - px, lead + bl + 1.0))
@@ -362,7 +381,7 @@ def layout_problems(c=None):
             bad.append('%s is %.1f high, room %.1f' % (nm, h, room))
     for i, a in enumerate(ks):                                                # the big parts against each other
         for b in ks[i + 1:]:
-            if a[0][:10] != b[0][:10] and _hit(a, b):
+            if a[0][:7] != b[0][:7] and _hit(a, b):
                 bad.append('%s overlaps %s' % (a[0], b[0]))
     return bad
 
@@ -395,13 +414,12 @@ def facts(c=None):
     f['esp_tips_to_lid'] = round(min(room_under_lid(K(r, 0, c)[1] + d, c) - tip for r in c['esp_rows'] for d in (-0.4, 0.4)), 2)
     f['jack_top_to_seam'] = round(c['zs'] - (zt + c['rj_h']), 2)
     f['jack_to_groove_channel'] = round(min(z_under(y + s * c['rj_w'] / 2, c['groove_t'], c) - (zt + c['rj_h']) for _, y, _, _, _ in jacks(c) for s in (-1, 1)), 2)
-    f['fronts_behind_wall_face'] = {'RJ12': c['rj_recess'], 'solar': c['sol_in'], 'USB-C': c['usb_in'], 'button': c['btn_tip']}
-    ys = {'jack 1': jacks(c)[0][1], 'button': K(c['btn'][0], 0, c)[1], 'solar': K(c['sol'][0], 0, c)[1], 'USB-C': K(c['usb'][0], 0, c)[1]}
-    hw = {'jack 1': c['rj_w'] / 2 + c['jack_clear'], 'button': c['btn_hole_r'], 'solar': c['sol'][1] / 2 + c['sol_clear'], 'USB-C': c['usb'][1] / 2 + c['usb_clear']}
+    f['fronts_behind_wall_face'] = {'RJ12': c['rj_recess'], 'DC jack': c['sol_in'], 'button': c['btn_tip']}
+    ys = {'jack 1': jacks(c)[0][1], 'button': K(c['btn'][0], 0, c)[1], 'DC jack': K(c['sol'][0], 0, c)[1]}
+    hw = {'jack 1': c['rj_w'] / 2 + c['jack_clear'], 'button': c['btn_hole_r'], 'DC jack': c['sol'][1] / 2 + c['sol_clear']}
     order = sorted(ys, key=ys.get)
     f['end_a_webs'] = {'%s | %s' % (a, b): round(ys[b] - hw[b] - ys[a] - hw[a], 2) for a, b in zip(order, order[1:])}
-    f['solar_plug_max_dia'] = round(2 * min(ys['USB-C'] - 6.2 - ys['solar'], ys['solar'] - ys['button'] - c['btn_hole_r']) - 0.4, 1)   # beside a USB-C plug 12.4 wide
-    f['usb_board_edge_behind_mouth'] = round(c['pcb_x'] - c['usb_in'], 2)
+    f['dc_plug_max_dia'] = round(2 * (ys['DC jack'] - ys['button'] - c['btn_hole_r']) - 0.4, 1)     # without covering the pin hole
     f['groove'] = (c['groove_y'], round(c['groove_floor'], 2), c['groove_r'], c['groove_t'])
     return f
 
@@ -463,8 +481,6 @@ def build(bx, cyl, cone, uni, cut, rbox, obox, c=None):
     by, bc, rc = c['bat_y'], c['bat_zc'], c['bat_d'] / 2 + 0.2
     bat_xc = c['bat_x0'] + c['bat_l'] / 2
     cx0, cx1 = c['bat_x1'] - c['bat_lmax'] - 0.6, c['bat_x1'] + 0.3          # the cell's place, longest cell
-    ux, uw, ul, uh = c['usb']
-    _, uy = K(ux, 0, c)
     _, sy = K(c['sol'][0], 0, c)
     sw, sl, sh = c['sol'][1:]
     _, ry = K(c['btn'][0], 0, c)
@@ -492,10 +508,7 @@ def build(bx, cyl, cone, uni, cut, rbox, obox, c=None):
         tray = cut(tray, bx(xa, xb, y - jw, y + jw, jz0, zs + 1))
         xa, xb = (wl, ia + ri + 0.2) if s < 0 else (in_b - ri - 0.2, L - wl)      # the sill is lower behind its outer lip
         tray = cut(tray, bx(xa, xb, y - jw, y + jw, jz0 - wf, zs + 1))
-    # end wall A: the USB-C socket's rounded window, the solar jack's window, the pin hole to the reset button
-    uc = c['usb_clear']
-    tray = cut(tray, stadium(-1, ia + 0.01, uy, zt + uh / 2, uw / 2 + uc, uh / 2 + uc),
-               stadium(wl, ia + 0.01, uy, zt + uh / 2, uw / 2 + uc + 0.2, uh / 2 + uc + wf))
+    # end wall A: the DC jack's window and the pin hole to the reset button
     sc = c['sol_clear']
     tray = cut(tray, bx(-1, ia + 0.01, sy - sw / 2 - sc, sy + sw / 2 + sc, zt - sc, zt + sh + sc),
                bx(wl, ia + 0.01, sy - sw / 2 - sc - 0.2, sy + sw / 2 + sc + 0.2, zt - sc - wf, zt + sh + sc + wf))
@@ -542,7 +555,7 @@ def build(bx, cyl, cone, uni, cut, rbox, obox, c=None):
     _, eyc = K(c['esp_bx'], 0, c)
     lip = cut(lip, bx(ex0 - 1.0, ex1 + 1.0, ilo - 1, eyc + c['esp_w'] / 2 + 0.6, zb, c['esp_z0'] + c['esp_t'] + c['esp_tip'] + 0.5))
     lip = cut(lip, cyl((cx0 - 1.5, by, bc), (cx1 + 1.5, by, bc), rc + 0.3))
-    lip = cut(lip, bx(-1, ia + 3.0, uy - uw / 2 - 2, uy + uw / 2 + 2, zb, zs + 0.3), bx(-1, ia + 3.0, sy - sw / 2 - 2, sy + sw / 2 + 2, zb, zs + 0.3))
+    lip = cut(lip, bx(-1, ia + 3.0, sy - sw / 2 - 2, sy + sw / 2 + 2, zb, zs + 0.3))
     lip = cut(lip, bx(bat_xc - c['pull_r'] - 1, bat_xc + c['pull_r'] + 1, ihi - 3, ohi + 1, zb, zl + 1))
     for nm, a0, a1, b0, b1, h, shape in comps(c):                           # and beside anything tall that stands at the board's edge
         if h > c['rj_h'] - c['lip_h'] and (a0 < 2.0 or a1 > c['pcb_w'] - 2.0):
@@ -605,21 +618,12 @@ def build(bx, cyl, cone, uni, cut, rbox, obox, c=None):
         P.append(('RJ12 %d jack' % p, j))
         t0, t1 = (xr - 3.6, xr + 0.6) if s < 0 else (xr - 0.6, xr + 3.6)
         P.append(('RJ12 %d tails' % p, bx(t0, t1, y - 3.8, y + 3.8, zb - c['rj_tail'], zb)))
-    # USB-C socket: a rounded shell with its rounded mouth
-    ua = c['usb_in']
-    usb = cut(stadium(ua, ua + ul, uy, zt + uh / 2, uw / 2, uh / 2),
-              stadium(ua - 1, ua + 4.5, uy, zt + uh / 2, 8.34 / 2, 2.56 / 2))
-    usb = uni(usb, bx(ua + 1.2, ua + 5.6, uy - 3.3, uy + 3.3, zt + uh / 2 - 0.35, zt + uh / 2 + 0.35))       # its tongue
-    for dx in (2.6, 6.4):                                                   # its four shell stakes, through the board
-        for dy in (-4.32, 4.32):
-            usb = uni(usb, bx(ua + dx - 0.4, ua + dx + 0.4, uy + dy - 0.15, uy + dy + 0.15, zt - 1.0, zt + 1.0))
-    P.append(('USB-C socket', usb))
-    # solar jack: its block, the lower rear part, the round socket in its face
+    # DC jack: its block, the lower rear part, the round socket in its face
     sa = c['sol_in']
     sol = uni(bx(sa, sa + 7.4, sy - sw / 2, sy + sw / 2, zt, zt + sh), bx(sa + 7.39, sa + sl, sy - sw / 2, sy + sw / 2, zt, zt + 5.5))
     sol = cut(sol, cyl((sa - 1, sy, zt + c['sol_axis']), (sa + 6.2, sy, zt + c['sol_axis']), 2.1))
     sol = uni(sol, cyl((sa + 0.8, sy, zt + c['sol_axis']), (sa + 6.2, sy, zt + c['sol_axis']), 0.65))
-    P.append(('Solar jack', sol))
+    P.append(('DC jack', sol))
     # reset button: body behind its front leads, actuator out through the wall
     bw, bl, bh = c['btn'][1:]
     tip = c['btn_tip']
@@ -648,9 +652,18 @@ def build(bx, cyl, cone, uni, cut, rbox, obox, c=None):
             body = cyl(((xa + xb) / 2, (ya + yb_) / 2, zt + 0.3), ((xa + xb) / 2, (ya + yb_) / 2, zt + 0.3 + h), (xb - xa) / 2)
         elif shape == 'chip':                                               # body with its legs' pads either side
             body = uni(bx(xa + 0.75, xb - 0.75, ya + 1.15, yb_ - 1.15, zt + 0.1, zt + h), bx(xa + 0.95, xb - 0.95, ya + 0.3, yb_ - 0.3, zt, zt + 0.3))
-        elif shape == 'smd':                                                # the chip inside its courtyard, on its two pads
-            ix, iy = (0.85, 0.3) if (xb - xa) > (yb_ - ya) else (0.3, 0.85)
-            body = uni(bx(xa + ix, xb - ix, ya + iy, yb_ - iy, zt + 0.05, zt + h), bx(xa + ix / 3, xb - ix / 3, ya + iy / 3, yb_ - iy / 3, zt, zt + 0.1))
+        elif shape == 'stand':                                              # a resistor on end: its body over one leg, the other leg bent over to its hole
+            lx = (xb - xa) > (yb_ - ya)
+            a_, b_ = ((xa + 1.35, (ya + yb_) / 2), (xb - 1.45, (ya + yb_) / 2)) if lx else (((xa + xb) / 2, ya + 1.35), ((xa + xb) / 2, yb_ - 1.45))
+            body = uni(cyl((a_[0], a_[1], zt + 0.6), (a_[0], a_[1], zt + 6.9), 1.25),
+                       cyl((a_[0], a_[1], zt), (a_[0], a_[1], zt + h - 0.3), 0.3),
+                       cyl((b_[0], b_[1], zt), (b_[0], b_[1], zt + h - 0.3), 0.3),
+                       cyl((a_[0], a_[1], zt + h - 0.3), (b_[0], b_[1], zt + h - 0.3), 0.3))
+        elif shape == 'cap':                                                # a small capacitor standing on its two legs
+            lx = (xb - xa) > (yb_ - ya)
+            ix, iy = (max((xb - xa - 4.0) / 2, 0.1), 0.1) if lx else (0.1, max((yb_ - ya - 4.0) / 2, 0.1))
+            xm, ym = (xa + xb) / 2, (ya + yb_) / 2
+            body = uni(bx(xa + ix, xb - ix, ya + iy, yb_ - iy, zt + 1.0, zt + h), bx(xm - 0.3, xm + 0.3, ym - 0.3, ym + 0.3, zt, zt + 1.0))
         else:
             body = bx(xa, xb, ya, yb_, zt, zt + h)
         P.append((nm, body))
@@ -679,14 +692,12 @@ def build(bx, cyl, cone, uni, cut, rbox, obox, c=None):
     out['Screws'] = [('M3x%.0f %d' % (c['screw_l'], k), uni(cone((x, y, c['floor_z']), 2.95, (x, y, c['floor_z'] + 1.6), 1.45),
                                                           cyl((x, y, c['floor_z'] + 1.55), (x, y, c['floor_z'] + c['screw_l']), 1.45)))
                      for k, (x, y) in enumerate(HOLES)]
-    # plugs: the charge cable's USB-C plug (12.4 x 6.5 overmold, stops 1.85 before the socket's mouth), the solar plug
-    # (dia 8 body, dia 3.5 barrel), an RJ12 plug in port 1, and a cable in the ESP's own USB-C (lid off: flashing)
+    # plugs: the DC plug of a charger cable or the panels (dia 8 body, dia 3.5 barrel), an RJ12 plug in port 1, and a
+    # cable in the ESP's own USB-C (lid off: flashing)
     pw, ph, pl = c['esp_plug']
     ez = c['esp_z0'] + c['esp_t'] + 1.6
     y1j = jacks(c)[0][1]
-    out['Plugs'] = [('USB-C plug', uni(stadium(-22, ua - 1.85, uy, zt + uh / 2, 6.2, 3.25),
-                                       stadium(ua - 1.85, ua + 4.3, uy, zt + uh / 2, 4.12, 1.2))),
-                    ('Solar plug', uni(cyl((-24, sy, zt + c['sol_axis']), (sa - 0.3, sy, zt + c['sol_axis']), 4.0),
+    out['Plugs'] = [('DC plug', uni(cyl((-24, sy, zt + c['sol_axis']), (sa - 0.3, sy, zt + c['sol_axis']), 4.0),
                                        cyl((sa - 0.3, sy, zt + c['sol_axis']), (sa + 6.0, sy, zt + c['sol_axis']), 1.75))),
                     ('RJ12 plug', bx(-14, c['rj_recess'] + 9.0, y1j - c['rj_mouth_w'] / 2 + 0.15, y1j + c['rj_mouth_w'] / 2 - 0.15,
                                      zt + c['rj_mouth'][0] + 0.15, zt + c['rj_mouth'][1] - 0.15)),
