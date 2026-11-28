@@ -86,20 +86,22 @@ Not needed to build a hub: the code, the API, push alerts, updates from the Mac 
 
 One compiled file: `main/hub.cpp` includes the parts below once, in this order (each uses what the ones before it
 hold). The pure rules beside them are tested on the Mac (`test/`). The hub's own code is tested on the Mac too, on
-the stand-in board (`test/hub_board_test.cpp`, `test/host_esp`): `hub_store.h` and `hub_pair.h` so far, each including
-what it uses by its SDK name, so the test program includes them in its own order (`hub_store.h`, then `hub_pair.h`).
+the stand-in board (`test/hub_board_test.cpp`, `test/host_esp`, with a fake iCloud in place of the TLS connection):
+`hub_store.h`, `hub_pair.h`, `cloud.h` and `hub_alerts.h` so far, each including what it uses by its SDK name, so the
+test program includes them in its own order (`hub_store.h`, `hub_pair.h`, `cloud.h`, then `hub_alerts.h`).
 
 - `hub.cpp`: the includes, Thread start, the status light, factory reset, `app_main`.
 - `hub_store.h`: what the hub keeps about each controller, in memory and in flash.
 - `hub_matter.h`: Matter: one Window covering per blind, the Apple Home setup code, the homes the hub is in.
 - `hub_ctrl.h`: the link to the controllers over Thread (on `ctrl_link.h` and `tilt_link.h`).
-- `hub_alerts.h`: when the hub tells owners (on `alert_rules.h`; `cloud.h` sends them).
+- `hub_alerts.h`: when the hub tells Owners (on `alert_rules.h`), and `cloud.h`, which it includes: push alerts
+  through iCloud (one pass of the iCloud task is `cloudPass()`; its loop is in `hub.cpp`).
 - `hub_care.h`: settings backups, the care task, new controllers nearby on Bluetooth.
 - `hub_update.h`: firmware for a controller through the hub, and the hub's own (on `hub_file.h`).
 - `hub_pair.h`: the hub's people: keys, setup code, the hub's id, pairing (on `hub_people.h`; the key exchange is the controller's `tilt_pair.h`).
 - `hub_api.h`: what the app asks the hub: the relay to a controller, the hub's commands, the HTTP handlers, and
   the one-time code for another home app (last, after its one caller, so the binary stays the same).
-- `cloud.h`, `lights.h`: push alerts through iCloud, and the color light.
+- `lights.h`: the color light.
 
 ### The hub's HTTP API
 
@@ -130,7 +132,8 @@ own, for the hub's alerts), so iCloud sends the push. No Tilt server, no other p
 as when the hub last answered) that can't reach the hub for 3 minutes shows it, once per outage.
 
 - **Code:** the rules in `main/alert_rules.h` (tested in `blinds_matter/test/logic_test.cpp`), sending in
-  `main/cloud.h`, every alert through `alertRaise()`. The app's words: `app/Tilt/Shared/Words.swift` (`AlertWords`);
+  `main/cloud.h`, every alert through `alertRaise()` (`cloud.h` and `main/hub_alerts.h` are tested in
+  `test/hub_board_test.cpp`). The app's words: `app/Tilt/Shared/Words.swift` (`AlertWords`);
   the push is worded by the app's notification extension (`app/Tilt/TiltAlerts`).
 - **A record** holds the topic (a random name only phones that talked to the controller know), the kind, the blind
   (port), the room's name, a short detail (the battery percent, the blind's name, why an update failed), a number and
