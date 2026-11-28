@@ -71,7 +71,7 @@ jobs:
     needs: plan
     # always(): a pull request skips "plan" but still does the dry run.
     if: always() && (github.event_name == 'pull_request' || needs.plan.outputs.release == 'true')
-    runs-on: macos-26
+    runs-on: xcode-27      # Xcode 27: what the app is written with; macos-26 cannot compile it
     timeout-minutes: 120
     environment: ${{ github.event_name != 'pull_request' && 'app-store' || '' }}
     permissions:
