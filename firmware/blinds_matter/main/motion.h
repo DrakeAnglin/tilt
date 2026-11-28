@@ -367,7 +367,7 @@ void cfgApply(const Settings &n) {
   cfgSave();
 }
 
-bool uiActive();                               // app_main.cpp
+bool uiActive();                               // blinds_pass.h
 // The blinds task's pacing: the last move tick (100 Hz), the last idle read and whose turn is next, the last watch read.
 struct TickTimes { uint32_t move = 0, idle = 0, watch = 0; int idlePort = 0; } tickTimes;
 void motionTick() {

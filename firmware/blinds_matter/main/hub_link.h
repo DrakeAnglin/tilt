@@ -163,8 +163,8 @@ esp_err_t hBackup(httpd_req_t *r) {              // the owner, or the hub (a Gue
 // Owner: put a backup back, in pieces (o = offset in bytes, d = hex, end=1 on the last). Settings and the time zone
 // take effect at once, and on a Tilt Hub so do Apple Home's tiles (the hub remakes them from the status). Only the
 // controller's own Matter endpoints are added or removed only at the next start, for the Home layout (hksep) and,
-// with one covering per blind, each blind's hidden (app_main.cpp). This does not restart; the app does, after a
-// restore at setup.
+// with one covering per blind, each blind's hidden (passBegin, blinds_pass.h). This does not restart; the app does,
+// after a restore at setup.
 esp_err_t hRestore(httpd_req_t *r) {
   Lock l;
   std::string &in = hubMem.in;
