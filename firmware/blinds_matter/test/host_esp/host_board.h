@@ -26,6 +26,9 @@
 //   firmware slots slots(): the running slot's label, size, image length (-1: cannot be read), its state (kept, on
 //                  trial, -1: cannot be read), its SHA-256, and whether the other slot holds a firmware, its version,
 //                  whether a switch to it is refused, and whether it was set to start next (esp_ota_ops.h)
+//                  otherFailed: the other slot holds a firmware that did not work (the last invalid one)
+//   tasks          tasks(): the tasks made since the start (name, stack, priority) and the notifies each got; a
+//                  restart() clears them too
 //   restarts       restarts(): how many times the firmware restarted the chip (esp_restart, or a go-back that worked).
 //                  Neither returns: they throw host::Restarted, the test catches it and restarts the board itself
 //   the chip       chipRev, heapFree, heapMin: what esp_chip_info and the free memory calls give; celsius: the chip's
@@ -65,7 +68,9 @@ struct Slots {
   char otherVersion[32] = "2.2.9";
   bool refuseSwitch = false;                           // esp_ota_set_boot_partition fails
   bool bootOther = false;                              // the other slot was set to start next
+  bool otherFailed = false;                            // the other slot holds a firmware that did not work (went back)
 };
+struct Task { std::string name; uint32_t stack; unsigned prio; int notified; };   // a task made (freertos/task.h)
 struct Entry { bool blob = false; std::vector<uint8_t> bytes; };    // an NVS value: a blob, or one byte (u8)
 
 struct Board {
@@ -87,6 +92,7 @@ struct Board {
   bool ledcTimer = false;
   int resetReason = 1;                                 // ESP_RST_POWERON
   std::deque<Mutex> mutexes;
+  std::deque<Task> tasks;                              // the tasks made since the start (xTaskCreate)
   std::deque<PmLock> pmLocks;
   bool usb = false;                                    // a computer on the USB port
   std::vector<void (*)()> hooks;
@@ -206,6 +212,7 @@ inline void restart() {
   b.pendingDuty.clear();
   b.ledcTimer = false;
   b.mutexes.clear();
+  b.tasks.clear();
   b.pmLocks.clear();
   b.usb = false;
   b.lastLog.clear();
@@ -261,6 +268,7 @@ inline void fillRandom(void *p, size_t n) {
 
 // ---- firmware slots, restarts
 inline Slots &slots() { return board().slots; }
+inline std::deque<Task> &tasks() { return board().tasks; }
 inline int restarts() { return board().restarts; }
 [[noreturn]] inline void restarted() { board().restarts++; throw Restarted(); }
 

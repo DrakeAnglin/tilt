@@ -13,7 +13,19 @@
 //
 // The key: main/cloud_key.h (not in Git; tools/cloudkit_key.py makes it), copied to flash at the first start, like
 // the setup code. A public release carries no key: each hub keeps its own in flash.
+//
+// It includes what it uses by its SDK name (TAG comes from whoever includes it), so it compiles right after
+// hub_pair.h: it is tested on the Mac on the stand-in board (test/hub_board_test.cpp) with a fake iCloud in place of
+// the TLS connection. The iCloud task's loop is in hub.cpp; one pass of it is cloudPass().
 #pragma once
+#include <cstdint>
+#include <string>
+#include <cJSON.h>
+#include <esp_log.h>
+#include <esp_system.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
 #include <esp_tls.h>
 #include <esp_heap_caps.h>
 #include <esp_crt_bundle.h>                      // just the two roots in main/cloud_roots.pem (sdkconfig.defaults)
@@ -21,6 +33,8 @@
 #include <mbedtls/sha256.h>
 #include <mbedtls/base64.h>
 #include <time.h>
+#include "hub_store.h"                           // nv, ms, rng
+#include "tilt_crypto.h"                         // hexOf, unhex
 #if __has_include("cloud_key.h") && !defined(TILT_RELEASE)
 #include "cloud_key.h"                           // CLOUD_KEY_ID, CLOUD_KEY_ID_PROD, CLOUD_KEY_HEX
 #endif
@@ -63,7 +77,7 @@ static volatile uint32_t ckLastOkAt = 0;         // epoch s of the last alert iC
 
 static void alertsSave() { nvs_set_blob(nv, "alertq", alertq, sizeof alertq); nvs_set_u32(nv, "alertn", alertN); nvs_commit(nv); }
 
-// Something to tell the owners. topic: the controller's (or the hub's own). Returns at once; sent when it can be.
+// Something to tell the Owners. topic: the controller's (or the hub's own). Returns at once; sent when it can be.
 static void alertRaise(const uint8_t topic[16], const char *kind, int port, const char *name, const char *detail = "") {
   if (!alertMx) return;
   bool any = false;
@@ -216,59 +230,64 @@ static bool ckSend(const char *env, Alert &a, bool unsure) {
   return false;
 }
 static bool netUp();
-// Each environment goes on its own: one that fails (no schema there yet, say) waits longer and longer between tries,
-// and never holds the other back.
-static void cloudTask(void *) {
-  uint32_t fails[CK_NENV] = {}, nextTry[CK_NENV] = {};
-  uint32_t waitMs = 5000;
-  for (;;) {
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(waitMs));
-    waitMs = 30000;
-    if (!ckKeyOk || !netUp() || time(nullptr) < 1700000000) continue;   // no key, no Wi-Fi or no clock yet: wait
-    bool memWait = false;
-    for (int e = 0; e < CK_NENV && !memWait; e++) {
-      if (nextTry[e] && (int32_t)(nextTry[e] - ms()) > 0) continue;
-      nextTry[e] = 0;
-      for (;;) {                                 // this environment's waiting alerts, oldest first
-        xSemaphoreTake(alertMx, portMAX_DELAY);
-        int i = -1;
-        uint32_t now = (uint32_t)time(nullptr);
-        bool dropped = false;
-        for (int k = 0; k < ALERT_Q; k++) {
-          Alert &q = alertq[k];
-          if (!q.used) continue;
-          if (!q.at) q.at = now;                 // happened before the clock was set: about now
-          if (now - q.at > ALERT_KEEP_S) { ESP_LOGW(TAG, "alert %lu (%s) too old: dropped", (unsigned long)q.n, q.kind); q.used = 0; dropped = true; continue; }
-          if (q.sent & (1 << e)) continue;
-          if (i < 0 || q.n < alertq[i].n) i = k;
-        }
-        if (dropped) alertsSave();
-        Alert a = i >= 0 ? alertq[i] : Alert{};
-        xSemaphoreGive(alertMx);
-        if (i < 0) break;
-        bool ok = ckSend(CK_ENVS[e], a, a.unsure & (1 << e));
-        if (!ok && !strcmp(ckLastErr, "waiting for memory")) { memWait = true; break; }   // not a failure: again in a minute
-        xSemaphoreTake(alertMx, portMAX_DELAY);
-        if (alertq[i].used && alertq[i].n == a.n) {
-          Alert &q = alertq[i];
-          if (ok) { q.sent |= 1 << e; q.unsure &= ~(1 << e); }
-          else if (ckLastStatus < 0 || ckLastStatus >= 500) q.unsure |= 1 << e;   // it may have gone through
-          if (q.sent == (1 << CK_NENV) - 1) q.used = 0;
-          alertsSave();
-        }
-        xSemaphoreGive(alertMx);
-        if (ok) { ESP_LOGI(TAG, "alert %lu (%s, %s) sent to %s", (unsigned long)a.n, a.kind, a.name, CK_ENVS[e]); fails[e] = 0; continue; }
-        fails[e]++;
-        uint32_t back = fails[e] > 6 ? 900000 : 15000u << fails[e];   // 30 s, 1 min, ... up to 15 minutes
-        nextTry[e] = (ms() + back) | 1;
-        ESP_LOGW(TAG, "alert %lu not sent to %s yet (%s): again in %lu s", (unsigned long)a.n, CK_ENVS[e], ckLastErr, (unsigned long)(back / 1000));
-        break;
+// The iCloud task's own state: per environment, the failures in a row and when it may try again (ms; 0: now).
+struct CloudRun {
+  uint32_t fails[CK_NENV];
+  uint32_t nextTry[CK_NENV];
+};
+static CloudRun cloudRun;
+static void cloudTask(void *);                   // hub.cpp: waits, then cloudPass(), for ever
+// One pass of the iCloud task: each environment goes on its own, oldest alert first. One that fails (no schema there
+// yet, say) waits longer and longer between tries, and never holds the other back. Returns how many ms to wait before
+// the next pass.
+static uint32_t cloudPass() {
+  CloudRun &run = cloudRun;
+  uint32_t waitMs = 30000;
+  if (!ckKeyOk || !netUp() || time(nullptr) < 1700000000) return waitMs;   // no key, no Wi-Fi or no clock yet: wait
+  bool memWait = false;
+  for (int e = 0; e < CK_NENV && !memWait; e++) {
+    if (run.nextTry[e] && (int32_t)(run.nextTry[e] - ms()) > 0) continue;
+    run.nextTry[e] = 0;
+    for (;;) {                                   // this environment's waiting alerts, oldest first
+      xSemaphoreTake(alertMx, portMAX_DELAY);
+      int i = -1;
+      uint32_t now = (uint32_t)time(nullptr);
+      bool dropped = false;
+      for (int k = 0; k < ALERT_Q; k++) {
+        Alert &q = alertq[k];
+        if (!q.used) continue;
+        if (!q.at) q.at = now;                   // happened before the clock was set: about now
+        if (now - q.at > ALERT_KEEP_S) { ESP_LOGW(TAG, "alert %lu (%s) too old: dropped", (unsigned long)q.n, q.kind); q.used = 0; dropped = true; continue; }
+        if (q.sent & (1 << e)) continue;
+        if (i < 0 || q.n < alertq[i].n) i = k;
       }
+      if (dropped) alertsSave();
+      Alert a = i >= 0 ? alertq[i] : Alert{};
+      xSemaphoreGive(alertMx);
+      if (i < 0) break;
+      bool ok = ckSend(CK_ENVS[e], a, a.unsure & (1 << e));
+      if (!ok && !strcmp(ckLastErr, "waiting for memory")) { memWait = true; break; }   // not a failure: again in a minute
+      xSemaphoreTake(alertMx, portMAX_DELAY);
+      if (alertq[i].used && alertq[i].n == a.n) {
+        Alert &q = alertq[i];
+        if (ok) { q.sent |= 1 << e; q.unsure &= ~(1 << e); }
+        else if (ckLastStatus < 0 || ckLastStatus >= 500) q.unsure |= 1 << e;   // it may have gone through
+        if (q.sent == (1 << CK_NENV) - 1) q.used = 0;
+        alertsSave();
+      }
+      xSemaphoreGive(alertMx);
+      if (ok) { ESP_LOGI(TAG, "alert %lu (%s, %s) sent to %s", (unsigned long)a.n, a.kind, a.name, CK_ENVS[e]); run.fails[e] = 0; continue; }
+      run.fails[e]++;
+      uint32_t back = run.fails[e] > 6 ? 900000 : 15000u << run.fails[e];   // 30 s, 1 min, ... up to 15 minutes
+      run.nextTry[e] = (ms() + back) | 1;
+      ESP_LOGW(TAG, "alert %lu not sent to %s yet (%s): again in %lu s", (unsigned long)a.n, CK_ENVS[e], ckLastErr, (unsigned long)(back / 1000));
+      break;
     }
-    if (memWait) { waitMs = 60000; continue; }
-    for (int e = 0; e < CK_NENV; e++)            // wake for the next environment that is backing off
-      if (nextTry[e]) { int32_t left = (int32_t)(nextTry[e] - ms()); waitMs = left < 1000 ? 1000 : (uint32_t)left < waitMs ? (uint32_t)left : waitMs; }
   }
+  if (memWait) return 60000;
+  for (int e = 0; e < CK_NENV; e++)              // wake for the next environment that is backing off
+    if (run.nextTry[e]) { int32_t left = (int32_t)(run.nextTry[e] - ms()); waitMs = left < 1000 ? 1000 : (uint32_t)left < waitMs ? (uint32_t)left : waitMs; }
+  return waitMs;
 }
 static int alertsWaiting() {
   int n = 0;
