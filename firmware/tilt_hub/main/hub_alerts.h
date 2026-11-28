@@ -1,7 +1,15 @@
-// When the Tilt Hub tells a controller's owners: the rules are alert_rules.h, cloud.h sends them. This is the ESP
+// When the Tilt Hub tells a controller's Owners: the rules are alert_rules.h, cloud.h sends them. This is the ESP
 // side: what was already told (in flash), and the alerts from pushes, care rounds and updates. Part of hub.cpp.
+// It includes what it uses (ctrlCommand is hub_ctrl.h's), so it is tested on the Mac on the stand-in board
+// (test/hub_board_test.cpp), right after cloud.h.
 #pragma once
-// ---- Alert rules (alert_rules.h): when the hub tells a controller's owners. cloud.h sends them.
+#include <string>
+#include <cJSON.h>
+#include <esp_ota_ops.h>
+#include "hub_store.h"                           // ctrls, findCtrl, stateMx, otaFor
+#include "cloud.h"                               // alertRaise: push alerts through iCloud
+#include "alert_rules.h"                         // when to send them
+static std::string ctrlCommand(int c, const std::string &cmd);   // hub_ctrl.h
 struct Memo {                                    // per controller, by id (flash "amemo2"): what was already told
   char id[13];
   char name[33];                                 // its room's name (kept: the hub may restart while it is silent)
@@ -9,6 +17,8 @@ struct Memo {                                    // per controller, by id (flash
   AlertMemo r;
 };
 static Memo memos[MAX_CTRL];
+struct TopicAsk { uint32_t at[MAX_CTRL]; };      // per controller: when its topic was last asked (ms | 1; 0 never)
+static TopicAsk topicAsk;
 static void memosSave() { nvs_set_blob(nv, "amemo2", memos, sizeof memos); nvs_commit(nv); }
 static void memosLoad() { size_t n = sizeof memos; if (nvs_get_blob(nv, "amemo2", memos, &n) != ESP_OK || n != sizeof memos) memset(memos, 0, sizeof memos); }
 static Memo &memoOf(int c) {
@@ -53,9 +63,8 @@ static void alertsCare() {
     }
     bool ask = !topicKnown(m) && ctrls[c].seen && ms() - ctrls[c].seen < 60000;
     xSemaphoreGive(stateMx);
-    static uint32_t askedAt[MAX_CTRL];
-    if (!ask || (askedAt[c] && ms() - askedAt[c] < 600000)) continue;
-    askedAt[c] = ms() | 1;
+    if (!ask || (topicAsk.at[c] && ms() - topicAsk.at[c] < 600000)) continue;
+    topicAsk.at[c] = ms() | 1;
     std::string r = ctrlCommand(c, "/api/s");
     cJSON *j = cJSON_Parse(r.c_str());
     const char *t = j ? cJSON_GetStringValue(cJSON_GetObjectItem(j, "topic")) : nullptr;
@@ -78,7 +87,7 @@ static void alertUpdateFailed(int c, const char *why) {     // from the update t
   xSemaphoreGive(stateMx);
   alertRaise(t, "update", 9, name, why);
 }
-// The hub's own new firmware went back to the old one (it did not work): tell its owners once per version.
+// The hub's own new firmware went back to the old one (it did not work): tell its Owners once per version.
 static void alertHubUpdate() {
   const esp_partition_t *bad = esp_ota_get_last_invalid_partition();
   esp_app_desc_t d;

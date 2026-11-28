@@ -39,6 +39,10 @@ inline const esp_partition_t *esp_ota_get_next_update_partition(const esp_partit
   static esp_partition_t p = {0x200000, 0x1e0000, "ota_1"};
   return &p;
 }
+// The other slot when it holds a firmware that did not work (host::Slots otherFailed), else none.
+inline const esp_partition_t *esp_ota_get_last_invalid_partition() {
+  return host::slots().otherFailed ? esp_ota_get_next_update_partition(nullptr) : nullptr;
+}
 inline esp_err_t esp_ota_get_partition_description(const esp_partition_t *, esp_app_desc_t *d) {
   if (!host::slots().otherHasFirmware) return ESP_ERR_NOT_FOUND;
   memcpy(d->version, host::slots().otherVersion, sizeof d->version);

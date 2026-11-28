@@ -10,3 +10,13 @@ inline void vTaskDelay(TickType_t ticks) {
   }
   host::advanceMs((int64_t)ticks * portTICK_PERIOD_MS);
 }
+// Tasks: xTaskCreate does not run the task; the board lists the tasks made (host::tasks(): name, stack, priority), and
+// xTaskNotifyGive counts the notifies each one got.
+typedef void (*TaskFunction_t)(void *);
+typedef host::Task *TaskHandle_t;
+inline BaseType_t xTaskCreate(TaskFunction_t, const char *name, uint32_t stack, void *, UBaseType_t prio, TaskHandle_t *h) {
+  host::board().tasks.push_back(host::Task{name, stack, prio, 0});
+  if (h) *h = &host::board().tasks.back();
+  return pdPASS;
+}
+inline void xTaskNotifyGive(TaskHandle_t t) { if (t) t->notified++; else host::fault("xTaskNotifyGive on no task"); }

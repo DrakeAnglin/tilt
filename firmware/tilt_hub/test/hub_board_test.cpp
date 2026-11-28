@@ -1,7 +1,9 @@
 // Tests for the Tilt Hub's own code on the host board (firmware/blinds_matter/test/host_esp/host_board.h, with the
-// hub's own stand-ins in test/host_esp): main/hub_store.h and main/hub_pair.h, run on the Mac with real mbedtls and the
-// real cJSON (tools/host_cjson.py): tools/firmware_tests.sh. The real files run unchanged; the include path picks the
-// stand-in SDK headers. The hub's parts are included in hub.cpp's order; later parts add theirs here.
+// hub's own stand-ins in test/host_esp): main/hub_store.h, main/hub_pair.h, main/cloud.h and main/hub_alerts.h, run on
+// the Mac with real mbedtls, the real cJSON (tools/host_cjson.py) and a fake iCloud (test/host_esp/esp_tls.h):
+// tools/firmware_tests.sh. The real files run unchanged; the include path picks the stand-in SDK headers. Each part
+// includes what it uses, so the test program includes them in its own order (store, pair, cloud, alerts); later parts
+// add theirs here.
 //   hub_board_test <link.json>   (firmware/blinds_matter/test/wire/link.json: the sealed-command vector)
 #include <cstdio>
 #include <cstdlib>
@@ -13,13 +15,43 @@
 static const char *TAG = "hub";
 static const char *buildPin = "24681357";       // the setup code the build would carry (hub.cpp: setup_pin.h)
 #define HUB_SETUP_PIN buildPin
+// The iCloud key the build would carry (main/cloud_key.h): a throwaway P-256 key, as variables a test sets. TILT_RELEASE
+// keeps a developer's real main/cloud_key.h out of the test program (main/ is on the include path).
+#define TILT_RELEASE 1
+static const char *const TEST_KEY_HEX = "bcbb97d0d49c2c8f0e0f1d47ffd68d78b55ad4bd1238d59143be67ba14cd7151";
+static const char *const TEST_KEY_PUB =          // its public half (uncompressed point), to check the signatures
+    "04c4e14182460a8bd2ba6a81e095e585967bb3b086dad8e3ae2a5bbf500f5b472f3031a80a7fa72f1b21ef8d2bd88c1bf3846ad50af6d01dfcae45cb654c3403c8";
+static const char *buildKeyId = "devkey1", *buildKeyIdProd = "prodkey1", *buildKeyHex = TEST_KEY_HEX;
+#define CLOUD_KEY_ID buildKeyId
+#define CLOUD_KEY_ID_PROD buildKeyIdProd
+#define CLOUD_KEY_HEX buildKeyHex
 #include "../main/hub_store.h"
 #include "../main/hub_pair.h"
+#include "../main/cloud.h"
+#include "../main/hub_alerts.h"
 #include <nvs_flash.h>
+#include <mbedtls/asn1.h>
 #include "../../blinds_matter/test/sim_phone.h"
 
 static int passed = 0, failed = 0;
 #define CHECK(cond, what) do { if (cond) passed++; else { failed++; printf("FAIL line %d: %s\n", __LINE__, what); } } while (0)
+
+// Until their files join the test program: hub_api.h's netUp (#277), hub_update.h's cloudBusy (#276), hub_ctrl.h's
+// ctrlCommand (#275), and hub.cpp's iCloud task loop (the tests call cloudPass themselves).
+static bool wifiUp = true, updating = false;
+static bool netUp() { return wifiUp; }
+static bool cloudBusy() { return updating; }
+static int ctrlCalls = 0, ctrlSlot = -1;
+static bool ctrlLockFree = true;                 // stateMx was free during every ctrlCommand
+static std::string ctrlGot, ctrlAnswer;
+static std::string ctrlCommand(int c, const std::string &cmd) {
+  ctrlCalls++;
+  ctrlSlot = c;
+  ctrlGot = cmd;
+  ctrlLockFree = ctrlLockFree && !host::held(stateMx);
+  return ctrlAnswer;
+}
+static void cloudTask(void *) {}
 
 // hub_api.h's hubCommand, until that file joins (#277): it records the command and gives a set answer.
 static int cmdCalls = 0, cmdSlot = -1;
@@ -51,6 +83,22 @@ static void hubStartValues() {
   memset(setupPin, 0, sizeof setupPin);
   hubIdKept.clear();
   cmdCalls = 0; cmdSlot = -1; cmdGot.clear(); cmdAnswer = "{\"ok\":1}";
+  memset(alertq, 0, sizeof alertq);
+  alertN = 0;
+  alertMx = nullptr;
+  cloudTaskH = nullptr;
+  memset(ckKeyId, 0, sizeof ckKeyId);
+  memset(ckKey, 0, sizeof ckKey);
+  ckKeyOk = false;
+  ckLastStatus = 0;
+  ckLastErr[0] = 0;
+  ckLastOkAt = 0;
+  ckMemBefore = 0; ckMemLow = 0; ckMemWorst = SIZE_MAX;
+  cloudRun = CloudRun{};
+  memset(memos, 0, sizeof memos);
+  topicAsk = TopicAsk{};
+  wifiUp = true; updating = false;
+  ctrlCalls = 0; ctrlSlot = -1; ctrlLockFree = true; ctrlGot.clear(); ctrlAnswer.clear();
 }
 // A start of the hub as app_main does it, as far as these parts go.
 static void start() {
@@ -544,6 +592,896 @@ static void testWaitingPhone() {
   CHECK(sec(o.seal("/api/info", hboot), resp, "secDo (new boot): the lock is free") == 200, "a frame for the new boot id: 200");
 }
 
+// ---- push alerts: the queue, the key, the request, the answer (cloud.h)
+static const time_t T0 = 1767225600;             // 2026-01-01 00:00:00 UTC
+static const uint8_t TOPIC[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+static const std::string OK_BODY = "{\"records\":[{\"recordName\":\"r\"}]}";
+using hubhost::requests;
+using hubhost::TlsRequest;
+
+// A start of the hub with push alerts on, as app_main does it: the wall clock set (unless noClock), the key from the
+// build, the memos from flash. Free memory back to plenty (the shared board keeps it over a restart).
+static void cloudStart(bool clock = true) {
+  host::board().heapFree = 180000;
+  host::board().heapMin = 150000;
+  start();
+  if (clock) host::setWallClock(T0);
+  cloudBegin();
+  memosLoad();
+}
+static void cloudFirstStart(bool clock = true) { host::wipeFlash(); cloudStart(clock); }
+static void okBoth() { hubhost::answer(200, OK_BODY); hubhost::answer(200, OK_BODY); }
+static void both(hubhost::TlsKind k) { hubhost::answerKind(k); hubhost::answerKind(k); }
+static void raiseAlert(const char *kind = "stall", int port = 1, const char *name = "Den", const char *detail = "Left") {
+  alertRaise(TOPIC, kind, port, name, detail);
+}
+static Alert *alertNumbered(uint32_t n) {
+  for (auto &a : alertq) if (a.used && a.n == n) return &a;
+  return nullptr;
+}
+static std::vector<Alert> alertsInFlash() {
+  std::vector<uint8_t> b = host::flashBlob("hub", "alertq");
+  std::vector<Alert> out(ALERT_Q);
+  if (b.size() == sizeof alertq) memcpy(out.data(), b.data(), b.size());
+  return out;
+}
+static int usedInFlash() { int n = 0; for (auto &a : alertsInFlash()) n += a.used; return n; }
+
+// What a request held.
+static std::string bodyOf(const TlsRequest &r) { size_t h = r.text.find("\r\n\r\n"); return h == std::string::npos ? "" : r.text.substr(h + 4); }
+static std::string headerOf(const TlsRequest &r, const std::string &name) {
+  size_t h = r.text.find("\r\n" + name + ": ");
+  if (h == std::string::npos) return "";
+  h += name.size() + 4;
+  return r.text.substr(h, r.text.find("\r\n", h) - h);
+}
+static std::string lineOf(const TlsRequest &r) { return r.text.substr(0, r.text.find("\r\n")); }
+static std::string subOf(const TlsRequest &r) { std::string l = lineOf(r); return l.size() > 14 ? l.substr(5, l.size() - 14) : ""; }
+static bool isOp(const TlsRequest &r, const char *env, const char *op) {
+  return subOf(r) == std::string("/database/1/iCloud.app.tilt.blinds/") + env + "/public/records/" + op;
+}
+static int countOp(const char *env, const char *op) { int n = 0; for (auto &r : requests()) n += isOp(r, env, op); return n; }
+static cJSON *recordOf(cJSON *body) {           // the record of a modify request's body
+  return cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(body, "operations"), 0), "record");
+}
+static std::string fieldOf(const TlsRequest &r, const char *f) {   // a field's value of a modify request, as text
+  cJSON *j = cJSON_Parse(bodyOf(r).c_str());
+  cJSON *v = cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(recordOf(j), "fields"), f), "value");
+  std::string out = cJSON_IsString(v) ? v->valuestring : cJSON_IsNumber(v) ? std::to_string((long long)v->valuedouble) : "";
+  if (j) cJSON_Delete(j);
+  return out;
+}
+// CloudKit's check of a request's signature, with the throwaway key's public half over date:base64(sha256(body)):subpath.
+static bool signatureOk(const std::string &date, const std::string &body, const std::string &sub, const std::string &sigB64) {
+  uint8_t h[32], der[160], pub[65];
+  size_t dn = 0;
+  if (mbedtls_base64_decode(der, sizeof der, &dn, (const uint8_t *)sigB64.data(), sigB64.size()) != 0) return false;
+  mbedtls_sha256((const uint8_t *)body.data(), body.size(), h, 0);
+  uint8_t bh[48];
+  size_t bn = 0;
+  mbedtls_base64_encode(bh, sizeof bh, &bn, h, 32);
+  std::string msg = date + ":" + std::string((char *)bh, bn) + ":" + sub;
+  mbedtls_sha256((const uint8_t *)msg.data(), msg.size(), h, 0);
+  unhex(TEST_KEY_PUB, pub, 65);
+  mbedtls_ecp_group grp; mbedtls_ecp_point q; mbedtls_mpi r, s;
+  mbedtls_ecp_group_init(&grp); mbedtls_ecp_point_init(&q); mbedtls_mpi_init(&r); mbedtls_mpi_init(&s);
+  uint8_t *p = der, *end = der + dn;
+  size_t len = 0;
+  bool ok = mbedtls_asn1_get_tag(&p, end, &len, MBEDTLS_ASN1_CONSTRUCTED | MBEDTLS_ASN1_SEQUENCE) == 0 && p + len == end &&
+            mbedtls_asn1_get_mpi(&p, end, &r) == 0 && mbedtls_asn1_get_mpi(&p, end, &s) == 0 &&
+            mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1) == 0 && mbedtls_ecp_point_read_binary(&grp, &q, pub, 65) == 0 &&
+            mbedtls_ecdsa_verify(&grp, h, 32, &q, &r, &s) == 0;
+  mbedtls_ecp_group_free(&grp); mbedtls_ecp_point_free(&q); mbedtls_mpi_free(&r); mbedtls_mpi_free(&s);
+  return ok;
+}
+static bool requestSigned(const TlsRequest &r) {
+  return signatureOk(headerOf(r, "X-Apple-CloudKit-Request-ISO8601Date"), bodyOf(r), subOf(r), headerOf(r, "X-Apple-CloudKit-Request-SignatureV1"));
+}
+static cJSON *cloudInfo() {                      // cloudJson() as the app's hub page reads it (nullptr: not JSON)
+  cJSON *j = cJSON_Parse(("{" + cloudJson() + "}").c_str());
+  if (j && !cJSON_IsObject(cJSON_GetObjectItem(j, "cloud"))) { cJSON_Delete(j); j = nullptr; }
+  return j;
+}
+static double infoNum(const char *k) {
+  cJSON *j = cloudInfo();
+  cJSON *v = j ? cJSON_GetObjectItem(cJSON_GetObjectItem(j, "cloud"), k) : nullptr;
+  double n = cJSON_IsNumber(v) ? v->valuedouble : -999;
+  if (j) cJSON_Delete(j);
+  return n;
+}
+static bool infoHas(const char *k) {
+  cJSON *j = cloudInfo();
+  bool has = j && cJSON_GetObjectItem(cJSON_GetObjectItem(j, "cloud"), k);
+  if (j) cJSON_Delete(j);
+  return has;
+}
+static std::string infoStr(const char *k) {
+  cJSON *j = cloudInfo();
+  const char *v = j ? cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetObjectItem(j, "cloud"), k)) : nullptr;
+  std::string out = v ? v : "";
+  if (j) cJSON_Delete(j);
+  return out;
+}
+
+static void testAlertQueue() {
+  firstStart();
+  raiseAlert();
+  CHECK(alertsWaiting() == 0 && !host::flashHas("hub", "alertq"), "an alert raised before cloudBegin: nothing queued");
+  cloudFirstStart();
+  const uint8_t zero[16] = {0};
+  alertRaise(zero, "stall", 0, "Den");
+  CHECK(alertsWaiting() == 0 && host::lastLog() == "W hub: alert stall for Den not sent: no topic known yet",
+        "an alert with an all-zero topic: nothing queued, a warning");
+  CHECK(host::tasks().size() == 1 && host::tasks()[0].name == "cloud" && host::tasks()[0].stack == 8192 && host::tasks()[0].prio == 3,
+        "cloudBegin makes one task: cloud, 8192 bytes, priority 3");
+  raiseAlert();
+  CHECK(host::tasks()[0].notified == 1, "a raise wakes the iCloud task once");
+  CHECK(alertsWaiting() == 1 && usedInFlash() == 1, "an alert raised: queued and in flash");
+  cloudStart();
+  CHECK(host::tasks().size() == 1, "a restart: the task is made once again, not twice");
+  Alert *a = alertNumbered(1);
+  CHECK(a && !strcmp(a->kind, "stall") && a->port == 1 && !strcmp(a->name, "Den") && !strcmp(a->detail, "Left") && !memcmp(a->topic, TOPIC, 16),
+        "a restart: the alert is back from flash with its number");
+  CHECK(a && a->at == (uint32_t)T0, "it kept its time");
+  raiseAlert("silent", 9, "Den", "");
+  CHECK(alertNumbered(2) != nullptr && alertsWaiting() == 2, "after a restart the next alert gets the next number");
+
+  cloudFirstStart();
+  alertRaise(TOPIC, "a-kind-too-long-for-it", -1, "a room name that is far longer than thirty-two letters",
+             "a detail longer than twenty-three");
+  a = alertNumbered(1);
+  CHECK(a && a->port == 9, "a blind under 0: 9 (the whole controller)");
+  CHECK(a && !strcmp(a->kind, "a-kind-too-") && strlen(a->name) == 32 && !strcmp(a->detail, "a detail longer than tw") && strlen(a->name) == 32 && strlen(a->detail) == 23,
+        "a kind, name and detail longer than their fields: cut, and still ended");
+
+  cloudFirstStart(false);
+  raiseAlert();
+  CHECK(alertNumbered(1) && alertNumbered(1)->at == 0, "raised with no clock: time 0");
+  host::setWallClock(T0 + 50);
+  okBoth();
+  cloudPass();
+  CHECK(requests().size() == 2 && fieldOf(requests()[0], "n") == "1", "the clock set: it is sent");
+  CHECK(bodyOf(requests()[0]).find("\"at\":{\"value\":" + std::to_string((long long)(T0 + 50) * 1000) + ",\"type\":\"TIMESTAMP\"}") != std::string::npos,
+        "an alert raised with no clock gets the time of the pass that sends it");
+
+  cloudFirstStart();
+  for (int i = 0; i < 11; i++) raiseAlert();
+  bool rest = true;
+  for (uint32_t n = 2; n <= 11; n++) rest = rest && alertNumbered(n);
+  CHECK(alertsWaiting() == 10 && !alertNumbered(1) && rest, "eleven alerts: ten kept, the one with the lowest number gone");
+  CHECK(host::lastLog() == "I hub: alert 11: stall, Den, Left", "the eleventh is logged");
+  CHECK(usedInFlash() == 10, "ten in flash");
+  cloudFirstStart();
+  for (int i = 0; i < 10; i++) raiseAlert();
+  alertq[4].used = 0;
+  raiseAlert();
+  CHECK(alertsWaiting() == 10 && alertq[4].used && alertq[4].n == 11 && alertNumbered(1), "a free place in the middle: used, none dropped");
+
+  host::wipeFlash();
+  Alert other[ALERT_Q + 1] = {};
+  other[0].used = 1; other[0].n = 5;
+  host::putFlashBlob("hub", "alertq", other, sizeof other);
+  cloudStart();
+  CHECK(alertsWaiting() == 0, "an alertq record of another size in flash: an empty queue");
+
+  cloudFirstStart();
+  raiseAlert();
+  host::advanceMs((int64_t)ALERT_KEEP_S * 1000 + 1000);
+  cloudPass();
+  CHECK(alertsWaiting() == 0 && usedInFlash() == 0 && requests().empty(), "an alert older than a week at a pass: dropped, flash saved, not sent");
+  CHECK(host::lastLog() == "W hub: alert 1 (stall) too old: dropped", "the drop is logged");
+  cloudFirstStart();
+  raiseAlert();
+  host::advanceMs((int64_t)ALERT_KEEP_S * 1000 - 1000);
+  okBoth();
+  cloudPass();
+  CHECK(requests().size() == 2 && alertsWaiting() == 0, "an alert a second under a week old: still sent");
+}
+
+static void testCloudKey() {
+  buildKeyId = "devkey1"; buildKeyIdProd = "prodkey1"; buildKeyHex = TEST_KEY_HEX;
+  cloudFirstStart();
+  CHECK(host::flashStr("hub", "ckid") == "devkey1" && host::flashStr("hub", "ckidp") == "prodkey1", "empty flash and a build with a key: both key IDs saved");
+  CHECK(host::flashBlob("hub", "ckkey") == bytesOf(TEST_KEY_HEX), "the key is saved");
+  CHECK(ckKeyOk && !strcmp(ckKeyId[0], "devkey1") && !strcmp(ckKeyId[1], "prodkey1"), "alerts can go");
+  CHECK(infoNum("key") == 1, "the hub page: key 1");
+
+  std::vector<uint8_t> other(32, 0x5a);
+  host::putFlashBlob("hub", "ckkey", other.data(), 32);
+  cloudStart();
+  CHECK(host::flashBlob("hub", "ckkey") == other, "the same build again: nothing rewritten");
+  buildKeyId = "devkey2";
+  cloudStart();
+  CHECK(host::flashStr("hub", "ckid") == "devkey2" && host::flashBlob("hub", "ckkey") == bytesOf(TEST_KEY_HEX), "a build with a new key ID: flash replaced");
+  CHECK(host::lastLog() == "I hub: iCloud key saved", "the log says so");
+  buildKeyIdProd = "prodkey2";
+  host::putFlashBlob("hub", "ckkey", other.data(), 32);
+  cloudStart();
+  CHECK(host::flashStr("hub", "ckidp") == "prodkey2" && host::flashBlob("hub", "ckkey") == bytesOf(TEST_KEY_HEX), "a new production key ID alone: flash replaced");
+
+  buildKeyId = ""; buildKeyIdProd = ""; buildKeyHex = "";
+  cloudStart();
+  CHECK(ckKeyOk && !strcmp(ckKeyId[0], "devkey2") && !strcmp(ckKeyId[1], "prodkey2") && !memcmp(ckKey, bytesOf(TEST_KEY_HEX).data(), 32),
+        "a build with no key (a release) on a hub with a key in flash: the flash key is used");
+  cloudFirstStart();
+  CHECK(!ckKeyOk && host::lastLog() == "W hub: no iCloud key: alerts wait in flash (tools/cloudkit_key.py)", "no key anywhere: no key, a warning");
+  CHECK(infoNum("key") == 0, "the hub page: key 0");
+  raiseAlert();
+  CHECK(cloudPass() == 30000 && requests().empty() && alertsWaiting() == 1, "no key: the alert waits");
+
+  buildKeyId = "devkey1"; buildKeyIdProd = "prodkey1";
+  std::string short63(TEST_KEY_HEX, 63);
+  buildKeyHex = short63.c_str();
+  cloudFirstStart();
+  CHECK(!host::flashHas("hub", "ckid") && !host::flashHas("hub", "ckkey") && !ckKeyOk, "a build key of 63 characters: not saved");
+  std::string notHex(64, 'z');
+  buildKeyHex = notHex.c_str();
+  cloudFirstStart();
+  CHECK(!host::flashHas("hub", "ckid") && !host::flashHas("hub", "ckkey") && !ckKeyOk, "a build key that is not hex: not saved");
+  host::putFlashStr("hub", "ckid", "devkey1");
+  cloudStart();
+  CHECK(!ckKeyOk, "a key ID in flash with no key: no key");
+  buildKeyHex = TEST_KEY_HEX;
+}
+
+static void testRequest() {
+  cloudFirstStart();
+  raiseAlert("stall", 1, "Den", "Left");
+  okBoth();
+  CHECK(cloudPass() == 30000, "both sent: the next pass in 30 s");
+  CHECK(requests().size() == 2, "one alert, both environments answer 200: two requests");
+  const char *envs[2] = {"development", "production"}, *ids[2] = {"devkey1", "prodkey1"};
+  for (int e = 0; e < 2 && requests().size() == 2; e++) {
+    const TlsRequest &r = requests()[e];
+    CHECK(r.host == "api.apple-cloudkit.com" && r.port == 443, "to api.apple-cloudkit.com port 443");
+    CHECK(lineOf(r) == std::string("POST /database/1/iCloud.app.tilt.blinds/") + envs[e] + "/public/records/modify HTTP/1.0", "the request line");
+    CHECK(headerOf(r, "Host") == "api.apple-cloudkit.com" && headerOf(r, "Content-Type") == "application/json", "the host and type");
+    CHECK(headerOf(r, "Content-Length") == std::to_string(bodyOf(r).size()), "a Content-Length equal to the body");
+    CHECK(headerOf(r, "X-Apple-CloudKit-Request-KeyID") == ids[e], "that environment's key ID");
+    CHECK(headerOf(r, "X-Apple-CloudKit-Request-ISO8601Date") == "2026-01-01T00:00:00Z", "the date: the board's wall clock in UTC");
+    CHECK(requestSigned(r), "the signature verifies with the key's public half");
+    std::string bent = bodyOf(r);
+    bent[10] ^= 1;
+    CHECK(!signatureOk(headerOf(r, "X-Apple-CloudKit-Request-ISO8601Date"), bent, subOf(r), headerOf(r, "X-Apple-CloudKit-Request-SignatureV1")),
+          "with one byte of the body changed it does not verify");
+    cJSON *j = cJSON_Parse(bodyOf(r).c_str());
+    cJSON *op = cJSON_GetArrayItem(cJSON_GetObjectItem(j, "operations"), 0), *rec = recordOf(j);
+    cJSON *at = cJSON_GetObjectItem(cJSON_GetObjectItem(rec, "fields"), "at");
+    CHECK(j && !strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(op, "operationType")), "forceReplace") &&
+          !strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(rec, "recordType")), "Alert"), "the body: forceReplace of an Alert record");
+    CHECK(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(rec, "recordName")), "alert-0102030405060708090a0b0c0d0e0f10-stall-1"),
+          "the record name: alert-<topic hex>-<kind>-<blind>");
+    CHECK(fieldOf(r, "topic") == "0102030405060708090a0b0c0d0e0f10" && fieldOf(r, "kind") == "stall" && fieldOf(r, "name") == "Den" &&
+          fieldOf(r, "detail") == "Left" && fieldOf(r, "port") == "1" && fieldOf(r, "n") == "1", "the fields");
+    CHECK(cJSON_IsNumber(cJSON_GetObjectItem(at, "value")) && cJSON_GetObjectItem(at, "value")->valuedouble == (double)T0 * 1000 &&
+          !strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(at, "type")), "TIMESTAMP"), "at: in ms, type TIMESTAMP");
+    if (j) cJSON_Delete(j);
+  }
+  CHECK(alertsWaiting() == 0 && usedInFlash() == 0, "taken by both: its place is free, flash saved");
+  CHECK(hubhost::hubBoard().open == 0 && hubhost::hubBoard().watchStarts == 2 && hubhost::hubBoard().watchStops == 2,
+        "every connection closed; the low-point watch started and stopped once a send");
+
+  cloudFirstStart();
+  raiseAlert("stall", 0, "a\"b\\c\x01" "d");
+  okBoth();
+  cloudPass();
+  CHECK(requests().size() == 2 && fieldOf(requests()[0], "name") == "a\"b\\c\x01" "d", "a name with a quote, a backslash and a control character: the body parses, the name as typed");
+
+  cloudFirstStart();
+  memset(ckKey, 0, sizeof ckKey);
+  std::string resp;
+  CHECK(ckPost("development", "modify", "{}", resp) == -1 && !strcmp(ckLastErr, "could not sign") && requests().empty(),
+        "a key mbedtls refuses (all zeros): could not sign, -1, no connection made");
+  raiseAlert();
+  cloudPass();
+  CHECK(ckLastStatus == -1 && requests().empty() && alertNumbered(1) && alertNumbered(1)->unsure == 0b11, "then a pass: status -1, nothing sent, look first next time");
+}
+
+static void testAnswer() {
+  cloudFirstStart();
+  raiseAlert();
+  hubhost::answer(200, OK_BODY);
+  hubhost::answer(400, "{}");
+  cloudPass();
+  Alert *a = alertNumbered(1);
+  CHECK(a && a->sent == 1 && alertsInFlash()[0].sent == 1, "200 from development only: marked there, still queued");
+  host::advanceMs(30001);                      // 30 s (a next try is an odd ms)
+  hubhost::answer(200, OK_BODY);
+  cloudPass();
+  CHECK(alertsWaiting() == 0 && usedInFlash() == 0, "after production's 200: the place is free, flash saved");
+  CHECK(countOp("development", "modify") == 1 && countOp("production", "modify") == 2, "development is not sent to again");
+  CHECK(ckLastOkAt == (uint32_t)T0 + 30 && infoNum("okAt") == T0 + 30 && !infoHas("err"), "the hub page: okAt, no err");
+
+  cloudFirstStart();
+  raiseAlert();
+  hubhost::answer(200, "{\"records\":[{\"recordName\":\"x\",\"serverErrorCode\":\"QUOTA_EXCEEDED\"}]}");
+  hubhost::answer(200, "{\"records\":[{\"recordName\":\"x\",\"serverErrorCode\":\"ZONE_BUSY\"}]}");
+  cloudPass();
+  a = alertNumbered(1);
+  CHECK(a && a->sent == 0 && a->unsure == 0, "200 with serverErrorCode in a record: not sent, the next try does not look first");
+  CHECK(!strcmp(ckLastErr, "production: ZONE_BUSY") && ckLastStatus == 200, "the error: <environment>: <code>");
+
+  cloudFirstStart();
+  raiseAlert();
+  hubhost::answer(400, "{\"serverErrorCode\":\"BAD_REQUEST\"}");
+  hubhost::answer(400, "{\"serverErrorCode\":\"BAD_REQUEST\"}");
+  cloudPass();
+  CHECK(alertNumbered(1)->sent == 0 && alertNumbered(1)->unsure == 0 && !strcmp(ckLastErr, "production: BAD_REQUEST"),
+        "400 with a top-level serverErrorCode: not sent, no look first");
+  cloudFirstStart();
+  raiseAlert();
+  hubhost::answer(400, "");
+  hubhost::answer(400, "");
+  cloudPass();
+  CHECK(alertNumbered(1)->unsure == 0 && !strcmp(ckLastErr, "production: HTTP 400") && ckLastStatus == 400, "400 with none: HTTP 400, no look first");
+
+  struct Lost { hubhost::TlsKind kind; int status; const char *err; const char *what; };
+  const Lost lost[] = {
+      {hubhost::TLS_ANSWER, 503, "production: HTTP 503", "503"},
+      {hubhost::TLS_NO_CONNECTION, -1, "production: no connection", "no connection"},
+      {hubhost::TLS_INIT_FAILS, -1, "production: no connection", "esp_tls_init failing"},
+      {hubhost::TLS_WRITE_STOPS, -1, "production: no connection", "a write that stops halfway"},
+      {hubhost::TLS_NO_ANSWER, -1, "production: no connection", "no answer at all"},
+  };
+  for (const Lost &l : lost) {
+    cloudFirstStart();
+    raiseAlert();
+    for (int e = 0; e < 2; e++) {
+      hubhost::TlsPlan p;
+      p.kind = l.kind;
+      p.text = hubhost::httpText(l.status > 0 ? l.status : 200, OK_BODY);
+      hubhost::answerWith(p);
+    }
+    cloudPass();
+    char what[120];
+    snprintf(what, sizeof what, "%s: not sent, its status and error, the next try looks first", l.what);
+    CHECK(alertNumbered(1) && alertNumbered(1)->sent == 0 && alertNumbered(1)->unsure == 0b11 && ckLastStatus == l.status && !strcmp(ckLastErr, l.err), what);
+    CHECK(hubhost::hubBoard().open == 0, "every connection closed");
+  }
+  cloudFirstStart();
+  raiseAlert();
+  hubhost::TlsPlan junk;
+  junk.text = "SMTP ready, not HTTP at all";
+  hubhost::answerWith(junk);
+  hubhost::answerWith(junk);
+  cloudPass();
+  CHECK(alertNumbered(1)->unsure == 0b11 && ckLastStatus == -1, "an answer that is not HTTP: -1, look first");
+
+  // the request taken in pieces with one "try again"; the answer 7 bytes at a time with "try again" between
+  cloudFirstStart();
+  raiseAlert();
+  for (int e = 0; e < 2; e++) {
+    hubhost::TlsPlan p;
+    p.text = hubhost::httpText(200, OK_BODY);
+    p.piece = 7;
+    p.writePiece = 100;
+    p.writeAgainOnce = true;
+    hubhost::answerWith(p);
+  }
+  cloudPass();
+  CHECK(alertsWaiting() == 0 && requests().size() == 2 && requestSigned(requests()[0]) && requestSigned(requests()[1]) &&
+        headerOf(requests()[1], "Content-Length") == std::to_string(bodyOf(requests()[1]).size()), "in pieces: the same result as whole");
+
+  cloudFirstStart();
+  raiseAlert();
+  both(hubhost::TLS_QUIET);
+  cloudPass();
+  CHECK(ms() >= 40000 && ms() <= 40400, "a connection that goes quiet: given up after 20 s on the board's clock, each");
+  CHECK(alertNumbered(1)->unsure == 0b11 && ckLastStatus == -1, "then the next try looks first");
+
+  cloudFirstStart();
+  raiseAlert();
+  hubhost::answer(200, std::string(8000, ' ') + OK_BODY);
+  hubhost::answer(200, OK_BODY);
+  cloudPass();
+  CHECK(requests().size() == 2 && requests()[0].read > 6000 && requests()[0].read < 7000, "an answer over 6000 bytes: the read stops");
+  CHECK(alertNumbered(1) == nullptr, "and the status is still read (200)");
+}
+
+// One alert never becomes two pushes: a try with no answer looks first.
+static void lostOnDevelopment() {               // alert 1: development's try went out and its answer was lost; production took it
+  cloudFirstStart();
+  raiseAlert();
+  hubhost::answerKind(hubhost::TLS_NO_ANSWER);
+  hubhost::answer(200, OK_BODY);
+  cloudPass();
+  host::advanceMs(30001);                      // 30 s (a next try is an odd ms)
+}
+static std::string lookupAnswer(const std::string &fields) {
+  return "{\"records\":[{\"recordName\":\"alert-0102030405060708090a0b0c0d0e0f10-stall-1\"" + fields + "}]}";
+}
+static void testLookFirst() {
+  lostOnDevelopment();
+  CHECK(alertNumbered(1) && alertNumbered(1)->unsure == 1 && alertNumbered(1)->sent == 2, "development unsure, production sent");
+  hubhost::answer(200, lookupAnswer(",\"fields\":{\"n\":{\"value\":1}}"));
+  cloudPass();
+  CHECK(countOp("development", "lookup") == 1 && countOp("development", "modify") == 1, "the lookup says it has this number: no second modify");
+  CHECK(alertsWaiting() == 0, "counted as sent");
+  const TlsRequest &look = requests().empty() ? TlsRequest() : requests().back();
+  cJSON *j = cJSON_Parse(bodyOf(look).c_str());
+  CHECK(j && !strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(j, "records"), 0), "recordName")),
+                     "alert-0102030405060708090a0b0c0d0e0f10-stall-1") &&
+        !strcmp(cJSON_GetStringValue(cJSON_GetArrayItem(cJSON_GetObjectItem(j, "desiredKeys"), 0)), "n") && requestSigned(look),
+        "the lookup asks for the record's n, signed");
+  if (j) cJSON_Delete(j);
+
+  const char *nots[3] = {",\"fields\":{\"n\":{\"value\":7}}", ",\"serverErrorCode\":\"NOT_FOUND\"", nullptr};
+  const char *whats[3] = {"the lookup says another number: one modify", "NOT_FOUND: one modify", "an empty list: one modify"};
+  for (int i = 0; i < 3; i++) {
+    lostOnDevelopment();
+    hubhost::answer(200, nots[i] ? lookupAnswer(nots[i]) : "{\"records\":[]}");
+    hubhost::answer(200, OK_BODY);
+    cloudPass();
+    CHECK(countOp("development", "modify") == 2 && alertsWaiting() == 0, whats[i]);
+  }
+
+  // the lookup itself gets no clear answer: nothing is sent in that pass
+  struct Unclear { hubhost::TlsKind kind; int status; const char *body; const char *what; };
+  const Unclear unclear[] = {
+      {hubhost::TLS_NO_CONNECTION, 0, "", "a lookup with no connection: no modify, still look first"},
+      {hubhost::TLS_ANSWER, 503, "", "a lookup answered 503: no modify, still look first"},
+      {hubhost::TLS_ANSWER, 200, "not json", "a lookup answered with no records list: no modify, still look first"},
+  };
+  for (const Unclear &u : unclear) {
+    lostOnDevelopment();
+    hubhost::TlsPlan p;
+    p.kind = u.kind;
+    p.text = hubhost::httpText(u.status, u.body);
+    hubhost::answerWith(p);
+    cloudPass();
+    CHECK(requests().size() == 3 && countOp("development", "modify") == 1 && alertNumbered(1) && alertNumbered(1)->unsure == 1 &&
+          alertNumbered(1)->sent == 2 && hubhost::plansLeft() == 0, u.what);
+    CHECK(cloudRun.fails[0] == 2, "it counts as a failure: a longer wait");
+  }
+  lostOnDevelopment();
+  host::board().heapFree = 40000;
+  CHECK(cloudPass() == 60000, "memory short at the lookup: again in a minute");
+  CHECK(requests().size() == 2 && alertNumbered(1)->unsure == 1, "memory short at the lookup: no modify, still look first");
+
+  // while a request is out, eleven more alerts are raised: the place is taken by a new alert
+  cloudFirstStart();
+  raiseAlert();
+  hubhost::duringRequest([] { for (int i = 0; i < 11; i++) raiseAlert("silent", 9); });
+  hubhost::answer(200, OK_BODY);
+  hubhost::answerKind(hubhost::TLS_NO_CONNECTION);
+  hubhost::answerKind(hubhost::TLS_NO_CONNECTION);
+  cloudPass();
+  CHECK(alertNumbered(1) == nullptr && alertNumbered(11) && alertNumbered(11)->sent == 0, "the answer is not marked on the new alert");
+}
+
+static void testEnvironments() {
+  cloudFirstStart();
+  raiseAlert();
+  hubhost::answer(400, "");
+  hubhost::answer(200, OK_BODY);
+  CHECK(cloudPass() == 30000, "development failed once: the next pass in 30 s");
+  CHECK(alertNumbered(1)->sent == 2, "production marked at once");
+  const uint32_t backS[] = {30, 60, 120, 240, 480, 900, 900, 900};
+  bool waits = true, tries = true, bounds = true;
+  for (int k = 0; k < 8; k++) {
+    size_t before = requests().size();
+    uint32_t last = ms();
+    host::advanceMs((int64_t)backS[k] * 1000 - 1000);
+    uint32_t w = cloudPass();
+    bounds = bounds && w >= 1000 && w <= 30000;
+    waits = waits && requests().size() == before && w <= 1001;   // the next try is about a second away
+    host::advanceMs(w);
+    hubhost::answer(400, "");
+    uint32_t after = ms() - last;
+    w = cloudPass();
+    bounds = bounds && w >= 1000 && w <= 30000;
+    tries = tries && requests().size() == before + 1 && isOp(requests().back(), "development", "modify") && after <= backS[k] * 1000 + 1;
+    if (!tries) { printf("  development's try %d did not come %u s after the one before\n", k + 2, backS[k]); hubhost::hubBoard().plans.clear(); break; }
+  }
+  CHECK(tries, "development tried again after 30 s, 1, 2, 4 and 8 minutes, then every 15 minutes");
+  CHECK(waits, "never sooner");
+  CHECK(bounds, "cloudPass returns the time to the next try: at least 1 s, at most 30 s");
+  hubhost::answer(200, OK_BODY);
+  host::advanceMs(900000);
+  cloudPass();
+  CHECK(alertsWaiting() == 0 && cloudRun.fails[0] == 0, "a success after failures: the count is back to 0");
+  raiseAlert();
+  hubhost::answer(400, "");
+  hubhost::answer(200, OK_BODY);
+  cloudPass();
+  size_t before = requests().size();
+  host::advanceMs(29998);
+  CHECK(cloudPass() == 1000 && requests().size() == before, "the next failure: not before 30 s");
+  host::advanceMs(3);
+  hubhost::answer(200, OK_BODY);
+  cloudPass();
+  CHECK(requests().size() == before + 1 && alertsWaiting() == 0, "the next failure waits 30 s again");
+
+  cloudFirstStart();
+  raiseAlert("stall", 0);
+  raiseAlert("stall", 2);
+  std::swap(alertq[0], alertq[1]);
+  okBoth();
+  okBoth();
+  cloudPass();
+  CHECK(requests().size() == 4 && fieldOf(requests()[0], "n") == "1" && fieldOf(requests()[1], "n") == "2" && isOp(requests()[1], "development", "modify") &&
+        fieldOf(requests()[2], "n") == "1" && fieldOf(requests()[3], "n") == "2", "two alerts waiting: the lower number first in each environment");
+}
+
+static void testNothingSent() {
+  cloudFirstStart();
+  raiseAlert();
+  ckKeyOk = false;
+  CHECK(cloudPass() == 30000 && requests().empty() && alertsWaiting() == 1, "no key: no connection, still queued, 30 s");
+  cloudFirstStart();
+  raiseAlert();
+  wifiUp = false;
+  CHECK(cloudPass() == 30000 && requests().empty() && alertsWaiting() == 1, "no Wi-Fi: no connection, still queued, 30 s");
+  cloudFirstStart(false);
+  raiseAlert();
+  CHECK(cloudPass() == 30000 && requests().empty() && alertsWaiting() == 1, "no clock: no connection, still queued, 30 s");
+
+  const char *whats[3] = {"under 50 KB free", "a largest block under 12 KB", "an update on (cloudBusy)"};
+  for (int i = 0; i < 3; i++) {
+    cloudFirstStart();
+    raiseAlert();
+    if (i == 0) host::board().heapFree = 49999;
+    if (i == 1) hubhost::setLargestBlock(11999);
+    if (i == 2) updating = true;
+    uint32_t w = cloudPass();
+    Alert *a = alertNumbered(1);
+    char what[120];
+    snprintf(what, sizeof what, "%s: no connection, waiting for memory, 60 s, nothing counted", whats[i]);
+    CHECK(w == 60000 && requests().empty() && !strcmp(ckLastErr, "waiting for memory") && a && a->sent == 0 && a->unsure == 0 &&
+          cloudRun.fails[0] == 0 && cloudRun.fails[1] == 0 && cloudRun.nextTry[0] == 0 && cloudRun.nextTry[1] == 0 && ckLastStatus == 0, what);
+  }
+  cloudFirstStart();
+  raiseAlert();
+  host::board().heapFree = 49999;
+  hubhost::answer(200, OK_BODY);
+  alertq[0].sent = 1;                            // development has it: production waits for memory
+  CHECK(cloudPass() == 60000 && requests().empty(), "production short of memory: 60 s");
+  host::board().heapFree = 180000;
+  CHECK(cloudPass() == 30000 && requests().size() == 1 && isOp(requests()[0], "production", "modify") && alertsWaiting() == 0, "then sent");
+
+  cloudFirstStart();
+  CHECK(!infoHas("mem"), "before any send: no mem");
+  raiseAlert();
+  host::board().heapFree = 70000;
+  host::board().heapMin = 60000;
+  hubhost::duringRequest([] {                    // development's send: down to 30000, and less free after it
+    host::board().heapMin = 30000;
+    host::board().heapFree = 65000;
+    hubhost::duringRequest([] { host::board().heapMin = 45000; });   // production's: down to 45000
+  });
+  okBoth();
+  cloudPass();
+  cJSON *j = cloudInfo();
+  cJSON *mem = j ? cJSON_GetObjectItem(cJSON_GetObjectItem(j, "cloud"), "mem") : nullptr;
+  CHECK(cJSON_GetArraySize(mem) == 3 && cJSON_GetArrayItem(mem, 0)->valueint == 65000 && cJSON_GetArrayItem(mem, 1)->valueint == 45000 &&
+        cJSON_GetArrayItem(mem, 2)->valueint == 30000, "mem: the last send's free memory before and at its lowest, and the lowest of any");
+  if (j) cJSON_Delete(j);
+}
+
+static void testCloudJson() {
+  cloudFirstStart();
+  raiseAlert();
+  raiseAlert();
+  CHECK(cloudInfo() != nullptr, "cloudJson parses as JSON inside {}");
+  CHECK(infoNum("key") == 1 && infoNum("wait") == 2 && infoNum("st") == 0 && infoNum("okAt") == 0 && !infoHas("mem") && !infoHas("err"),
+        "before any send: key, the count waiting, status 0, no mem, no err");
+  hubhost::answer(400, "");
+  hubhost::answer(400, "");
+  cloudPass();
+  CHECK(infoNum("st") == 400 && infoStr("err") == "production: HTTP 400" && infoHas("mem"), "after a failure: the status and err");
+  host::advanceMs(30001);                      // 30 s (a next try is an odd ms)
+  okBoth();
+  okBoth();
+  cloudPass();
+  CHECK(infoNum("st") == 200 && infoNum("okAt") == T0 + 30 && !infoHas("err") && infoNum("wait") == 0, "after a success: okAt and no err");
+
+  cloudFirstStart();
+  raiseAlert();
+  hubhost::answer(400, "{\"serverErrorCode\":\"BAD\\\"CODE\"}");
+  hubhost::answer(400, "{\"serverErrorCode\":\"BAD\\\"CODE\"}");
+  cloudPass();
+  cJSON *j = cloudInfo();
+  CHECK(j != nullptr, "an error code with a quote in it: JSON that parses");
+  CHECK(infoStr("err") == "production: BAD\"CODE", "and the error comes back as iCloud gave it");
+  if (j) cJSON_Delete(j);
+}
+
+// ---- what the hub tells a controller's Owners (hub_alerts.h)
+static void ctrlAt(int c, const char *id, const char *name) {
+  ctrls[c].used = true;
+  strlcpy(ctrls[c].s.id, id, sizeof ctrls[c].s.id);
+  ctrls[c].s.keyState = KEY_IN;
+  strlcpy(ctrls[c].name, name, sizeof ctrls[c].name);
+  strlcpy(ctrls[c].b[0].name, "Left", sizeof ctrls[c].b[0].name);
+  strlcpy(ctrls[c].b[1].name, "Middle", sizeof ctrls[c].b[1].name);
+  strlcpy(ctrls[c].b[2].name, "Right", sizeof ctrls[c].b[2].name);
+  ctrls[c].pct = 80;
+  ctrls[c].low = 0;
+}
+static void push(int c, const char *json = "{}") {
+  cJSON *j = cJSON_Parse(json);
+  xSemaphoreTake(stateMx, portMAX_DELAY);
+  alertsFromPush(c, j);
+  xSemaphoreGive(stateMx);
+  cJSON_Delete(j);
+}
+static const Alert *newest() {
+  const Alert *n = nullptr;
+  for (auto &a : alertq) if (a.used && (!n || a.n > n->n)) n = &a;
+  return n;
+}
+static bool isAlert(const Alert *a, const char *kind, int port, const char *name, const char *detail, const uint8_t *topic = TOPIC) {
+  return a && !strcmp(a->kind, kind) && a->port == port && !strcmp(a->name, name) && !strcmp(a->detail, detail) && !memcmp(a->topic, topic, 16);
+}
+static Memo memoInFlash(int i) {
+  std::vector<uint8_t> b = host::flashBlob("hub", "amemo2");
+  Memo m = {};
+  if (b.size() == sizeof memos) memcpy(&m, b.data() + i * sizeof(Memo), sizeof m);
+  return m;
+}
+
+static void testMemos() {
+  cloudFirstStart();
+  bool none = true;
+  for (auto &m : memos) none = none && !m.id[0];
+  CHECK(none, "empty flash: no memos");
+  ctrlAt(0, "a0b1c2d3e4f5", "Den");
+  Memo &m = memoOf(0);
+  CHECK(&memoOf(0) == &m && !strcmp(m.id, "a0b1c2d3e4f5") && &m == &memos[0], "memoOf: the same memo for the same id, a free place");
+  strlcpy(m.name, "Den", sizeof m.name);
+  memcpy(m.topic, TOPIC, 16);
+  memosSave();
+  cloudStart();
+  CHECK(!strcmp(memos[0].id, "a0b1c2d3e4f5") && !strcmp(memos[0].name, "Den") && !memcmp(memos[0].topic, TOPIC, 16), "saved, then a restart: back");
+  Memo other[MAX_CTRL + 1] = {};
+  strlcpy(other[0].id, "a0b1c2d3e4f5", 13);
+  host::putFlashBlob("hub", "amemo2", other, sizeof other);
+  cloudStart();
+  CHECK(!memos[0].id[0], "an amemo2 record of another size: no memos");
+
+  cloudFirstStart();
+  const char *ids[4] = {"aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc", "dddddddddddd"};
+  for (int c = 0; c < 4; c++) { ctrlAt(c, ids[c], "Room"); memoOf(c); }
+  strlcpy(ctrls[2].s.id, "eeeeeeeeeeee", 13);    // a new controller where C was
+  CHECK(&memoOf(2) == &memos[2] && !strcmp(memos[2].id, "eeeeeeeeeeee"), "no free place: the place of a controller the hub no longer has");
+  CHECK(!strcmp(memos[0].id, ids[0]) && !strcmp(memos[1].id, ids[1]) && !strcmp(memos[3].id, ids[3]), "the others kept");
+  strlcpy(memos[2].id, ids[0], 13);              // every place held by a controller the hub has
+  strlcpy(ctrls[2].s.id, "ffffffffffff", 13);
+  CHECK(&memoOf(2) == &memos[2] && !strcmp(memos[2].id, "ffffffffffff"), "every place held by a known controller: its own number");
+}
+
+static void testFromPush() {
+  cloudFirstStart();
+  ctrlAt(0, "a0b1c2d3e4f5", "Den");
+  memcpy(memoOf(0).topic, TOPIC, 16);
+  ctrls[0].pct = 19;
+  push(0);
+  CHECK(alertsWaiting() == 1 && isAlert(newest(), "batt-low", 9, "Den", "19"), "Battery level 19 % with the topic known: one batt-low, the room's name, 19");
+  CHECK(!strcmp(memoInFlash(0).name, "Den") && memoInFlash(0).r.batt == 1, "the memo saved");
+  push(0);
+  CHECK(alertsWaiting() == 1, "the same push again: none");
+  ctrls[0].pct = 9;
+  push(0);
+  CHECK(alertsWaiting() == 2 && isAlert(newest(), "batt-crit", 9, "Den", "9"), "then 9 %: batt-crit");
+  ctrls[0].low = 1;
+  push(0);
+  CHECK(alertsWaiting() == 3 && isAlert(newest(), "batt-dead", 9, "Den", "9"), "then too low to move: batt-dead");
+  ctrls[0].low = 0; ctrls[0].pct = 25;
+  push(0);
+  ctrls[0].pct = 19;
+  push(0);
+  CHECK(alertsWaiting() == 4 && isAlert(newest(), "batt-low", 9, "Den", "19"), "back at 25 %, then 19 %: batt-low again");
+  cloudFirstStart();
+  ctrlAt(0, "a0b1c2d3e4f5", "Den");
+  memcpy(memoOf(0).topic, TOPIC, 16);
+  ctrls[0].pct = 9;
+  push(0);
+  CHECK(alertsWaiting() == 1 && isAlert(newest(), "batt-crit", 9, "Den", "9"), "from fine straight to 9 %: only batt-crit");
+
+  cloudFirstStart();
+  ctrlAt(0, "a0b1c2d3e4f5", "Den");
+  ctrls[0].pct = 19;
+  push(0);
+  CHECK(alertsWaiting() == 0 && memoOf(0).r.batt == 0, "no topic yet: no alert, nothing kept as told");
+  memcpy(memoOf(0).topic, TOPIC, 16);
+  push(0);
+  CHECK(alertsWaiting() == 1 && isAlert(newest(), "batt-low", 9, "Den", "19"), "once the topic is known the next push tells");
+
+  cloudFirstStart();
+  ctrlAt(0, "a0b1c2d3e4f5", "Den");
+  memcpy(memoOf(0).topic, TOPIC, 16);
+  push(0, "{\"b\":[{\"st\":2},{\"st\":0},{\"st\":1}],\"bn\":5}");
+  CHECK(alertsWaiting() == 0 && memoInFlash(0).r.stBase == 1, "stalls: the first push only learns the counts");
+  push(0, "{\"b\":[{\"st\":2},{\"st\":1},{\"st\":1}],\"bn\":5}");
+  CHECK(alertsWaiting() == 1 && isAlert(newest(), "stall", 1, "Den", "Middle"), "a count that went up: one stall for that blind, with its name");
+  push(0, "{\"b\":[{\"st\":2},{\"st\":1},{\"st\":1}],\"bn\":5}");
+  CHECK(alertsWaiting() == 1, "the same count again: none");
+  push(0, "{\"b\":[{\"st\":0},{\"st\":0},{\"st\":0}],\"bn\":6}");
+  CHECK(alertsWaiting() == 1, "a new start of the controller: none");
+  push(0, "{\"b\":[{\"st\":1},{\"st\":0},{\"st\":0}],\"bn\":6}");
+  CHECK(alertsWaiting() == 2 && isAlert(newest(), "stall", 0, "Den", "Left"), "a new start counts from 0");
+  push(0, "{\"b\":[{\"x\":1},{},{}],\"bn\":6}");
+  push(0, "{\"b\":[{\"st\":5},{\"st\":5},{\"st\":5}]}");
+  CHECK(alertsWaiting() == 2, "a push with no stall counts (an older controller): none");
+  cloudFirstStart();
+  ctrlAt(0, "a0b1c2d3e4f5", "Den");
+  push(0, "{\"b\":[{\"st\":0},{\"st\":0},{\"st\":0}],\"bn\":5}");
+  push(0, "{\"b\":[{\"st\":1},{\"st\":0},{\"st\":0}],\"bn\":5}");
+  CHECK(alertsWaiting() == 0, "a stall while the topic is not known yet: stays untold");
+
+  cloudFirstStart();
+  ctrlAt(0, "a0b1c2d3e4f5", "Den");
+  memcpy(memoOf(0).topic, TOPIC, 16);
+  memoOf(0).r.silent = 1;
+  push(0);
+  CHECK(memoOf(0).r.silent == 0 && memoInFlash(0).r.silent == 0 && memoInFlash(0).id[0] && alertsWaiting() == 0, "a controller told silent, then a push: the memo cleared and saved, no alert");
+  CHECK(host::lastLog() == "I hub: a0b1c2d3e4f5 heard again", "the log says it is heard again");
+  strlcpy(ctrls[0].name, "Kitchen", sizeof ctrls[0].name);
+  push(0);
+  CHECK(!strcmp(memoOf(0).name, "Kitchen") && !strcmp(memoInFlash(0).name, "Kitchen"), "a new room name: kept in the memo and saved");
+}
+
+static void care() {
+  alertsCare();
+  CHECK(!host::held(stateMx), "alertsCare: stateMx free after");
+}
+static void testCare() {
+  cloudFirstStart();
+  ctrlAt(0, "a0b1c2d3e4f5", "Den");
+  saveCtrls();
+  memcpy(memoOf(0).topic, TOPIC, 16);
+  strlcpy(memoOf(0).name, "Den", sizeof memoOf(0).name);
+  memosSave();
+  host::advanceMs(1000);
+  ctrls[0].seen = ms();
+  host::advanceMs(ALERT_SILENT_MS);
+  care();
+  CHECK(alertsWaiting() == 0, "not heard for 25 minutes exactly: none");
+  host::advanceMs(1000);
+  care();
+  CHECK(alertsWaiting() == 1 && isAlert(newest(), "silent", 9, "Den", ""), "not heard for 25 minutes and a second: one silent");
+  CHECK(memoInFlash(0).r.silent == 1, "kept as told in flash");
+  care();
+  CHECK(alertsWaiting() == 1, "a second round: none");
+
+  cloudStart();                                  // a restart: the controller's own name is not known yet
+  memoOf(0).r.silent = 0;
+  memset(alertq, 0, sizeof alertq);
+  CHECK(!strcmp(ctrls[0].name, "Blinds"), "after a restart: the controller is Blinds until heard");
+  host::advanceMs(ALERT_SILENT_MS + 1000);
+  care();
+  CHECK(alertsWaiting() == 1 && isAlert(newest(), "silent", 9, "Den", ""), "after a restart, never heard: silent with the name from the memo");
+
+  struct Not { int what; const char *text; };
+  const Not nots[3] = {{0, "none while that controller is being updated"}, {1, "none while the hub's key on it is not in"}, {2, "none with no topic"}};
+  for (const Not &n : nots) {
+    cloudFirstStart();
+    ctrlAt(0, "a0b1c2d3e4f5", "Den");
+    memcpy(memoOf(0).topic, TOPIC, 16);
+    if (n.what == 0) otaFor = 0;
+    if (n.what == 1) ctrls[0].s.keyState = KEY_ASKED;
+    if (n.what == 2) memset(memoOf(0).topic, 0, 16);
+    host::advanceMs(ALERT_SILENT_MS + 1000);
+    ctrlAnswer = "{}";
+    care();
+    CHECK(alertsWaiting() == 0, n.text);
+  }
+
+  cloudFirstStart();
+  ctrlAt(0, "a0b1c2d3e4f5", "Den");
+  host::advanceMs(100000);
+  ctrls[0].seen = ms() - 59000;
+  ctrlAnswer = "{\"topic\":\"0102030405060708090a0b0c0d0e0f10\"}";
+  care();
+  CHECK(ctrlCalls == 1 && ctrlGot == "/api/s" && ctrlSlot == 0 && ctrlLockFree, "heard in the last minute with no topic: one /api/s, stateMx free during it");
+  CHECK(!memcmp(memoOf(0).topic, TOPIC, 16) && !memcmp(memoInFlash(0).topic, TOPIC, 16), "the topic in the answer: kept in flash");
+  CHECK(host::lastLog() == "I hub: a0b1c2d3e4f5: alert topic known", "the log says so");
+  care();
+  CHECK(ctrlCalls == 1, "known: not asked again");
+
+  const char *bad[3] = {"not json", "{\"ok\":1}", "{\"topic\":\"0102\"}"};
+  for (const char *b : bad) {
+    cloudFirstStart();
+    ctrlAt(0, "a0b1c2d3e4f5", "Den");
+    host::advanceMs(100000);
+    ctrls[0].seen = ms();
+    ctrlAnswer = b;
+    care();
+    bool none = true;
+    for (auto v : memoOf(0).topic) none = none && !v;
+    CHECK(ctrlCalls == 1 && none, "an answer that is not JSON, has no topic or a short one: nothing kept");
+    host::advanceMs(599000);
+    ctrls[0].seen = ms();
+    care();
+    CHECK(ctrlCalls == 1, "not asked again inside 10 minutes");
+    host::advanceMs(1002);
+    ctrls[0].seen = ms();
+    care();
+    CHECK(ctrlCalls == 2, "asked again after 10 minutes");
+  }
+  cloudFirstStart();
+  ctrlAt(0, "a0b1c2d3e4f5", "Den");
+  host::advanceMs(100000);
+  ctrls[0].seen = ms() - 60000;
+  care();
+  ctrls[0].seen = 0;
+  care();
+  CHECK(ctrlCalls == 0, "not heard in the last minute: not asked");
+}
+
+static void testUpdates() {
+  cloudFirstStart();
+  ctrlAt(1, "a0b1c2d3e4f5", "Den");
+  memcpy(memoOf(1).topic, TOPIC, 16);
+  alertUpdateFailed(1, "bad signature");
+  CHECK(alertsWaiting() == 1 && isAlert(newest(), "update", 9, "Den", "bad signature"), "alertUpdateFailed: one update with the room's name and the reason");
+  CHECK(!host::held(stateMx), "stateMx free after");
+  ctrlAt(2, "0011223344ff", "Hall");
+  alertUpdateFailed(2, "no answer");
+  CHECK(alertsWaiting() == 1, "with no topic nothing is queued");
+
+  host::Slots keep = host::slots();
+  cloudFirstStart();
+  alertHubUpdate();
+  CHECK(alertsWaiting() == 0 && !host::flashHas("hub", "badver"), "no failed slot: none");
+  host::slots().otherFailed = true;
+  host::slots().otherHasFirmware = false;
+  alertHubUpdate();
+  CHECK(alertsWaiting() == 0 && !host::flashHas("hub", "badver"), "a failed slot that cannot be read: none");
+  host::slots().otherHasFirmware = true;
+  strlcpy(host::slots().otherVersion, "3.0.1", sizeof host::slots().otherVersion);
+  alertHubUpdate();
+  CHECK(alertsWaiting() == 0 && host::flashStr("hub", "badver") == "3.0.1", "a failed version with nothing kept yet: kept, no alert");
+  strlcpy(host::slots().otherVersion, "3.0.2", sizeof host::slots().otherVersion);
+  cloudStart();
+  alertHubUpdate();
+  CHECK(alertsWaiting() == 1 && isAlert(newest(), "hub-update", 9, "Tilt Hub", "3.0.2", htopic), "a new failed version: one hub-update on the hub's own topic");
+  CHECK(host::flashStr("hub", "badver") == "3.0.2", "kept");
+  cloudStart();
+  alertHubUpdate();
+  CHECK(alertsWaiting() == 1, "the same version at the next start: none");
+  host::slots() = keep;
+}
+
+// The README's table: each alert kind, raised the way the hub raises it, reaches the fake iCloud once per environment.
+static void testEveryKind() {
+  host::Slots keep = host::slots();
+  host::wipeFlash();
+  host::putFlashStr("hub", "badver", "3.0.1");
+  cloudStart();
+  ctrlAt(0, "a0b1c2d3e4f5", "Den");
+  memcpy(memoOf(0).topic, TOPIC, 16);
+  ctrls[0].seen = 1;
+  push(0, "{\"b\":[{\"st\":0},{\"st\":0},{\"st\":0}],\"bn\":5}");
+  push(0, "{\"b\":[{\"st\":1},{\"st\":0},{\"st\":0}],\"bn\":5}");
+  ctrls[0].pct = 19; push(0);
+  ctrls[0].pct = 9; push(0);
+  ctrls[0].low = 1; push(0);
+  host::advanceMs(ALERT_SILENT_MS + 1000);
+  alertsCare();
+  alertUpdateFailed(0, "bad signature");
+  host::slots().otherFailed = true; host::slots().otherHasFirmware = true;
+  strlcpy(host::slots().otherVersion, "3.0.2", sizeof host::slots().otherVersion);
+  alertHubUpdate();
+  alertRaise(htopic, "test", 9, "Tilt Hub");     // as /api/testalert does it
+  for (int i = 0; i < 8; i++) okBoth();
+  cloudPass();
+  const char *kinds[8] = {"stall", "silent", "batt-low", "batt-crit", "batt-dead", "update", "hub-update", "test"};
+  for (const char *k : kinds) {
+    int dev = 0, prod = 0;
+    for (auto &r : requests()) {
+      if (fieldOf(r, "kind") != k) continue;
+      dev += isOp(r, "development", "modify");
+      prod += isOp(r, "production", "modify");
+    }
+    char what[80];
+    snprintf(what, sizeof what, "%s: sent once to each environment", k);
+    CHECK(dev == 1 && prod == 1, what);
+  }
+  CHECK(requests().size() == 16 && alertsWaiting() == 0, "eight kinds, sixteen requests, none left waiting");
+  host::slots() = keep;
+}
+
 int main(int argc, char **argv) {
   if (argc < 2) { printf("usage: hub_board_test <link.json>\n"); return 2; }
   host::onRestart(hubStartValues);
@@ -571,6 +1509,19 @@ int main(int argc, char **argv) {
   testSealedRefused();
   testLinkVector(argv[1]);
   testWaitingPhone();
+  testAlertQueue();
+  testCloudKey();
+  testRequest();
+  testAnswer();
+  testLookFirst();
+  testEnvironments();
+  testNothingSent();
+  testCloudJson();
+  testMemos();
+  testFromPush();
+  testCare();
+  testUpdates();
+  testEveryKind();
   failed += host::takeFaults();
   printf("%d passed, %d failed\n", passed, failed);
   return failed ? 1 : 0;

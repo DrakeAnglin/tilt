@@ -2,5 +2,5 @@
 # Only goes up (tools/coverage_gate.py says when it can); a lower floor needs the owner. docs/agents/workflow.md, "Coverage".
 app 23
 controller 99
-hub 17
+hub 31
 tools 99
