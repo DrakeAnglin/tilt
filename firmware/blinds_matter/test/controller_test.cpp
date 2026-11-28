@@ -1724,7 +1724,7 @@ static Answer send(SimPhone &p, const std::string &cmd) {
   int slot = -1;
   for (int i = 0; i < MAX_KEYS; i++) if (keys[i].used == 1 && !memcmp(keys[i].id, p.cid, 8)) slot = i;
   const RouteRule *rule = routeRule(path);
-  bool may = slot >= 0 && rule && !permitQuery(rule->who, keys[slot].role, query, p.cidHex());
+  bool may = slot >= 0 && rule && !permitQuery(rule->who, keys[slot].role, slot == hubSlot(), query, p.cidHex());
   Answer a = sendFrame(p, p.seal(cmd, bootId));
   if (may && a.st == 200 && a.out != "{\"ok\":0,\"err\":\"not paired\"}") reached.insert(path);
   return a;
@@ -2059,7 +2059,7 @@ static void testWhoMayDoWhat() {
   bool allRefused = true;
   int owners = 0;
   for (int i = 0; i < routeCount; i++) {
-    if (routes[i].who != OWNER) continue;
+    if (routes[i].who != OWNER && routes[i].who != KEEPER) continue;   // KEEPER: a plain Guest is not the hub's key
     owners++;
     Quiet q = quiet();
     Answer a = send(g, std::string(routes[i].uri) + "?cid=" + o.cidHex());
@@ -2068,7 +2068,7 @@ static void testWhoMayDoWhat() {
       printf("  %s from a Guest: %d %s\n", routes[i].uri, a.st, a.out.c_str());
     }
   }
-  CHECK(owners >= 25 && allRefused, "a Guest sends each OWNER route: a sealed \"only the owner can do that\", the handler never run");
+  CHECK(owners >= 25 && allRefused, "a Guest sends each OWNER and KEEPER route: a sealed \"only the owner can do that\", the handler never run");
   Answer a = send(o, "/api/reboot");
   CHECK(a.out == OK && restartSoon, "an Owner sends one: the handler runs");
   restartSoon = false;
@@ -2724,6 +2724,40 @@ static void testResetCommand() {
   CHECK(send(r.o, "/api/reset?what=zzz").out == refused("unknown") && logSeq == seq, "what=zzz: unknown, no log line");
   motionRestart();
   CHECK(stats.moves[0] == 0 && battHist[BATT_HIST - 1] == 0 && !strcmp(cfg.name, "Blinds"), "all three kept in flash");
+}
+
+// ---- the Tilt Hub lets people in (ADR 0008): its own key answers a phone's request to join, and may remove it
+static void testHubLetsIn() {
+  Room r;
+  roomStart(r);
+  SimHub hub;
+  SimPhone p;
+  CHECK(hubIn(r.o, hub) && askJoin(p, "Dee"), "the hub let in; a phone asks to join");
+  uint32_t seq = logSeq;
+  CHECK(hub.command("/api/approve?cid=" + p.cidHex() + "&ok=1").out == OK, "the hub's key lets it in");
+  CHECK(keys[slotOf(p)].used == 1 && keys[slotOf(p)].role == 0 && has(logFrom(seq), "Dee approved (guest)") && keysInFlash(), "as a Guest");
+  CHECK(send(p, "/api/go?b=1&t=40").out == OK && near(bs[1].target, 40, 0.01), "it moves a blind");
+  CHECK(send(p, "/api/set?name=X").out == refused("only the owner can do that"), "and is refused a setting");
+  CHECK(hub.command("/api/makeowner?cid=" + p.cidHex() + "&on=1").out == OK && keys[slotOf(p)].role == 1, "the hub's key makes it an Owner");
+  CHECK(hub.command("/api/makeowner?cid=" + p.cidHex() + "&on=0").out == OK && keys[slotOf(p)].role == 0, "and a Guest again");
+  CHECK(hub.command("/api/makeowner?cid=" + hub.key.cidHex() + "&on=1").out == refused("the Tilt Hub cannot do that") && keys[hubSlot()].role == 0,
+        "the hub's key may not make itself an Owner");
+  CHECK(hub.command("/api/revoke?cid=all").out == refused("the Tilt Hub cannot do that") && owned() && slotOf(p) >= 0, "nor remove every phone");
+  {  // nor by its own id in upper case, or with a sign or a space, all of which unhex reads (#305 review M1)
+    std::string up = hub.key.cidHex();
+    for (char &ch : up) ch = (char)toupper((unsigned char)ch);
+    for (const std::string &c : {up, "+" + hub.key.cidHex().substr(1), "%20" + hub.key.cidHex().substr(1)})
+      CHECK(hub.command("/api/makeowner?cid=" + c + "&on=1").out == refused("the Tilt Hub cannot do that") && keys[hubSlot()].role == 0, c.c_str());
+    CHECK(send(r.o, "/api/makeowner?cid=" + hub.key.cidHex() + "&on=1").out == refused("the Tilt Hub cannot do that") && keys[hubSlot()].role == 0,
+          "and no Owner's phone can make the hub's key an Owner");
+  }
+  for (const char *c : {"/api/set?name=X", "/api/factory", "/api/hubkey?cid=0011223344556677", "/api/reset?what=all"})
+    CHECK(hub.command(c).out == refused("only the owner can do that"), c);
+  CHECK(send(r.g, "/api/approve?cid=" + p.cidHex() + "&ok=1").out == refused("only the owner can do that"), "a plain Guest may not let a phone in");
+  CHECK(send(r.g, "/api/revoke?cid=" + p.cidHex()).out == refused("only the owner can do that") && slotOf(p) >= 0, "nor remove one");
+  CHECK(num(hub.command("/api/revoke?cid=" + p.cidHex()).out, "ok") == 1 && slotOf(p) < 0, "the hub's key removes the phone");
+  CHECK(send(p, "/api/s").st == 401, "its next command: not paired");
+  CHECK(hub.command("/api/revoke?cid=" + r.o.cidHex()).out == refused("that is the only owner"), "the only owner stays, for the hub too");
 }
 
 // ---- moves (hGo, hStop, hJog, hAngle, hMark, hWatch, hTrace, hAwake)
@@ -4497,6 +4531,7 @@ int main(int argc, char **argv) {
   testRevoke();
   testKeyName();
   testApprove();
+  testHubLetsIn();
   testMakeOwner();
   testRecoverRefused();
   testRecoverWhole();

@@ -77,6 +77,8 @@ actor ControllerOnboarding {
             if await hub.admitHub(on: client, controllerId: hello.id).done { break }
             try await sleep(.seconds(2))
         }
+        // The hub notes this first Owner's key (made over Bluetooth), so a later change of people on the hub reaches it.
+        try? await hub.have(controller: hello.id, cid: paired.cid.hex)
         if let restore, restore != hello.id { await hub.replace(old: restore, new: hello.id) }
         step(.done)
     }

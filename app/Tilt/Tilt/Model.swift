@@ -109,14 +109,14 @@ final class Controller: Identifiable {
         requests = asks
     }
     /// The people on this controller as the person sees them (People.shown: the hub's own key left out, this phone
-    /// first). Notes when this phone's role changed (an owner made it a user, or the other way round).
+    /// first). Notes when this phone's role changed (an owner made it a Guest, or the other way round).
     func people() async throws -> [PhoneKey] {
         let hubCid = record.onHub ? await HubWatch.shared.hubCid(for: id) : nil
         let list = People.shown(try await client.people(), hubCid: hubCid)
         if let me = list.first(where: { $0.me == 1 }), (me.owner == 1) != record.owner { record.owner = me.owner == 1; changed?() }
         return list
     }
-    /// Let a phone that asked to join in (as an owner or a user), or turn it down.
+    /// Let a phone that asked to join in (as an owner or a Guest), or turn it down.
     func answer(_ r: PhoneKey, approve: Bool, owner: Bool = false) async {
         do { try await client.approve(cid: r.cid, approve, owner: owner) } catch { lastError = error.localizedDescription }
         await loadRequests()
@@ -182,12 +182,15 @@ final class AppModel {
         let saved = (UserDefaults.standard.data(forKey: defaultsKey)).flatMap { try? JSONDecoder().decode([ControllerRecord].self, from: $0) } ?? []
         for r in saved { if let k = Keychain.load(r.id) { keep(Controller(record: r, key: SymmetricKey(data: k))) } }
         TiltActions.publish(controllers.map(\.record))
+        // The rooms the Tilt Hub gives this phone (HubRoomKeeper), and those that go when the hub forgets it.
+        HubWatch.shared.rooms.attach(adopt: { [weak self] in self?.adopt($0, host: $1, paired: $2) }, drop: { [weak self] in self?.controllers.filter { $0.record.viaHub == true }.forEach { self?.remove($0) } })
     }
     private func keep(_ c: Controller) {
         if c.record.waiting == true { waiting.append(c) } else { controllers.append(c) }
         c.changed = { [weak self, weak c] in
             guard let self, let c else { return }
-            if c.removed { self.notice = "\(c.record.name) is no longer on this iPhone: it was reset, or an owner removed you. To use it again, add it from Add."; self.remove(c); return }
+            // A room the hub no longer lists for this phone (unticked) goes quietly.
+            if c.removed { self.notice = HubWatch.shared.rooms.dropsQuietly(c.record) ? nil : TiltWords.roomGone(c.record.name); self.remove(c); return }
             if c.record.waiting != true, let i = self.waiting.firstIndex(where: { $0.id == c.id }) { self.waiting.remove(at: i); self.controllers.append(c) }
             self.save()
         }
@@ -241,7 +244,7 @@ final class AppModel {
     /// Keep a controller this phone just paired with (through the hub or Bluetooth setup).
     func adopt(_ h: Hello, host: String, paired p: Paired) {
         if let old = (controllers + waiting).first(where: { $0.id == h.id }) { remove(old) }
-        let rec = ControllerRecord(id: h.id, name: h.name, host: host, cid: p.cid.hex, owner: p.owner, waiting: p.waiting ? true : nil, code: p.waiting ? p.code : nil, topic: p.topic.isEmpty ? nil : p.topic)
+        let rec = ControllerRecord(adopting: h, host: host, paired: p)
         if p.waiting { Task { await Cloud.postJoin(topic: p.topic, cid: rec.cid, who: AppModel.myName, room: h.name) } }
         Keychain.save(h.id, p.key.withUnsafeBytes { Data($0) })
         let c = Controller(record: rec, key: p.key)

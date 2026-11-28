@@ -82,7 +82,7 @@ struct RootView: View {
         .preferredColorScheme(appearance == 1 ? .light : appearance == 2 ? .dark : nil)
         // First time: who is this? (So other people see a name, not "iPhone".)
         .sheet(isPresented: Binding(get: { !splash && needName }, set: { if !$0 { needName = false } })) { WelcomeSheet { needName = false }.presentationDetents([.height(470)]).interactiveDismissDisabled() }
-        // A phone asked to join a controller this phone owns: a page to approve or decline it.
+        // A phone asked to join a controller this phone owns: a page to let it in or decline it.
         .sheet(item: $join, onDismiss: { showNext() }) { a in JoinSheet(ask: a) { join = nil }.presentationDetents([.height(480)]) }
         .onChange(of: pending.map(\.id), initial: true) { _, _ in showNext() }
         .onChange(of: splash) { _, _ in showNext() }
@@ -101,7 +101,7 @@ extension Notification.Name {
     static let tiltBlindsHome = Notification.Name("tilt.blinds.home")
 }
 
-/// Approve or decline a phone that asked to join.
+/// Let in or decline a phone that asked to join.
 struct JoinSheet: View {
     let ask: JoinAsk
     let done: () -> Void
@@ -120,7 +120,7 @@ struct JoinSheet: View {
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(minHeight: 34)
             HStack(spacing: 12) {
                 Button(role: .destructive) { answer(false) } label: { Text("Decline").frame(maxWidth: .infinity) }.buttonStyle(.bordered)
-                Button { answer(true) } label: { Text("Approve").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
+                Button { answer(true) } label: { Text(TiltWords.letIn).frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
             }
             .controlSize(.large).disabled(busy)
         }

@@ -11,7 +11,15 @@ enum HubApi {
     static let keys = Api.keys
     static let leave = Api.leave
     static let resetPeople = "/api/resetpeople"
-    static func approve(cid: String, _ ok: Bool, owner: Bool) -> String { Api.approve(cid: cid, ok, owner: owner) }
+    /// Let someone in as an Owner (every room, always) or a Guest with its Hub access, in one command.
+    static func letIn(cid: String, owner: Bool, access: HubAccess) -> String { Api.approve(cid: cid, true, owner: owner) + (owner ? "&all=1" : access.query) }
+    static func decline(cid: String) -> String { Api.approve(cid: cid, false, owner: false) }
+    /// Change a Guest's rooms later.
+    static func access(cid: String, _ access: HubAccess) -> String { "/api/access?cid=\(cid)" + access.query }
+    /// This phone's Join request for one controller, passed on and let in by the hub (`pub`: its fresh public key, base64).
+    static func join(controller: String, pub: String) -> String { "/api/join?id=\(controller)&pub=\(pub.urlQuery)" }
+    /// "This is my key on that controller" (an Owner's key made before Hub access, or over Bluetooth at setup).
+    static func have(controller: String, cid: String) -> String { "/api/have?id=\(controller)&cid=\(cid)" }
     static func revoke(cid: String) -> String { Api.revoke(cid: cid) }
     static func makeOwner(cid: String, _ on: Bool) -> String { Api.makeOwner(cid: cid, on) }
     /// This phone's own name (no cid: on the hub a phone renames only itself).
@@ -77,6 +85,22 @@ struct HubInfo: Decodable, Sendable {
         var hubWaiting: Bool { key == 1 }
     }
 }
+/// Hub access (CONTEXT.md): the controllers a person may use. An Owner always has all of them.
+enum HubAccess: Equatable, Sendable {
+    /// Every controller on the hub, those added later too.
+    case all
+    /// Only these (controller ids).
+    case only([String])
+    var query: String {
+        switch self {
+        case .all: "&all=1"
+        case .only(let ids): "&ids=" + ids.joined(separator: ",")
+        }
+    }
+    /// From a person in the hub's list (`all`, `ids`): an older hub says neither, and means all.
+    init(all: Int?, ids: [String]?) { self = all == 0 ? .only(ids ?? []) : .all }
+}
+
 /// A controller's settings the hub kept (to restore on a new or reset controller).
 struct HubBackup: Decodable, Identifiable, Hashable, Sendable { let id: String; let name: String; let when: Int }
 
@@ -85,7 +109,7 @@ struct HubClient: Sendable {
 
     /// The client for a saved hub: the demo hub answers inside the app; anything else is the secured link.
     static func make(host: String, cid: Data, key: SymmetricKey) -> HubClient {
-        host == Demo.host ? HubClient(transport: DemoHub.shared) : HubClient(transport: Link(host: HubApi.base(host), cid: cid, key: key))
+        host == Demo.host ? HubClient(transport: DemoHub.shared) : HubClient(transport: Link(host: HubApi.base(host), cid: cid, key: key, slowSend: Secure.slowSend))
     }
 
     /// Every hub answer has "ok": throw the hub's reason when it says no, else decode the rest.
@@ -108,8 +132,21 @@ struct HubClient: Sendable {
     /// The hub's own request to join this controller (to move its blinds for Apple Home), if it has made one.
     func hubCid(for controller: String) async -> String? { try? await info().c.first { $0.id == controller }?.hubCid }
 
-    // ---- people (owner-only on the hub, except leaving)
-    func approve(cid: String, _ ok: Bool, owner: Bool = false) async throws { try await send(HubApi.approve(cid: cid, ok, owner: owner)) }
+    // ---- people (owner-only on the hub, except leaving and joining its controllers)
+    /// Let someone in: the role and the rooms are always chosen (no default).
+    func letIn(cid: String, owner: Bool, access: HubAccess) async throws { try await send(HubApi.letIn(cid: cid, owner: owner, access: access)) }
+    func decline(cid: String) async throws { try await send(HubApi.decline(cid: cid)) }
+    func access(cid: String, _ access: HubAccess) async throws { try await send(HubApi.access(cid: cid, access)) }
+    /// One controller's Pairing, through the hub: `body` is this phone's Join request (Secure.pair makes it). Returns the
+    /// status and answer Secure.pair reads: 200 and the controller's answer, or 409 and the hub's reason (`why` too).
+    func join(controller: String, body: Data) async throws -> (Int, Data) {
+        let pub = ((try? JSONSerialization.jsonObject(with: body)) as? [String: String])?["pub"] ?? ""
+        let cmd = HubApi.join(controller: controller, pub: pub)
+        let d = if let link = transport as? Link { try await link.call(cmd, slow: true) } else { try await transport.call(cmd) }
+        let ok = ((try? JSONSerialization.jsonObject(with: d)) as? [String: Any])?["ok"] as? Int
+        return (ok == 0 ? 409 : 200, d)
+    }
+    func have(controller: String, cid: String) async throws { try await send(HubApi.have(controller: controller, cid: cid)) }
     func revoke(cid: String) async throws { try await send(HubApi.revoke(cid: cid)) }
     func makeOwner(cid: String, _ on: Bool) async throws { try await send(HubApi.makeOwner(cid: cid, on)) }
     /// This iPhone's name in the hub's People list (an owner or a Guest; a hub before 0.3.20 answers with an error).

@@ -414,17 +414,27 @@ struct KeptAnswer {
 inline bool hubAsks(char t) { return t && strchr("HXAQRBWEs", t); }
 
 // ---- who may do what (sec.h permit() gathers the facts and asks this; the roles are in routes.h)
-// owner: the caller is an Owner (else a Guest). cidArg: the "cid" in the command; ownCid: the caller's own id (hex).
-// nullptr: allowed. Otherwise the reason it is refused.
-inline const char *permitRule(Who who, bool owner, const std::string &cidArg, const std::string &ownCid) {
-  if (owner || who == GUEST) return nullptr;
+// owner: the caller is an Owner (else a Guest). hub: the command came with the Tilt Hub's own key. cidArg: the "cid" in
+// the command; ownCid: the caller's own id (hex). nullptr: allowed. Otherwise the reason it is refused.
+// The hub's key may send KEEPER commands about other phones, never about itself (it stays a Guest) nor "all" (only an
+// Owner's phone may clear every phone). It must name the phone exactly as ids are written (16 lower-case hex digits):
+// the handlers' unhex also reads upper case, a sign or spaces, so any other spelling of its own id would get past an
+// ordinary compare.
+inline bool canonicalCid(const std::string &c) {
+  if (c.size() != 16) return false;
+  for (char ch : c) if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return false;
+  return true;
+}
+inline const char *permitRule(Who who, bool owner, bool hub, const std::string &cidArg, const std::string &ownCid) {
+  if (hub && who == KEEPER && (!canonicalCid(cidArg) || cidArg == ownCid)) return "the Tilt Hub cannot do that";
+  if (owner || who == GUEST || (who == KEEPER && hub)) return nullptr;
   if (who == SELF && !cidArg.empty() && cidArg == ownCid) return nullptr;
   return "only the owner can do that";
 }
 // The same, from the command's whole query: the cid is read with queryValue, the parser the handlers' arg() uses, so
 // the rule and the handler always see the same phone (a second parser let a Guest show each a different cid).
-inline const char *permitQuery(Who who, bool owner, const std::string &query, const std::string &ownCid) {
-  return permitRule(who, owner, queryValue(query, "cid"), ownCid);
+inline const char *permitQuery(Who who, bool owner, bool hub, const std::string &query, const std::string &ownCid) {
+  return permitRule(who, owner, hub, queryValue(query, "cid"), ownCid);
 }
 // The role word the event log writes (people.h): the glossary's words, lowercase in running text.
 inline const char *roleWord(bool owner) { return owner ? "owner" : "guest"; }

@@ -14,8 +14,13 @@ The first part of this page is what a builder needs. [For developers](#for-devel
   (one check-in a second). They push their status to the hub only when something changes, and every 10 minutes.
 - **The Tilt app** finds each controller as before: the hub announces it as `_tilt._tcp` with
   `ip=<hub address>/c/<controller id>` and passes the app's sealed commands along. It cannot read them.
-- **The hub's own key:** it asks to join each controller as "Tilt Hub"; the app lets it in by itself (as a Guest) and
-  tells the controller which key is the hub's.
+- **The hub's own key:** it asks to join each controller as "Tilt Hub"; the app lets it in by itself and tells the
+  controller which key is the hub's. That key is a Guest, with one more right: it lets in, removes and changes the
+  role of the phones the hub let in (`/api/approve`, `/api/revoke`, `/api/makeowner`; never itself, never `cid=all`).
+  See [ADR 0008](../../docs/adr/0008-the-tilt-hub-lets-people-in.md).
+- **People and their rooms:** an Owner lets a person into the hub as an Owner (every controller) or a Guest (every
+  controller, or the rooms picked: Hub access). Their phone then joins each controller through the hub (`/api/join`)
+  by itself, and a removal or role change on the hub reaches each controller, at once or when it next checks in.
 
 - **New controllers are found by themselves.** A controller nobody owns says "Tilt new" over Bluetooth for its first
   15 minutes; the hub scans for it (a few seconds every half minute, 10 % duty) and the app shows "New controller
@@ -109,6 +114,7 @@ test program includes them in its own order (`hub_store.h`, `hub_pair.h`, `cloud
 |---|---|
 | `GET /hub` | the hub's id and whether it has an owner (nothing else) |
 | `/hub/x/hello`, `/hub/x/pair`, `/hub/x/ask`, `POST /hub/x` | a phone's key on the hub, and its sealed commands: `/api/info`, `/api/keys`, `/api/net`, `/api/homecode`, `/api/backups`, `/api/upload?id=`, `/api/testalert` (owner) and the people commands |
+| people commands (sealed, on `/hub/x`) | `/api/keys` (each person in carries `all`, or `all:0` and `ids`: to Owners; a Guest sees its own), `/api/keyname`, `/api/leave`, `/api/join?id=&pub=` (anyone in: one controller's Join, answered by the hub; `why`: `asleep`, `update`, `access`, `full`); owner only: `/api/approve?cid=&ok=1&owner=0\|1&all=1` or `&ids=a,b`, `/api/access?cid=&all=1\|ids=`, `/api/revoke?cid=`, `/api/makeowner?cid=&on=`, `/api/have?id=&cid=` (this phone's own key on a controller), `/api/resetpeople`. A Guest's `/api/info` lists only its controllers |
 | `GET /c/<id>/x/hello`, `POST /c/<id>/x/ask`, `POST /c/<id>/x/recover`, `GET /c/<id>/x/recstate`, `POST /c/<id>/x` | passed to the controller over Thread: its hello, asking to join, getting back in when no owner is left, and the app's sealed commands. A new controller takes its first owner over Bluetooth only, so there is no `/x/pair` here |
 | `POST /c/<id>/api/update` | a signed firmware file for that controller, only in the 5 minutes after an owner's `/api/upload?id=<id>` |
 

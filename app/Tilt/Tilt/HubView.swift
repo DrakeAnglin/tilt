@@ -14,6 +14,7 @@ struct HubView: View {
     @State private var problem: String?
     @State private var confirmLeave = false
     @State private var removing: PhoneKey?
+    @State private var letting: PhoneKey?          // the Let In sheet for someone already in: their role and rooms
 
     var body: some View {
         List {
@@ -63,16 +64,13 @@ struct HubView: View {
                                 LabeledContent(p.name + (p.me == 1 ? " (this iPhone)" : ""), value: p.wait == 1 ? "Asks to join" : p.owner == 1 ? "Owner" : "Guest")
                                 if p.wait == 1, hub.isOwner {
                                     Text("Their iPhone shows the code \(p.code ?? ""). Let them in if it matches.").font(.footnote).foregroundStyle(.secondary)
-                                    HStack {
-                                        Button("Let In") { act { try await hub.approve(cid: p.cid, true) } }.buttonStyle(.borderedProminent)
-                                        Button("Decline") { act { try await hub.approve(cid: p.cid, false) } }.buttonStyle(.bordered)
-                                    }
+                                    HubAskButtons(person: p)
                                 }
                             }
                             .swipeActions {
                                 if hub.isOwner && p.me == 0 && p.wait != 1 {
                                     Button("Remove") { removing = p }.tint(Palette.danger)
-                                    Button(p.owner == 1 ? "Make Guest" : "Make Owner") { act { try await hub.client().makeOwner(cid: p.cid, p.owner != 1) } }.tint(Palette.accent)
+                                    Button(TiltWords.changeRole) { letting = p }.tint(Palette.accent)
                                 }
                             }
                             .confirmationDialog("Remove \(p.name) from the Tilt Hub?", isPresented: Binding(get: { removing?.cid == p.cid }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
@@ -80,8 +78,9 @@ struct HubView: View {
                             }
                         }
                     } header: { Text("People") } footer: {
-                        Text("To add someone: on your home Wi-Fi, they open Tilt and tap Ask to Join on the Tilt Hub. You let them in here." + (hub.isOwner ? " Swipe left on someone to remove them." : ""))
+                        Text(TiltWords.hubPeopleFooter(owner: hub.isOwner))
                     }
+                    .sheet(item: $letting) { HubLetInSheet(plan: HubLetIn(person: $0, controllers: i.c)) }
                     Section {
                         ForEach(HubLight.all, id: \.what) { l in
                             HStack(spacing: 12) {

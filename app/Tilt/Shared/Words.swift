@@ -68,8 +68,51 @@ enum TiltWords {
     /// What the chosen role can do, under the Guest/Owner picker on the join sheet.
     static func role(owner: Bool) -> String {
         owner
-            ? "An owner can also change settings, run blind setup, make schedules, and approve or remove people."
+            ? "An owner can also change settings, run blind setup, make schedules, and let in or remove people."
             : "A guest can open and close the blinds and make or change scenes."
+    }
+    /// The same on the Tilt Hub's Let In sheet (HubLetIn), where a Guest gets the rooms ticked.
+    static func hubRole(owner: Bool) -> String {
+        owner
+            ? "An owner can use every room, change settings, run Setup, and let in or remove people."
+            : "A guest can open and close the blinds in the rooms you pick, and make or change scenes."
+    }
+    /// The hub has no other name (firmware hub_api.h helloJson).
+    static let hubName = "Tilt Hub"
+    // ---- letting people in: the glossary's "let in", never "approve" (CONTEXT.md)
+    static let letIn = "Let In"
+    static let waitingToBeLetIn = "Waiting for an owner to let you in"
+    static let howYouAreLetIn = "The owner opens Tilt and lets you in. Their phone shows the same code."
+    static let noOwnerToLetIn = "If no owner can let you in (a lost or replaced phone), you can still get in by showing you are at the window."
+    static let joinNoticeBody = "Open Tilt to let them in or decline."
+    static let sameCode = "Their phone shows this same code. If it does not match, decline."
+    static func asksToJoin(_ name: String) -> String { "\(name) asks to join" }
+    static let rooms = "Rooms"
+    static let changeRole = "Role and Rooms"
+    /// The People footers: a controller's (people join through the hub now) and the hub's.
+    static func controllerPeopleFooter(owner: Bool) -> String {
+        "Tap a name to change it. To add someone: on your home Wi-Fi, they open Tilt and ask to join the Tilt Hub. You let them in on the hub." + (owner ? " Swipe left on someone to remove them or change their role." : "")
+    }
+    static func hubPeopleFooter(owner: Bool) -> String {
+        "To add someone: on your home Wi-Fi, they open Tilt and tap Ask to Join on the Tilt Hub. You let them in here, as an owner or a guest, and they get its blinds." + (owner ? " Swipe left on someone to remove them, or to change their role and rooms." : "")
+    }
+    /// A room an owner removed this phone from (or that was reset).
+    static func roomGone(_ name: String) -> String { "\(name) is no longer on this iPhone: it was reset, or an owner removed you. To use it again, add it from Add." }
+    /// What the Blinds page says to a phone in a Tilt Hub (HubWelcome): one line, or one per missing room.
+    static func welcome(_ w: HubWelcome) -> [String] {
+        switch w {
+        case .gettingBlinds: return ["Getting your blinds…"]
+        case .youAreIn: return ["You're in. These are the blinds on \(hubName)."]
+        case .noBlindsYet: return ["No blinds on this \(hubName) yet. Its owner adds them."]
+        case .missing(let gaps):
+            return gaps.map { g in
+                switch g.why {
+                case .asleep: return "\(g.name) is asleep. It will appear when it wakes."
+                case .update: return "\(g.name) needs an update before it can be shared. Its owner updates it in Settings."
+                case .full: return "\(g.name) has no room for another phone. Its owner can remove one in its People list."
+                }
+            }
+        }
     }
     static func status(_ b: BlindState) -> String {
         if b.seen == 1 && b.pres == 0 { return "Not connected" }
