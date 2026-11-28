@@ -310,7 +310,7 @@ static int alertsWaiting() {
 static std::string cloudJson() {
   return std::string("\"cloud\":{\"key\":") + (ckKeyOk ? "1" : "0") + ",\"wait\":" + std::to_string(alertsWaiting()) + ",\"st\":" + std::to_string(ckLastStatus) +
          ",\"okAt\":" + std::to_string(ckLastOkAt) +
-         (ckMemBefore ? ",\"mem\":[" + std::to_string(ckMemBefore) + "," + std::to_string(ckMemLow) + "," + std::to_string(ckMemWorst) + "]" : std::string()) + (ckLastErr[0] ? ",\"err\":\"" + std::string(ckLastErr) + "\"" : std::string()) + "}";
+         (ckMemBefore ? ",\"mem\":[" + std::to_string(ckMemBefore) + "," + std::to_string(ckMemLow) + "," + std::to_string(ckMemWorst) + "]" : std::string()) + (ckLastErr[0] ? ",\"err\":" + jstr(ckLastErr) : std::string()) + "}";
 }
 static void cloudBegin() {
   alertMx = xSemaphoreCreateMutex();
