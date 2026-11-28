@@ -405,10 +405,13 @@ static void devlogTick() {
   lastPl = nowMs ? nowMs : 1;
 }
 #endif
-static void powerTick() {                        // input power connected or gone: a line in the log
+static void powerTick() {                        // input power connected or gone: a line in the log (and a search wake)
   bool &wasPowered = webTicks.wasPowered;
   if (!webTicks.powerKnown) { webTicks.powerKnown = true; wasPowered = powered; }   // the first tick only takes it
-  if (wasPowered != powered) { wasPowered = powered; event(powered ? "input power connected (%.2f V)" : "on battery (%.2f V)", powered ? vin : vbatRest); }
+  if (wasPowered == powered) return;
+  wasPowered = powered;
+  event(powered ? "input power connected (%.2f V)" : "on battery (%.2f V)", powered ? vin : vbatRest);
+  if (powered) hubSearchWake();                  // a lost hub is looked for at once
 }
 static void restartTick() {                      // asked for (an update, a setting): motors off and held first
   if (restartSoon) restartNow(false, 600);

@@ -138,6 +138,15 @@ struct EspHubChip : HubChip {
     otThreadSetEnabled(ot, true);
     esp_openthread_lock_release();
   }
+  // The search (hub_search.h): Thread alone off leaves the receiver on (OpenThread's Mle::SetStateDetached), so the
+  // interface goes down too, the same pair Matter's own SetThreadEnabled(false) makes.
+  void threadOn(bool on) override {
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    otInstance *ot = esp_openthread_get_instance();
+    if (on) { otIp6SetEnabled(ot, true); otThreadSetEnabled(ot, true); }
+    else { otThreadSetEnabled(ot, false); otIp6SetEnabled(ot, false); }
+    esp_openthread_lock_release();
+  }
   void checkInFast() override {
     chip::DeviceLayer::PlatformMgr().ScheduleWork([](intptr_t) { chip::app::ICDNotifier::GetInstance().NotifyNetworkActivityNotification(); }, 0);
   }

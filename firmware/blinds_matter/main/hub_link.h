@@ -20,6 +20,10 @@
 // sealed with the hub's key) counts as the hub's: anything else on the Thread network is not trusted. Pushes carry a
 // count ("\n" N "." mac after the JSON), so an old one cannot be sent again.
 // After any message from the hub the controller checks in fast (Matter's active mode, 200 ms) for a few seconds.
+// Searching: with its parent gone (the hub unplugged), OpenThread would keep the radio on to find one, and drain the
+// battery. So after 2 minutes Thread and its interface go off, with a short try at each step (1, 5, then 15 minutes at
+// most) and one at once when the controller wakes for its own reasons (hubSearchWake). The rule: hub_search.h. A
+// status push the hub does not answer slows down the same way.
 // The controller finds the hub with a link-local multicast (the hub is its parent), then uses the hub's own address. Commands are
 // sealed end to end with the sender's own key: the hub can pass a phone's command along but cannot read or change it.
 // Every decision is here and runs on the Mac (test/controller_test.cpp); every chip call (the UDP socket, OpenThread,
@@ -40,9 +44,11 @@
 #include "update.h"                              // otaWindow, fwSignatureOk, otaPending
 #include "ota.h"                                 // OtaReceiver: the decisions about a firmware file
 #include "letters.h"                             // letterDo: which letter gets which answer
+#include "hub_search.h"                          // HubSearch: the hub lost, Thread off between tries
 
 const uint16_t HUB_PORT = 49100;
 const int HUB_ROLE_CHILD = 2;                    // OpenThread's roles: 0 off, 1 detached, 2 child, 3 router, 4 leader
+const uint32_t HUB_PUSH_MS = 600000;             // the status push with the hub there: every 10 minutes
 
 // ---- the chip's side (hub_chip.h on the chip, a fake in the test): calls only, no decisions
 struct HubThread { int role, ch, rssi; uint16_t rloc; };   // where this controller is on Thread
@@ -53,6 +59,7 @@ struct HubChip {
   virtual sockaddr_in6 everyone() = 0;           // every Thread device next to this one (ff02::1, out of the Thread side)
   virtual HubThread thread() = 0;
   virtual void join(const uint8_t *dataset, size_t n) = 0;   // join that Thread network
+  virtual void threadOn(bool on) = 0;            // Thread and its interface on or off (the search: hub_search.h)
   virtual void checkInFast() = 0;                // Matter's active mode for a few seconds
   virtual void listenAlways(bool on) = 0;        // the radio stays on (while a firmware file comes in)
   virtual void leaveHomes() = 0;                 // drop every Matter fabric
@@ -79,8 +86,9 @@ static bool hubHelloOk = false;
 // What the link keeps between calls. started: hubBegin() ran (hubTick does nothing before). in: a backup coming in
 // (hRestore). lastT: the newest time taken from the hub. lastJoin: the last ask or recovery ('A', 'R'): the same one
 // sent again gets the same answer. lastHello: the last hello that asked for a status. The rest is hubTick's: the last
-// status sent and when, the rejoin after leaving the homes, the last join try, the log lines sent, the role, the homes
-// left, the last open and close of commissioning, the battery percent sent, the push count, the failed sends logged.
+// status sent and when, since when the pushes have had no answer (0: the hub answers), the rejoin after leaving the
+// homes, the log lines sent, the role, the homes left, the last open and close of commissioning, the battery percent
+// sent, the push count, the failed sends logged, the search for a lost hub and the step it last logged.
 struct HubMem {
   bool started = false;
   std::string in;
@@ -88,13 +96,15 @@ struct HubMem {
   KeptAnswer lastJoin;
   uint32_t lastHello = 0;
   std::string last;
-  uint32_t lastAt = 0, rejoinAt = 0, lastTry = 0, logSent = 0;
+  uint32_t lastAt = 0, quietAt = 0, rejoinAt = 0, logSent = 0;
   int lastRole = -1;
   bool left = false;
   uint32_t lastOpen = 0, lastClose = 0;
   int lastPct = -100;
   uint32_t pushN = 0;
   int fails = 0;
+  HubSearch search;
+  int searchStep = 0;
 } hubMem;
 
 // One Thread message carries about 1.2 KB; a longer answer to the hub goes in pieces (tilt_link.h LINK_PIECE, the hub
@@ -260,12 +270,18 @@ esp_err_t hSwapFw(httpd_req_t *r) {
   return sendJson(r, j);
 }
 
-// Join the saved hub network (OpenThread keeps it; Matter then sees a configured Thread network and runs it).
+// Join the saved hub network (OpenThread keeps it; Matter then sees a configured Thread network and runs it). A new
+// network is searched for eagerly (hub_search.h).
 void hubApply() {
   uint8_t tlv[254];
   size_t n = nvs.getBytes("hubds", tlv, sizeof tlv);
-  if (n) hubChip().join(tlv, n);
+  if (!n) return;
+  hubChip().join(tlv, n);
+  hubMem.search.restart(millis());
 }
+// The controller woke for its own reasons (a motor start, a Manual move seen, input power connected): a lost hub is
+// looked for at once (hub_search.h). The lock is held.
+void hubSearchWake() { hubMem.search.wake(millis()); }
 // Where the hub is: the address it last answered from. Until it has answered, every Thread device next to this one
 // (link-local all-nodes, ff02::1): the hub is this controller's parent, so it hears that, and answers from its own address.
 static sockaddr_in6 hubDest() {
@@ -378,6 +394,7 @@ void hubBegin() {
   hubChip().listen();
   hubMem.started = true;
 }
+bool hubJoined();
 // Once a second from webTick (the lock is held).
 void hubTick() {
   HubMem &m = hubMem;
@@ -385,11 +402,22 @@ void hubTick() {
   uint32_t now = millis();
   int role = hubChip().thread().role;
   if (role != m.lastRole) {
+    // While searching, the role goes between off and detached at each try: that is not news.
+    bool trying = m.searchStep && role < HUB_ROLE_CHILD && m.lastRole >= 0 && m.lastRole < HUB_ROLE_CHILD;
     static const char *const names[] = {"off", "detached", "joined (child)", "router", "leader"};
-    event("Thread: %s", role >= 0 && role <= 4 ? names[role] : "?");
+    if (!trying) event("Thread: %s", role >= 0 && role <= 4 ? names[role] : "?");
+    if (role >= HUB_ROLE_CHILD && m.lastRole < HUB_ROLE_CHILD) m.quietAt = 0;   // joined: the fast pushes again
     m.lastRole = role;
   }
-  if (role < HUB_ROLE_CHILD && now - m.lastTry > 60000) { m.lastTry = now; hubApply(); }   // not on the network: try again
+  // Not on the network: search for the hub, less and less often, Thread off in between (hub_search.h). Nothing to
+  // search for without a network.
+  bool joined = role >= HUB_ROLE_CHILD;
+  if (joined || hubJoined()) {
+    HubSearch::Ask a = m.search.tick(now, joined);
+    if (a != HubSearch::NONE) hubChip().threadOn(a == HubSearch::ON);
+    int step = m.search.stepMin();
+    if (step != m.searchStep) { if (step) event("Thread: searching every %d min", step); m.searchStep = step; }
+  }
   // A controller on a hub is not in a home itself: the hub is. Matter forgets its network when it leaves its last
   // home, so this waits until the hub has answered, then joins the hub's network again right away.
   if (!m.left && hubOk() && homesPaired()) {
@@ -419,7 +447,14 @@ void hubTick() {
   int pct = battPercent(vbatRest);
   if (abs(pct - m.lastPct) < 3) pct = m.lastPct;
   std::string j = hubStatusJson(pct);
-  if (j == m.last && m.lastAt && now - m.lastAt < (hubOk() ? 600000u : 5000u) && !hubWantsStatus) return;   // no answer yet: again in 5 s
+  // No answer: again in 5 s for 2 minutes, then less and less often, never less often than with the hub there (the
+  // search's steps, hub_search.h). Paced by how long it had been quiet at the last push.
+  if (hubOk()) m.quietAt = 0;
+  else if (!m.quietAt) m.quietAt = now ? now : 1;
+  else if (now - m.quietAt > SEARCH_LAST_STEP_AT + HUB_PUSH_MS) m.quietAt = now - (SEARCH_LAST_STEP_AT + HUB_PUSH_MS);   // the clock may run on for ever
+  int32_t quiet = (int32_t)(m.lastAt - m.quietAt);
+  uint32_t gap = hubOk() ? HUB_PUSH_MS : searchGapMs(quiet < 0 ? 0 : (uint32_t)quiet, HUB_PUSH_MS);
+  if (j == m.last && m.lastAt && now - m.lastAt < gap && !hubWantsStatus) return;
   m.lastPct = pct;
   hubWantsStatus = false;
   ++m.pushN;

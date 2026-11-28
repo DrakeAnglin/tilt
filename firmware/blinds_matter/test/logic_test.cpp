@@ -1,9 +1,10 @@
-// Tests for main/logic.h, main/handwatch.h, main/home_view.h, main/request.h, main/tilter.h, main/wire.h and the Tilt
-// Hub's alert_rules.h, run on the Mac:
+// Tests for main/logic.h, main/handwatch.h, main/hub_search.h, main/home_view.h, main/request.h, main/tilter.h,
+// main/wire.h and the Tilt Hub's alert_rules.h, run on the Mac:
 // tools/firmware_tests.sh. No hardware, no ESP-IDF.
 #include "../main/logic.h"
 #include "../main/home_view.h"
 #include "../main/handwatch.h"
+#include "../main/hub_search.h"
 #include "../main/request.h"
 #include "../main/tilter.h"
 #include "../main/wire.h"
@@ -728,6 +729,147 @@ static void lightTests() {
   }
 }
 
+// ---- Searching for a lost Tilt Hub (hub_search.h), and the Manual move it wakes for (handwatch.h HandSeen)
+// What a search asks, second by second: each "on" and "off" with its time (ms since the loss).
+struct SearchRun {
+  HubSearch s;
+  uint32_t t0, now;
+  std::vector<std::pair<uint32_t, char>> asks;   // (time since t0, '+' on / '-' off)
+  explicit SearchRun(uint32_t start = 1000) : t0(start), now(start) { s.tick(now, false); }
+  void run(uint32_t ms, bool joined = false) {
+    for (uint32_t k = 0; k < ms; k += 1000) {
+      now += 1000;
+      HubSearch::Ask a = s.tick(now, joined);
+      if (a != HubSearch::NONE) asks.push_back({now - t0, a == HubSearch::ON ? '+' : '-'});
+    }
+  }
+  std::vector<uint32_t> starts() const { std::vector<uint32_t> v; for (auto &a : asks) if (a.second == '+') v.push_back(a.first); return v; }
+};
+static void hubSearchTests() {
+  const uint32_t M = 60000;
+  { SearchRun r;
+    r.run(2 * M - 1000);
+    CHECK(r.asks.empty() && r.s.stepMin() == 0, "search: the first 2 minutes ask nothing");
+    r.run(1000);
+    CHECK(r.asks.size() == 1 && r.asks[0].first == 2 * M && r.asks[0].second == '-' && r.s.stepMin() == 1, "search: at 2:00 Thread off, every 1 min");
+    r.run(49 * M);
+    std::vector<uint32_t> st = r.starts(), want = {3 * M, 4 * M, 5 * M, 10 * M, 15 * M, 20 * M, 35 * M, 50 * M};
+    CHECK(st == want, "search: tries at 3, 4, 5, 10, 15, 20, 35 and 50 minutes");
+    bool eachOff = true;
+    for (size_t k = 1; k < r.asks.size(); k++)
+      if (r.asks[k].second == '-') eachOff = eachOff && r.asks[k - 1].second == '+' && r.asks[k].first - r.asks[k - 1].first == SEARCH_TRY_MS;
+    CHECK(eachOff && r.asks.size() == 1 + 2 * want.size() && r.asks.back().second == '-', "search: each try on, then off 8 s later");
+    CHECK(r.s.stepMin() == 15, "search: then every 15 min"); }
+  { SearchRun r;
+    r.run(5 * M + 1000);
+    CHECK(r.s.stepMin() == 5, "search: from the try at 5:00, every 5 min"); }
+  { SearchRun r;
+    r.run(10 * 3600 * 1000u);
+    std::vector<uint32_t> st = r.starts();
+    bool never = true, cheap = true;
+    for (size_t k = 1; k < st.size(); k++) {
+      never = never && st[k] - st[k - 1] <= 15 * M;
+      if (st[k - 1] >= 20 * M) cheap = cheap && st[k] - st[k - 1] >= 15 * M;
+    }
+    CHECK(never && cheap && st.size() > 40, "search: 10 hours, tries never over 15 min apart, and not under 15 at the last step"); }
+  { SearchRun r;
+    r.run(3 * M + 2000);                                      // inside the try at 3:00
+    size_t n = r.asks.size();
+    r.run(M, true);
+    CHECK(r.asks.size() == n && r.s.stepMin() == 0, "search: joined during a try, no off follows, the step 0");
+    r.run(2 * M);                                         // the loss is seen at the first tick after the join
+    CHECK(r.asks.size() == n, "search: the next loss starts with 2 eager minutes");
+    r.run(1000);
+    CHECK(r.asks.size() == n + 1 && r.asks.back().second == '-' && r.s.stepMin() == 1, "search: then Thread off again, every 1 min"); }
+  { SearchRun r;
+    r.run(M);
+    r.run(10 * M, true);
+    CHECK(r.asks.empty() && r.s.stepMin() == 0, "search: joined in the eager 2 minutes, nothing ever asked"); }
+  { SearchRun r;
+    r.run(25 * M);                                            // the 15-minute step, Thread off (tries at 20:00 and 35:00)
+    size_t n = r.asks.size();
+    r.s.wake(r.now);
+    r.run(1000);
+    CHECK(r.asks.size() == n + 1 && r.asks.back().second == '+', "wake: Thread on at the next tick");
+    uint32_t at = r.asks.back().first;
+    r.run(SEARCH_TRY_MS);
+    CHECK(r.asks.size() == n + 2 && r.asks.back().second == '-' && r.asks.back().first == at + SEARCH_TRY_MS && r.s.stepMin() == 15, "wake: off 8 s later, still every 15 min");
+    r.run(16 * M);
+    std::vector<uint32_t> st = r.starts();
+    CHECK(st.size() >= 2 && st[st.size() - 2] == at && st.back() == at + 15 * M, "wake: the next planned try 15 min after the wake try"); }
+  { SearchRun r;
+    r.run(25 * M);
+    size_t n = r.asks.size();
+    r.s.wake(r.now);
+    r.run(30000);
+    r.s.wake(r.now);
+    r.run(20000);
+    CHECK(r.asks.size() == n + 2, "wake: twice within a minute, one try only");
+    r.run(20000);
+    r.s.wake(r.now);
+    r.run(1000);
+    CHECK(r.asks.size() == n + 3 && r.asks.back().second == '+', "wake: a minute later, another try"); }
+  { SearchRun r;
+    r.run(M);
+    r.s.wake(r.now);
+    r.run(M - 1000);
+    CHECK(r.asks.empty(), "wake: in the eager 2 minutes, nothing");
+    r.run(M + 2000);                                          // inside the try at 3:00
+    size_t n = r.asks.size();
+    r.s.wake(r.now);
+    r.run(SEARCH_TRY_MS);
+    CHECK(r.asks.size() == n + 1 && r.asks.back().second == '-', "wake: during a try, nothing (only its off)");
+    r.run(30000);
+    CHECK(r.asks.size() == n + 1, "wake: during a try, no wake try after it"); }
+  { SearchRun r;
+    r.run(25 * M);
+    size_t n = r.asks.size();
+    r.s.restart(r.now);
+    r.run(1000);
+    CHECK(r.asks.size() == n + 1 && r.asks.back().second == '+' && r.s.stepMin() == 0, "restart: Thread on");
+    r.run(2 * M - 2000);
+    CHECK(r.asks.size() == n + 1, "restart: 2 eager minutes again");
+    r.run(1000);
+    CHECK(r.asks.size() == n + 2 && r.asks.back().second == '-' && r.s.stepMin() == 1, "restart: then off, every 1 min");
+    HubSearch fresh;
+    fresh.restart(5000);
+    CHECK(fresh.tick(6000, false) == HubSearch::NONE, "restart with Thread on: nothing asked"); }
+  { SearchRun r(0xFFFFFFFFu - 9 * 60000u);                    // the clock wraps 9 minutes after the loss (inside the 5-minute step)
+    r.run(11 * M);
+    std::vector<uint32_t> st = r.starts(), want = {3 * M, 4 * M, 5 * M, 10 * M};
+    CHECK(st == want, "search: millis wrapping in a step, the next try still on time"); }
+  { HubSearch s;
+    s.tick(1000, false);
+    s.tick(1000 + 2 * M, false);
+    CHECK(s.tick(1000 + 4 * M, false) == HubSearch::ON && s.tick(1000 + 30 * M, false) == HubSearch::OFF, "search: a long gap in the ticks, the try still ends");
+    CHECK(s.tick(1000 + 30 * M + 1000, false) == HubSearch::ON, "search: a try that was missed comes at once");
+    CHECK(s.tick(1000 + 30 * M + 9000, false) == HubSearch::OFF && s.tick(1000 + 31 * M, false) == HubSearch::NONE, "search: and not back to back"); }
+
+  // the shared steps
+  std::vector<uint32_t> gaps;
+  for (uint32_t q = 0; q < 40 * M;) { uint32_t g = searchGapMs(q, 600000); gaps.push_back(g); q += g; }
+  bool fast = true;
+  for (int k = 0; k < 24; k++) fast = fast && gaps[k] == 5000;
+  CHECK(fast && gaps[24] == M && gaps[25] == M && gaps[26] == M && gaps[27] == 5 * M && gaps[28] == 5 * M && gaps[29] == 5 * M && gaps[30] == 10 * M,
+        "steps: 5 s for 2 minutes, then 1 minute three times, 5 minutes three times, then the cap");
+  CHECK(searchGapMs(SEARCH_LAST_STEP_AT, 600000) == 600000 && searchGapMs(SEARCH_LAST_STEP_AT, 900000) == 900000 && searchGapMs(SEARCH_LAST_STEP_AT - 1, 900000) == 5 * M,
+        "steps: capped at 10 minutes, or 15");
+
+  // a Manual move seen at the look-round (Follow on or off)
+  { HandSeen h;
+    CHECK(!h.reading(0, 10), "hand seen: the first reading is only where it is");
+    CHECK(!h.reading(0, 15.9f), "hand seen: under 6 tilt away, nothing");
+    CHECK(h.reading(0, 22) && !h.reading(0, 22), "hand seen: 6 or more from its last reading, moved, once");
+    h.motorLeft(0, 80);
+    CHECK(!h.reading(0, 80), "hand seen: where the motor left it, nothing");
+    CHECK(!h.reading(1, NAN) && !h.reading(1, NAN), "hand seen: a blind that cannot be moved, nothing");
+    h.reading(2, 0);
+    h.forget(2);
+    CHECK(!h.reading(2, 90), "hand seen: forgotten (new Marks), its next reading says nothing");
+    CHECK(!h.reading(-1, 0) && !h.reading(3, 0), "hand seen: no such blind, nothing");
+    h.motorLeft(5, 0); h.forget(-2); }
+}
+
 int main() {
   // ---- angles
   CHECK(near(angDiff(10, 350), 20, 1e-4), "angDiff crosses zero forward");
@@ -1246,6 +1388,7 @@ int main() {
   }
 
   testSteadyRead();
+  hubSearchTests();
 
   printf("%d passed, %d failed\n", passed, failed);
   return failed ? 1 : 0;

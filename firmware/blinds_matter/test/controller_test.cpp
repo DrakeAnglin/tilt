@@ -99,6 +99,13 @@ struct FakeChip : HubChip {
   }
   HubThread thread() override { note("thread"); return th; }
   void join(const uint8_t *ds, size_t len) override { note("join"); joinedDs.assign((const char *)ds, len); }
+  // Thread on or off (the search): its role goes to detached or off as OpenThread's does, unless a test made it joined.
+  std::vector<uint32_t> onAt, offAt;             // millis of each threadOn(true) and threadOn(false)
+  void threadOn(bool on) override {
+    note(on ? "threadOn(true)" : "threadOn(false)");
+    (on ? onAt : offAt).push_back(millis());
+    if (th.role < HUB_ROLE_CHILD) th.role = on ? 1 : 0;
+  }
   void checkInFast() override { note("checkInFast"); }
   void listenAlways(bool on) override { note("listenAlways"); radioOn = on; }
   void leaveHomes() override { note("leaveHomes"); }
@@ -120,6 +127,7 @@ static void motionStartValues() {
   for (int p = 0; p < PORTS; p++) { capLast[p] = 0; capLastMs[p] = 0; }
   pwmSaved = 0;
   hand = HandWatch();
+  handSeen = HandSeen();
   sensorPort = -1;
   traceN = 0;
   traceT0 = traceLast = 0;
@@ -3638,6 +3646,7 @@ static void testHubWhere() {
   tick();
   CHECK(sameAddr(sentOf(DG_PUSH).back().to, hello.at), "for 20 minutes");
   host::advanceMs(6000);
+  hubWantsStatus = true;                           // a push due (no answer: 10 minutes apart by now)
   tick();
   CHECK(everyoneAddr(sentOf(DG_PUSH).back().to), "then to everyone again");
 
@@ -3697,14 +3706,8 @@ static void testHubTick() {
   chip().th.role = 1;
   chip().sent.clear();
   int joins = calls("join");
-  while (millis() < 60000) ticks(1);
-  CHECK(calls("join") == joins && chip().sent.empty(), "off the network: no push, no log line");
-  ticks(2);
-  CHECK(calls("join") == joins + 1, "and the network joined again after 60 s");
-  ticks(30);
-  CHECK(calls("join") == joins + 1, "not again for a minute");
-  ticks(31);
-  CHECK(calls("join") == joins + 2 && chip().sent.empty(), "then again");
+  ticks(150);
+  CHECK(calls("join") == joins && chip().sent.empty(), "off the network: no push, no log line, and the network not joined again (the search: testHubSearch)");
 
   Linked l;
   linkStart(l);
@@ -3741,6 +3744,172 @@ static void testHubTick() {
   CHECK(calls("closeCommissioning") == 1, "not again within a minute");
   ticks(2);
   CHECK(calls("closeCommissioning") == 2 && calls("openCommissioning") == 2, "once a minute, never opened again");
+}
+
+// ---- Searching (hub_search.h, through hubTick): the hub lost, Thread off between tries
+static const uint32_t MIN_MS = 60000;
+static uint32_t searchT0;                            // when the link started (the loss of the hub)
+static void searchStart(bool blinds = false) {       // a network saved, the link started, Thread detached
+  if (blinds) schedStart(); else secStart();
+  saveNet();
+  hubBegin();
+  searchT0 = millis();
+  chip().th.role = 1;
+}
+static void testHubSearch() {
+  searchStart();
+  uint32_t seq = logSeq;
+  int joins = calls("join");
+  ticks(119);
+  CHECK(calls("join") == joins && calls("threadOn(true)") == 0 && calls("threadOn(false)") == 0, "detached, a network saved: for 2 minutes no join and Thread left alone");
+  ticks(1);
+  CHECK(calls("threadOn(false)") == 1 && chip().offAt[0] - searchT0 == 2 * MIN_MS && count(logFrom(seq), "Thread: searching every 1 min") == 1,
+        "at 2:00: Thread off once, and \"Thread: searching every 1 min\"");
+  while (millis() - searchT0 < 60 * MIN_MS) ticks(1);
+  std::vector<uint32_t> on, want = {3 * MIN_MS, 4 * MIN_MS, 5 * MIN_MS, 10 * MIN_MS, 15 * MIN_MS, 20 * MIN_MS, 35 * MIN_MS, 50 * MIN_MS};
+  for (uint32_t t : chip().onAt) on.push_back(t - searchT0);
+  CHECK(on == want, "an hour detached: Thread on at 3, 4, 5, 10, 15, 20, 35 and 50 minutes");
+  bool eachOff = chip().offAt.size() == 1 + want.size();
+  for (size_t k = 0; eachOff && k < want.size(); k++) eachOff = chip().offAt[k + 1] - chip().onAt[k] == SEARCH_TRY_MS;
+  CHECK(eachOff, "each try: Thread off again 8 s later");
+  std::string l = logFrom(seq);
+  CHECK(count(l, "Thread: searching every 1 min") == 1 && count(l, "Thread: searching every 5 min") == 1 && count(l, "Thread: searching every 15 min") == 1,
+        "one line for each step");
+  CHECK(count(l, "Thread: detached") == 1 && !has(l, "Thread: off") && calls("join") == joins, "one \"Thread: detached\", no line per try, no join");
+
+  while (calls("threadOn(true)") == (int)want.size()) ticks(1);   // the try at 65:00
+  chip().th.role = HUB_ROLE_CHILD;
+  chip().sent.clear();
+  int offs = calls("threadOn(false)");
+  seq = logSeq;
+  ticks(1);
+  CHECK(has(logFrom(seq), "Thread: joined (child)") && sentOf(DG_PUSH).size() == 1, "joined during a try: logged, and a push at the next tick");
+  ticks(30);
+  CHECK(calls("threadOn(false)") == offs && !has(logFrom(seq), "searching"), "no Thread off after it");
+  chip().th.role = 1;
+  seq = logSeq;
+  ticks(120);                                      // the loss is seen at the first of these ticks
+  CHECK(calls("threadOn(false)") == offs && count(logFrom(seq), "Thread: detached") == 1, "the next loss: \"Thread: detached\", 2 eager minutes again");
+  ticks(1);
+  CHECK(calls("threadOn(false)") == offs + 1 && count(logFrom(seq), "Thread: searching every 1 min") == 1, "then Thread off, every 1 min");
+
+  secStart();
+  hubBegin();
+  chip().th.role = 1;
+  seq = logSeq;
+  ticks(3600);
+  CHECK(calls("threadOn(true)") + calls("threadOn(false)") == 0 && !has(logFrom(seq), "searching"), "detached with no network saved, for an hour: Thread left alone, no searching line");
+
+  Room r;
+  roomStart(r);
+  saveNet();
+  hubBegin();
+  chip().th.role = 1;
+  ticks(25 * 60);
+  joins = calls("join");
+  offs = calls("threadOn(false)");
+  std::string other = NET;
+  other.back() = other.back() == '3' ? '4' : '3';
+  CHECK(send(r.o, "/api/hubjoin?ds=" + other).out == OK && calls("join") == joins + 1 && chip().joinedDs == strOf(other),
+        "searching, /api/hubjoin with a new network: joined");
+  ticks(119);
+  CHECK(calls("threadOn(false)") == offs, "and no Thread off for the next 2 minutes");
+  ticks(1);
+  CHECK(calls("threadOn(false)") == offs + 1, "then off, the new network searched for every 1 min");
+}
+
+// The 15-minute step (Thread off between the tries at 20:00 and 35:00), every blind read once by the look-round.
+static void searchAt15(bool follow) {
+  searchStart(true);
+  syncMode = follow;
+  seconds(25 * 60);
+  lastWeb = millis();
+  run(3500);
+  lastWeb = 0;
+}
+static void testHubSearchWakes() {
+  searchAt15(false);
+  host::setWallClock(localAt(2026, 11, 23, 6, 59, 59));
+  putSched(0, 1, 127, 0x01, 420, -50);
+  int n = calls("threadOn(true)");
+  seconds(1, true);
+  CHECK(targetIs(0, -50) && calls("threadOn(true)") == n, "searching, a Schedule starts a move");
+  seconds(1, true);
+  CHECK(calls("threadOn(true)") == n + 1, "Thread on at the next tick");
+  endsBy(60000);
+
+  searchAt15(false);
+  n = calls("threadOn(true)");
+  lockedDo([] { powered = true; vin = 4.25f; });
+  uint32_t t = millis();
+  seconds(2);
+  CHECK(calls("threadOn(true)") == n + 1 && chip().onAt.back() - t == 2000, "input power connects: Thread on at the tick after");
+
+  searchAt15(true);
+  n = calls("threadOn(true)");
+  host::turnByHand(0, -27);
+  CHECK(runUntil([] { return sensorPort == 0; }, 5000) && calls("threadOn(true)") == n, "Follow on, a blind turned by hand: seen at the look-round");
+  t = millis();
+  seconds(1, true);
+  CHECK(calls("threadOn(true)") == n + 1 && chip().onAt.back() - t <= 1000, "Thread on within a second");
+
+  searchAt15(false);
+  n = calls("threadOn(true)");
+  host::turnByHand(0, -27);
+  seconds(62, true);
+  CHECK(calls("threadOn(true)") == n + 1 && !moving(), "Follow off, a blind turned by hand: Thread on after the next look-round, nothing moves");
+}
+
+// Child, but the hub never answers: the status push slows down the same way, never under the normal 10 minutes.
+static void testHubPushPace() {
+  secStart();
+  hubBegin();
+  std::vector<uint32_t> at;
+  size_t n = 0;
+  uint32_t t0 = millis();
+  while (millis() - t0 < 60 * MIN_MS) {
+    ticks(1);
+    size_t k = sentOf(DG_PUSH).size();
+    if (k != n) { at.push_back(millis()); n = k; }
+  }
+  std::vector<uint32_t> gaps;
+  for (size_t k = 1; k < at.size(); k++) gaps.push_back(at[k] - at[k - 1]);
+  bool fast = gaps.size() > 32, steps = fast, capped = fast;
+  for (size_t k = 0; fast && k < 24; k++) fast = gaps[k] == 5000;
+  for (size_t k = 24; steps && k < 30; k++) steps = gaps[k] == (k < 27 ? MIN_MS : 5 * MIN_MS);
+  for (size_t k = 30; capped && k < gaps.size(); k++) capped = gaps[k] == 10 * MIN_MS;
+  CHECK(fast, "no answer: pushes 5 s apart for 2 minutes");
+  CHECK(steps, "then 1 minute apart three times, 5 minutes three times");
+  CHECK(capped, "then every 10 minutes, never more");
+  n = sentOf(DG_PUSH).size();
+  host::advanceMs(1000);
+  SimHub h;
+  h.hello();
+  tick();
+  CHECK(sentOf(DG_PUSH).size() == n + 1, "a hello from the hub: a push at once");
+  ticks(1);
+  lockedDo([] { strlcpy(cfg.name, "Den", sizeof cfg.name); });
+  tick();
+  CHECK(sentOf(DG_PUSH).size() == n + 2, "a changed status: a push at once");
+  chip().th.role = 1;
+  ticks(1);
+  chip().th.role = HUB_ROLE_CHILD;
+  n = sentOf(DG_PUSH).size();
+  ticks(5);
+  CHECK(sentOf(DG_PUSH).size() == n + 1, "joined again: 5 s apart again");
+}
+
+// New firmware on trial with the hub gone: the search's tries fall inside the 5 minutes, and it still goes back.
+static void testHubSearchTrial() {
+  trialStart();
+  saveNet();
+  hubBegin();
+  chip().th.role = 1;
+  host::slots().otherHasFirmware = true;
+  seconds(298);
+  CHECK(otaPending && calls("threadOn(true)") == 2, "on trial, the hub gone: tries at 3:00 and 4:00, still on trial");
+  CHECK(seconds(5) && host::slots().state == host::SLOT_GONE_BACK, "and back to the firmware before at 5 minutes");
+  host::slots().otherHasFirmware = false;
 }
 
 static void testHubThreadFacts() {
@@ -4576,6 +4745,10 @@ int main(int argc, char **argv) {
   testHubPushProofs();
   testHubWhere();
   testHubTick();
+  testHubSearch();
+  testHubSearchWakes();
+  testHubPushPace();
+  testHubSearchTrial();
   testHubThreadFacts();
   testHubUpdate();
   testHomeCommand();
