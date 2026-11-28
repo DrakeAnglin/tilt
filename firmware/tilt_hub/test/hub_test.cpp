@@ -496,6 +496,18 @@ static void accessTests() {
     js = p.jobs();
     p.jobDone(js[0], "{\"ok\":0,\"err\":\"no such phone\"}");
     CHECK(!p.access.grants[js[0].g].used, "no such phone there: the grant goes"); }
+  // A refused removal is kept, never taken as done (#305 review M2): the removed phone's key may still work there.
+  { HubPeople p = fresh(); addIn(p, 1, true); uint8_t phone[8], cid[8]; idOf(2, phone); idOf(0x41, cid);
+    p.grantAdd(phone, A, cid, 0, GP_REVOKE);
+    for (const char *refusal : {"{\"ok\":0,\"err\":\"not paired\"}", "{\"ok\":0,\"err\":\"only the owner can do that\"}",
+                                "{\"ok\":0,\"err\":\"the Tilt Hub cannot do that\"}", "{\"ok\":0,\"err\":\"that is the only owner\"}", ""}) {
+      std::vector<Job> js = p.jobs(A);
+      p.jobDone(js[0], refusal);
+      CHECK(p.jobs(A).size() == 1 && p.access.grants[js[0].g].pend == GP_REVOKE, refusal[0] ? refusal : "no answer: the job stays");
+    }
+    std::vector<Job> js = p.jobs(A);
+    p.jobDone(js[0], "{\"ok\":1,\"proof\":\"\"}");
+    CHECK(p.jobs().empty() && !p.access.grants[js[0].g].used, "done (ok 1): settled"); }
 
   // hubPermit: a Guest may join; not change access or keys; a waiting phone neither.
   CHECK(!hubPermit("/api/join", HUB_GUEST) && same(hubPermit("/api/access", HUB_GUEST), "only the hub's owner can do that"), "a Guest may join, not change access");

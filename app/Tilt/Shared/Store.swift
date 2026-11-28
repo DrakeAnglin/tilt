@@ -53,7 +53,7 @@ struct ControllerRecord: Codable, Identifiable, Equatable {
     var host: String
     var cid: String         // this phone's id on that controller
     var owner: Bool
-    /// Asked to join, not approved yet; `code` is what both phones show.
+    /// Asked to join, not let in yet; `code` is what both phones show.
     var waiting: Bool?
     var code: String?
     var topic: String?

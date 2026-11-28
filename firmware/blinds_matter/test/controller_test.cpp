@@ -2743,6 +2743,14 @@ static void testHubLetsIn() {
   CHECK(hub.command("/api/makeowner?cid=" + hub.key.cidHex() + "&on=1").out == refused("the Tilt Hub cannot do that") && keys[hubSlot()].role == 0,
         "the hub's key may not make itself an Owner");
   CHECK(hub.command("/api/revoke?cid=all").out == refused("the Tilt Hub cannot do that") && owned() && slotOf(p) >= 0, "nor remove every phone");
+  {  // nor by its own id in upper case, or with a sign or a space, all of which unhex reads (#305 review M1)
+    std::string up = hub.key.cidHex();
+    for (char &ch : up) ch = (char)toupper((unsigned char)ch);
+    for (const std::string &c : {up, "+" + hub.key.cidHex().substr(1), "%20" + hub.key.cidHex().substr(1)})
+      CHECK(hub.command("/api/makeowner?cid=" + c + "&on=1").out == refused("the Tilt Hub cannot do that") && keys[hubSlot()].role == 0, c.c_str());
+    CHECK(send(r.o, "/api/makeowner?cid=" + hub.key.cidHex() + "&on=1").out == refused("the Tilt Hub cannot do that") && keys[hubSlot()].role == 0,
+          "and no Owner's phone can make the hub's key an Owner");
+  }
   for (const char *c : {"/api/set?name=X", "/api/factory", "/api/hubkey?cid=0011223344556677", "/api/reset?what=all"})
     CHECK(hub.command(c).out == refused("only the owner can do that"), c);
   CHECK(send(r.g, "/api/approve?cid=" + p.cidHex() + "&ok=1").out == refused("only the owner can do that"), "a plain Guest may not let a phone in");

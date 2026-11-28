@@ -101,7 +101,7 @@ extension Notification.Name {
     static let tiltBlindsHome = Notification.Name("tilt.blinds.home")
 }
 
-/// Approve or decline a phone that asked to join.
+/// Let in or decline a phone that asked to join.
 struct JoinSheet: View {
     let ask: JoinAsk
     let done: () -> Void

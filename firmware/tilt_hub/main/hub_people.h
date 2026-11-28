@@ -251,10 +251,11 @@ struct HubPeople {
     }
     return out;
   }
-  // The controller's answer to a job. None (""): it stays, and is tried again when that controller next checks in. Any
-  // answer settles it: done, already so ("no such phone"), or refused for good (an only owner stays): nothing to retry.
+  // The controller's answer to a job. Only done ("ok":1) or already so ("no such phone") settles it. Anything else (no
+  // answer, a refusal: the hub's key gone there, older firmware, an only owner that stays) keeps it, tried again when
+  // that controller next checks in: a removed phone's key is never forgotten while it may still work.
   void jobDone(const Job &j, const std::string &answer) {
-    if (answer.empty()) return;
+    if (answer.find("\"ok\":1") == std::string::npos && answer.find("no such phone") == std::string::npos) return;
     Grant &x = access.grants[j.g];
     if (!x.used || x.pend != j.pend || memcmp(x.cid, j.cid, 8) || strncmp(x.ctrl, j.ctrl, 12) || x.role != j.role) return;   // changed meanwhile
     if (j.pend == GP_REVOKE || answer.find("no such phone") != std::string::npos) memset(&x, 0, sizeof x);

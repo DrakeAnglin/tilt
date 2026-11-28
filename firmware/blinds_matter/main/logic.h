@@ -417,9 +417,16 @@ inline bool hubAsks(char t) { return t && strchr("HXAQRBWEs", t); }
 // owner: the caller is an Owner (else a Guest). hub: the command came with the Tilt Hub's own key. cidArg: the "cid" in
 // the command; ownCid: the caller's own id (hex). nullptr: allowed. Otherwise the reason it is refused.
 // The hub's key may send KEEPER commands about other phones, never about itself (it stays a Guest) nor "all" (only an
-// Owner's phone may clear every phone).
+// Owner's phone may clear every phone). It must name the phone exactly as ids are written (16 lower-case hex digits):
+// the handlers' unhex also reads upper case, a sign or spaces, so any other spelling of its own id would get past an
+// ordinary compare.
+inline bool canonicalCid(const std::string &c) {
+  if (c.size() != 16) return false;
+  for (char ch : c) if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return false;
+  return true;
+}
 inline const char *permitRule(Who who, bool owner, bool hub, const std::string &cidArg, const std::string &ownCid) {
-  if (hub && who == KEEPER && (cidArg == "all" || cidArg == ownCid)) return "the Tilt Hub cannot do that";
+  if (hub && who == KEEPER && (!canonicalCid(cidArg) || cidArg == ownCid)) return "the Tilt Hub cannot do that";
   if (owner || who == GUEST || (who == KEEPER && hub)) return nullptr;
   if (who == SELF && !cidArg.empty() && cidArg == ownCid) return nullptr;
   return "only the owner can do that";

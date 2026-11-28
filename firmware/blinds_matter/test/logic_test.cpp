@@ -886,6 +886,14 @@ int main() {
   CHECK(hubRule("/api/makeowner", them) == nullptr, "the hub's key may change a phone's role");
   CHECK(hubRule("/api/revoke", "all") != nullptr, "the hub's key may not remove every phone");
   CHECK(hubRule("/api/makeowner", me) != nullptr && hubRule("/api/approve", me) != nullptr, "the hub's key may not change its own role");
+  {  // its own id spelled another way the handler's unhex still reads (#305 review M1): refused, as is any other spelling
+    std::string up = me;
+    for (char &ch : up) ch = (char)toupper((unsigned char)ch);
+    for (const std::string &c : {up, " " + me.substr(1), "+" + me.substr(1), me + " ", me.substr(0, 15), std::string("AABBCCDDEEFF0011")})
+      CHECK(hubRule("/api/makeowner", c) != nullptr, ("the hub's key: a cid not written as ids are (" + c + ") is refused").c_str());
+    CHECK(canonicalCid(them) && !canonicalCid("all") && !canonicalCid("") && !canonicalCid("1122334455667g88"), "the one spelling of an id: 16 lower-case hex");
+    CHECK(permitRule(KEEPER, true, false, up, me) == nullptr, "an Owner's phone is not held to it (the handler finds the phone either way)");
+  }
   CHECK(permitRule(KEEPER, true, true, "all", me) != nullptr, "not even a hub key made an Owner may remove every phone");
   CHECK(permitRule(KEEPER, true, false, "all", me) == nullptr, "an Owner's phone may remove every phone");
   for (const char *p : {"/api/set", "/api/sched", "/api/mark", "/api/factory", "/api/hubkey", "/api/hubnet", "/api/restore", "/api/reset", "/api/otaopen"})
