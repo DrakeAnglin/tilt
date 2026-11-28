@@ -1,7 +1,8 @@
 // Stand-in for ESP-IDF's esp_ota_ops.h (and the partition call with it) on the host board: the firmware slots a test
 // sets (host_board.h slots). Keep and go-back change the running slot's state; go-back is refused when the other slot
-// holds no firmware (it returns why), and one that works does not return (host::Restarted, as esp_restart). A restart
-// of the board keeps the slots. Tests only.
+// holds no firmware (it returns why), and one that works does not return (host::Restarted, as esp_restart). The other
+// slot: its description (none without a firmware) and a switch to it, which a test can have refused. A restart of the
+// board keeps the slots. Tests only.
 #pragma once
 #include "esp_err.h"
 #include "host_board.h"
@@ -31,5 +32,20 @@ inline esp_err_t esp_ota_mark_app_invalid_rollback_and_reboot() {   // returns o
 }
 inline esp_err_t esp_partition_get_sha256(const esp_partition_t *, uint8_t *sha) {
   memcpy(sha, host::slots().sha, 32);
+  return ESP_OK;
+}
+typedef struct { char version[32]; } esp_app_desc_t;
+inline const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *) {
+  static esp_partition_t p = {0x200000, 0x1e0000, "ota_1"};
+  return &p;
+}
+inline esp_err_t esp_ota_get_partition_description(const esp_partition_t *, esp_app_desc_t *d) {
+  if (!host::slots().otherHasFirmware) return ESP_ERR_NOT_FOUND;
+  memcpy(d->version, host::slots().otherVersion, sizeof d->version);
+  return ESP_OK;
+}
+inline esp_err_t esp_ota_set_boot_partition(const esp_partition_t *) {
+  if (host::slots().refuseSwitch) return ESP_FAIL;
+  host::slots().bootOther = true;
   return ESP_OK;
 }

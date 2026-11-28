@@ -167,6 +167,10 @@ static void datagramTests() {
   CHECK(dgAnswerDatagrams(DG_HELLO, 1, std::string(LINK_PIECE * LINK_PIECES_MAX + 1, 'z')).empty(), "too long for the hub");
   CHECK(std::string(statusLine(409)) == "409 Conflict" && std::string(statusLine(410)) == "410 Gone" && std::string(statusLine(0)) == "504 Gateway Timeout",
         "the status lines");
+  CHECK(std::string(statusLine(200)) == "200 OK" && std::string(statusLine(400)) == "400 Bad Request" && std::string(statusLine(401)) == "401 Unauthorized" &&
+            std::string(statusLine(403)) == "403 Forbidden" && std::string(statusLine(429)) == "429 Too Many Requests" &&
+            std::string(statusLine(500)) == "500 Internal Server Error",
+        "the status lines for 200, 400, 401, 403, 429 and 500");
   CHECK(linkJsonStr("{\"id\":\"x\",\"boot\":\"a1b2c3d4\"}", "boot") == "a1b2c3d4" && linkJsonStr("{}", "boot").empty(), "a hello's boot id");
   // the real hello puts the name first: a controller named "boot" (or with a quote in its name) must not fool it
   CHECK(linkJsonStr("{\"id\":\"a0b1c2d3e4f5\",\"name\":\"boot\",\"fw\":\"2.3.0\",\"boot\":\"a1b2c3d4\",\"owned\":1}", "boot") == "a1b2c3d4",

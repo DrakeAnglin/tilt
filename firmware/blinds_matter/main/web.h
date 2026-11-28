@@ -310,16 +310,13 @@ std::string ctrlId() { uint8_t m[6] = {0}; esp_read_mac(m, ESP_MAC_WIFI_STA); re
 bool hubOk();                                    // hub_link.h
 void hubTick();
 std::string helloJson() {                       // from the hub task and Bluetooth, which do not hold mx: it is taken here
-  std::string j;
   // img: the running firmware's SHA-256 (as esptool shows it), so an update can be a patch made from exactly it.
   std::string &img = webTicks.img;
   if (img.empty()) { uint8_t h[32]; if (esp_partition_get_sha256(esp_ota_get_running_partition(), h) == ESP_OK) img = hexOf(h, 32); }
-  std::string name;
+  std::string name, id = ctrlId(), boot = hexOf(bootId, 4);
   bool own;
-  { QuietLock l; name = jq(cfg.name); own = owned(); }
-  ap(j, "{\"id\":\"%s\",\"name\":%s,\"fw\":\"" FW_VERSION "\",\"img\":\"%s\",\"boot\":\"%s\",\"owned\":%d,\"home\":%d,\"net\":\"thread\",\"hub\":%d,\"proto\":%d}", ctrlId().c_str(),
-     name.c_str(), img.c_str(), hexOf(bootId, 4).c_str(), own ? 1 : 0, homesPaired() ? 1 : 0, hubOk() ? 1 : 0, LINK_PROTO);
-  return j;
+  { QuietLock l; name = cfg.name; own = owned(); }
+  return ctrlHelloJson({id.c_str(), name.c_str(), FW_VERSION, img.c_str(), boot.c_str(), own ? 1 : 0, homesPaired() ? 1 : 0, hubOk() ? 1 : 0, LINK_PROTO});   // wire.h
 }
 void openHomeWindow();                           // app_main.cpp
 std::string homeCodeJson();                      // home_code.h

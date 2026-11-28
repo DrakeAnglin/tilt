@@ -1,5 +1,5 @@
 // The host board: a stand-in for the ESP32-C6 the controller runs on, behind the stand-in SDK headers in this folder
-// (freertos/, driver/, esp_adc/, nvs.h, esp_timer.h, ...), the way test/host_mbedtls stands in for mbedtls. The real
+// (freertos/, driver/, esp_adc/, lwip/sockets.h, nvs.h, esp_crc.h, esp_timer.h, ...), the way test/host_mbedtls stands in for mbedtls. The real
 // files in main/ include those headers by their SDK names and run unchanged; the include path picks these instead.
 // Tests only, and one test program per board: it defines functions (time, settimeofday) and keeps its state here.
 //
@@ -24,7 +24,8 @@
 //                  the exact bytes the next esp_fill_random calls give (a test vector's), then the stream goes on
 //   the MAC        setMac: what esp_read_mac gives (a restart puts back the default 02:00:00:00:00:01)
 //   firmware slots slots(): the running slot's label, size, image length (-1: cannot be read), its state (kept, on
-//                  trial, -1: cannot be read), its SHA-256, and whether the other slot holds a firmware (esp_ota_ops.h)
+//                  trial, -1: cannot be read), its SHA-256, and whether the other slot holds a firmware, its version,
+//                  whether a switch to it is refused, and whether it was set to start next (esp_ota_ops.h)
 //   restarts       restarts(): how many times the firmware restarted the chip (esp_restart, or a go-back that worked).
 //                  Neither returns: they throw host::Restarted, the test catches it and restarts the board itself
 //   the chip       chipRev, heapFree, heapMin: what esp_chip_info and the free memory calls give; celsius: the chip's
@@ -58,6 +59,9 @@ struct Slots {
   int state = SLOT_KEPT;
   uint8_t sha[32] = {0};
   bool otherHasFirmware = false;
+  char otherVersion[32] = "2.2.9";
+  bool refuseSwitch = false;                           // esp_ota_set_boot_partition fails
+  bool bootOther = false;                              // the other slot was set to start next
 };
 struct Entry { bool blob = false; std::vector<uint8_t> bytes; };    // an NVS value: a blob, or one byte (u8)
 
