@@ -13,6 +13,12 @@ try them on a spare board first.
 What it fixes: the flash holds every phone key, the hub's keys on the controllers, the Thread network key, Matter's
 fabric keys and the Apple Home setup code. Without encryption, `esptool read_flash` copies them all.
 
+What a stolen hub can do with its own key on each controller (ADR 0008): move the blinds, and let in, remove or change
+the role of phones there, so a thief could let a phone of their own in on every controller. It cannot change a
+controller's settings, firmware or Wi-Fi, reset it, make itself an Owner, or remove every phone at once. Least rights:
+the hub's key stays a Guest for everything but those three people commands (`blinds_matter/main/routes.h`, KEEPER).
+Removing the hub's key on a controller (its People list) takes that right away.
+
 - `CONFIG_SECURE_FLASH_ENC_ENABLED=y`, in **Release** mode for devices that leave the bench (Development mode can be
   turned off again, Release cannot).
 - Mark the hub's `fwstage` partition `encrypted` in `partitions.csv`.

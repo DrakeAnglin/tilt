@@ -1,4 +1,4 @@
-// A room on the home page: its card, the card of a controller that is waiting for approval, and the battery badge.
+// A room on the home page: its card, the card of a controller that is waiting to be let in, and the battery badge.
 import SwiftUI
 
 /// A controller this phone asked to join, until an owner answers.
@@ -31,9 +31,9 @@ struct JoinWaitingLines: View {
     let code: String
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) { SlatLoader(size: 20); Text("Waiting for an owner to approve").foregroundStyle(.secondary) }
+            HStack(spacing: 10) { SlatLoader(size: 20); Text("Waiting for an owner to let you in").foregroundStyle(.secondary) }
             Text("Your code: \(code)").font(.title2.weight(.semibold).monospacedDigit())
-            Text("The owner opens Tilt and approves you. Their phone shows the same code.").font(.footnote).foregroundStyle(.secondary)
+            Text("The owner opens Tilt and lets you in. Their phone shows the same code.").font(.footnote).foregroundStyle(.secondary)
         }
     }
 }
@@ -69,7 +69,7 @@ struct RecoverSheet: View {
                 row(1, "Close it all the way, slats down")
                 row(2, "Open it, slats level")
             } else {
-                Text("If no owner can approve you (a lost or replaced phone), you can still get in by showing you are at the window.")
+                Text("If no owner can let you in (a lost or replaced phone), you can still get in by showing you are at the window.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Text("You will turn one blind\u{2019}s wand fully closed up, fully closed down, then level, within two minutes. This phone then becomes an owner. Nothing else is changed.")
                     .font(.subheadline).foregroundStyle(.secondary)

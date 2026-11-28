@@ -1,5 +1,5 @@
 // Adding a controller: a brand-new one over Bluetooth, or one already on your Tilt Hub. A controller that has an owner
-// is asked to let this phone join; the owner approves it in their Tilt app.
+// is asked to let this phone join; the owner lets it in from their Tilt app.
 import SwiftUI
 
 struct AddControllerSheet: View {

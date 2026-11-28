@@ -135,7 +135,9 @@ Install **Tilt** from the App Store on an iPhone or iPad on your home Wi-Fi.
 5. In the room's settings, name the blind, and pick which way **"Close"** tilts the slats (up or down).
 6. Put the tilter and the box in the headrail, push the rod through, and check the blind once more.
 
-To share the blinds, the Owner invites the people they live with from the room's settings.
+To share the blinds: on the home Wi-Fi, the other person opens Tilt and taps **Ask to Join** on the Tilt Hub. The
+Owner taps **Let In**, picks **Owner** or **Guest** (a Guest gets every room, or only the rooms left ticked), and the
+other phone shows the hub's blinds within a few seconds.
 
 #### Schedules that follow the light
 Make time, sunrise and sunset automations in Apple Home or Alexa

@@ -55,6 +55,8 @@ final class HubWatch {
     func justAdded() { quietUntil = Date().addingTimeInterval(300); Task { await refresh() } }
     /// Something the app should tell once (the hub forgot this iPhone, or an owner said no).
     var notice: String?
+    /// The rooms the hub gives this iPhone (each controller's Join, answered by the hub) and what the Blinds page says.
+    let rooms = HubRoomKeeper()
 
     private var browser: NWBrowser?
     private var poll: Task<Void, Never>?
@@ -116,12 +118,13 @@ final class HubWatch {
             }
             if let ps = try? await client().people(), current() {
                 everyone = ps
-                if let me = ps.first(where: { $0.me == 1 }), var r = record, r.owner != (me.owner == 1) {     // made owner, or user
+                if let me = ps.first(where: { $0.me == 1 }), var r = record, r.owner != (me.owner == 1) {     // made owner, or Guest
                     r.owner = me.owner == 1; save(r)
                     if let t = r.topic { Task { r.owner ? await Cloud.watch(topic: t) : await Cloud.unwatch(topic: t) } }
                 }
                 asks = isOwner ? ps.filter { $0.wait == 1 } : []
             }
+            if let r = record, current() { await rooms.run(hub: try client(), info: i, hubId: r.id, hubHost: r.host, owner: isOwner, phoneName: AppModel.myName) }
         } catch LinkProblem.waiting {
             guard current() else { return }
             answering = true
@@ -129,6 +132,7 @@ final class HubWatch {
             guard current() else { return }
             // A request that no longer exists (the hub was reset) just goes; the Blinds page offers Connect or Ask again.
             if record?.request == nil { notice = "The Tilt Hub does not know this iPhone anymore: it was reset, or an owner removed you. Connect to it again from the Blinds page." }
+            rooms.forgotten()                           // its rooms go with it, under this one notice
             forgetLocally()
         } catch {
             guard current() else { return }
@@ -181,12 +185,14 @@ final class HubWatch {
     func forgetHere() { forgetLocally() }
     private func forgetLocally() {
         if let r = record { Keychain.delete("hub-" + r.id); if let t = r.topic { Task { await Cloud.unwatch(topic: t) } } }
-        record = nil; conn = nil; info = nil; answering = nil; newNearby = 0; asks = []; everyone = nil
+        record = nil; conn = nil; info = nil; answering = nil; newNearby = 0; asks = []; everyone = nil; rooms.reset()
         Keychain.delete(Self.recordKey); UserDefaults.standard.removeObject(forKey: Self.recordKey)
     }
 
     // ---- what a connected iPhone can ask that changes what the app shows (the rest: client(), owner-only on the hub)
-    func approve(cid: String, _ ok: Bool, owner: Bool = false) async throws { try await client().approve(cid: cid, ok, owner: owner); await refresh() }
+    /// Let someone in, or change them (the Let In sheet, HubLetIn), then read the hub again.
+    func letIn(_ plan: HubLetIn) async throws { try await plan.go(on: client()); await refresh() }
+    func decline(cid: String) async throws { try await client().decline(cid: cid); await refresh() }
     /// The hub restarted (its own update): ask afresh.
     func restarted() async { conn = nil; await refresh() }
     /// In Alexa: the hub has a Matter home connection made by Amazon.

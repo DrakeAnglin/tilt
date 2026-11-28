@@ -14,6 +14,7 @@ struct HubView: View {
     @State private var problem: String?
     @State private var confirmLeave = false
     @State private var removing: PhoneKey?
+    @State private var letting: PhoneKey?          // the Let In sheet: a request, or someone already in (role and rooms)
 
     var body: some View {
         List {
@@ -64,24 +65,24 @@ struct HubView: View {
                                 if p.wait == 1, hub.isOwner {
                                     Text("Their iPhone shows the code \(p.code ?? ""). Let them in if it matches.").font(.footnote).foregroundStyle(.secondary)
                                     HStack {
-                                        Button("Let In") { act { try await hub.approve(cid: p.cid, true) } }.buttonStyle(.borderedProminent)
-                                        Button("Decline") { act { try await hub.approve(cid: p.cid, false) } }.buttonStyle(.bordered)
+                                        Button("Let In") { letting = p }.buttonStyle(.borderedProminent)
+                                        Button("Decline") { act { try await hub.decline(cid: p.cid) } }.buttonStyle(.bordered)
                                     }
                                 }
                             }
+                            .contentShape(Rectangle())
+                            .onTapGesture { if hub.isOwner && p.me == 0 && p.wait != 1 { letting = p } }     // their role and rooms
                             .swipeActions {
-                                if hub.isOwner && p.me == 0 && p.wait != 1 {
-                                    Button("Remove") { removing = p }.tint(Palette.danger)
-                                    Button(p.owner == 1 ? "Make Guest" : "Make Owner") { act { try await hub.client().makeOwner(cid: p.cid, p.owner != 1) } }.tint(Palette.accent)
-                                }
+                                if hub.isOwner && p.me == 0 && p.wait != 1 { Button("Remove") { removing = p }.tint(Palette.danger) }
                             }
                             .confirmationDialog("Remove \(p.name) from the Tilt Hub?", isPresented: Binding(get: { removing?.cid == p.cid }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
                                 Button("Remove", role: .destructive) { act { try await hub.client().revoke(cid: p.cid) } }
                             }
                         }
                     } header: { Text("People") } footer: {
-                        Text("To add someone: on your home Wi-Fi, they open Tilt and tap Ask to Join on the Tilt Hub. You let them in here." + (hub.isOwner ? " Swipe left on someone to remove them." : ""))
+                        Text("To add someone: on your home Wi-Fi, they open Tilt and tap Ask to Join on the Tilt Hub. You let them in here, as an owner or a guest, and they get its blinds." + (hub.isOwner ? " Tap someone to change their role or rooms; swipe left to remove them." : ""))
                     }
+                    .sheet(item: $letting) { HubLetInSheet(plan: HubLetIn(person: $0, controllers: i.c)) }
                     Section {
                         ForEach(HubLight.all, id: \.what) { l in
                             HStack(spacing: 12) {

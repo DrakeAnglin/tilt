@@ -68,8 +68,32 @@ enum TiltWords {
     /// What the chosen role can do, under the Guest/Owner picker on the join sheet.
     static func role(owner: Bool) -> String {
         owner
-            ? "An owner can also change settings, run blind setup, make schedules, and approve or remove people."
+            ? "An owner can also change settings, run blind setup, make schedules, and let in or remove people."
             : "A guest can open and close the blinds and make or change scenes."
+    }
+    /// The same on the Tilt Hub's Let In sheet (HubLetIn), where a Guest gets the rooms ticked.
+    static func hubRole(owner: Bool) -> String {
+        owner
+            ? "An owner can use every room, change settings, run Setup, and let in or remove people."
+            : "A guest can open and close the blinds in the rooms you pick, and make or change scenes."
+    }
+    /// The hub has no other name (firmware hub_api.h helloJson).
+    static let hubName = "Tilt Hub"
+    /// What the Blinds page says to a phone in a Tilt Hub (HubWelcome): one line, or one per missing room.
+    static func welcome(_ w: HubWelcome) -> [String] {
+        switch w {
+        case .gettingBlinds: return ["Getting your blinds…"]
+        case .youAreIn: return ["You're in. These are the blinds on \(hubName)."]
+        case .noBlindsYet: return ["No blinds on this \(hubName) yet. Its owner adds them."]
+        case .missing(let gaps):
+            return gaps.map { g in
+                switch g.why {
+                case .asleep: return "\(g.name) is asleep. It will appear when it wakes."
+                case .update: return "\(g.name) needs an update before it can be shared. Its owner updates it in Settings."
+                case .full: return "\(g.name) has no room for another phone. Its owner can remove one in its People list."
+                }
+            }
+        }
     }
     static func status(_ b: BlindState) -> String {
         if b.seen == 1 && b.pres == 0 { return "Not connected" }

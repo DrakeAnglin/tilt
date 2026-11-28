@@ -37,7 +37,7 @@ struct ControllerState: Decodable, Equatable {
     let asks: Int?
     /// 1: the controller knows which key is the Tilt Hub's (only then it trusts the hub's messages).
     let hkey: Int?
-    /// 1 if this phone is an owner of the controller, 0 if a user.
+    /// 1 if this phone is an owner of the controller, 0 if a Guest.
     let me: Int?
     /// 1 while a gentle (slow, over minutes) move is under way.
     let gentle: Int?
@@ -57,6 +57,9 @@ struct ControllerRecord: Codable, Identifiable, Equatable {
     var waiting: Bool?
     var code: String?
     var topic: String?
+    /// The Tilt Hub made this key (it let this phone in here: HubRooms), or knows of it (/api/have). Nil in a record
+    /// saved by an older build, or for a key the hub has not been told of.
+    var viaHub: Bool? = nil
 }
 
 /// This iPhone's link to the Tilt Hub (saved; its key is in the Keychain as "hub-<id>"). `request` nil: this iPhone is in.

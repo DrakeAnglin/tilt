@@ -89,7 +89,7 @@ struct ControllerSettingsView: View {
                         }
                     }
                 } header: { Text("People") } footer: {
-                    Text("Tap a name to change it. To add someone: on your home Wi-Fi, they open Tilt, tap Add, and ask to join. You approve it here." + (controller.record.owner ? " Swipe left on someone to remove them or change their role." : ""))
+                    Text("Tap a name to change it. To add someone: on your home Wi-Fi, they open Tilt and ask to join the Tilt Hub. You let them in on the hub." + (controller.record.owner ? " Swipe left on someone to remove them or change their role." : ""))
                 }
               if controller.record.owner {
                 Section {
@@ -139,7 +139,7 @@ struct ControllerSettingsView: View {
         // Not `.task`: that is canceled whenever the page is rebuilt (picking a room in the side-by-side layout does
         // that), and the canceled request used to be shown as an error with nothing else on the page.
         .onAppear { Task { await load() } }
-        // Someone asked to join, or a request was answered (here or on the approve page): show it in People right away.
+        // Someone asked to join, or a request was answered (here or on the let-in page): show it in People right away.
         .onChange(of: controller.requests) { _, _ in Task { await load() } }
         .onChange(of: controller.state?.asks) { _, _ in Task { await load() } }
         .refreshable { await load() }
