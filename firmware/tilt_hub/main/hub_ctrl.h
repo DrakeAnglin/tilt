@@ -344,7 +344,7 @@ static void udpTask(void *) {
     xSemaphoreGive(stateMx);
     cJSON_Delete(j);
     if (isNew || moved) ESP_LOGI(TAG, "controller %s (%s) on Thread", k.s.id, k.name);
-    if (matterUp) chip::DeviceLayer::PlatformMgr().ScheduleWork(applyStatus, (intptr_t)c);
+    homeShow(c);
     if (!k.announced) announce(c);
   }
 }

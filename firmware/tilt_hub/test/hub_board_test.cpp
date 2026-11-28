@@ -1,13 +1,16 @@
 // Tests for the Tilt Hub's own code on the host board (firmware/blinds_matter/test/host_esp/host_board.h, with the
-// hub's own stand-ins in test/host_esp): main/hub_store.h, main/hub_pair.h, main/cloud.h and main/hub_alerts.h, run on
-// the Mac with real mbedtls, the real cJSON (tools/host_cjson.py) and a fake iCloud (test/host_esp/esp_tls.h):
-// tools/firmware_tests.sh. The real files run unchanged; the include path picks the stand-in SDK headers. Each part
-// includes what it uses, so the test program includes them in its own order (store, pair, cloud, alerts); later parts
-// add theirs here.
+// hub's own stand-ins in test/host_esp): main/hub_store.h, main/hub_pair.h, main/cloud.h, main/hub_alerts.h and main/hub_matter.h,
+// run on the Mac with real mbedtls, the real cJSON (tools/host_cjson.py), a fake iCloud (test/host_esp/esp_tls.h) and a
+// fake Matter (FakeMatter, behind hub_matter.h's MatterChip): tools/firmware_tests.sh. The real files run unchanged;
+// the include path picks the stand-in SDK headers. Each part includes what it uses, so the test program includes them
+// in its own order (store, pair, cloud, alerts, matter); later parts add theirs here.
 //   hub_board_test <link.json>   (firmware/blinds_matter/test/wire/link.json: the sealed-command vector)
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <fstream>
+#include <functional>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -29,6 +32,7 @@ static const char *buildKeyId = "devkey1", *buildKeyIdProd = "prodkey1", *buildK
 #include "../main/hub_pair.h"
 #include "../main/cloud.h"
 #include "../main/hub_alerts.h"
+#include "../main/hub_matter.h"
 #include <nvs_flash.h>
 #include <mbedtls/asn1.h>
 #include "../../blinds_matter/test/sim_phone.h"
@@ -72,6 +76,122 @@ static std::string hubCommand(int slot, const std::string &cmd) {
   return cmdAnswer;
 }
 
+// hub_api.h's hubIp and announce, until that file joins (#277): a set address, and the controllers announced.
+static std::string ipNow = "10.0.0.5";
+static std::vector<int> announced;
+static std::string hubIp() { return ipNow; }
+static void announce(int c) { announced.push_back(c); }
+
+// ---- hub_matter.h's chip side (MatterChip), as a fake: the Window coverings by endpoint and what each shows, the
+// homes, the Commissioning window, and the work waiting for the Matter thread (runMatter runs it). Every call that
+// needs the Matter thread or its lock and has neither is a board fault, as is taking the lock twice or on that thread.
+struct Tile { std::string label, uid; bool reachable = false; int lift = -1, target = -1, op = -1, half = -1, level = -1; int lifts = 0, labels = 0; };
+struct FakeMatter : MatterChip {
+  std::deque<std::pair<void (*)(intptr_t), intptr_t>> work;
+  bool locked = false, onThread = false;
+  std::map<uint16_t, Tile> tiles;
+  uint16_t nextEp = 2;
+  std::vector<uint16_t> dropped;
+  bool makeFails = false;
+  uint16_t resumeFails = 0;                      // this endpoint cannot come back
+  std::vector<MatterHome> hs;
+  bool open = false, armed = false, shareOpen = false;   // shareOpen: the open window takes a one-time code only
+  int opens = 0, shareOpens = 0, closes = 0, verifiers = 0, providers = 0;
+  uint16_t shareDisc = 0;
+  uint8_t shareVer[97] = {}, shareSalt[32] = {};
+  bool verifierFails = false, shareFails = false, textFails = false;
+  std::function<void()> duringVerifier;          // what another task does while a verifier is made (once)
+  void need(const char *what) { if (!locked && !onThread) host::fault("MatterChip::%s off the Matter thread and without its lock", what); }
+  void onMatter(void (*fn)(intptr_t), intptr_t arg) override { work.push_back({fn, arg}); }
+  void lock() override {
+    if (onThread) host::fault("the Matter lock taken on the Matter thread: it would wait for ever");
+    if (locked) host::fault("the Matter lock taken twice");
+    locked = true;
+  }
+  void unlock() override { if (!locked) host::fault("the Matter lock given back without a take"); locked = false; }
+  uint16_t tileMake(uint16_t resumeId, const char *label, const char *uid) override {
+    need("tileMake");
+    if (makeFails || (resumeId && resumeId == resumeFails)) return 0;
+    uint16_t ep = resumeId ? resumeId : nextEp++;
+    Tile t;
+    t.label = label; t.uid = uid;
+    tiles[ep] = t;
+    return ep;
+  }
+  Tile *tile(uint16_t ep, const char *what) {
+    need(what);
+    auto it = tiles.find(ep);
+    if (it == tiles.end()) { host::fault("MatterChip::%s on endpoint %d, which is not there", what, ep); return nullptr; }
+    return &it->second;
+  }
+  void tileDrop(uint16_t ep) override { need("tileDrop"); tiles.erase(ep); dropped.push_back(ep); }
+  void tileLabel(uint16_t ep, const char *label) override { if (Tile *t = tile(ep, "tileLabel")) { t->label = label; t->labels++; } }
+  void tileReachable(uint16_t ep, bool yes) override { if (Tile *t = tile(ep, "tileReachable")) t->reachable = yes; }
+  void tileLift(uint16_t ep, uint16_t lift) override { if (Tile *t = tile(ep, "tileLift")) { t->lift = lift; t->lifts++; } }
+  void tileTarget(uint16_t ep, uint16_t lift) override {
+    if (Tile *t = tile(ep, "tileTarget")) t->target = lift;
+    homeAsked(ep, lift);                         // Matter calls back for every Target set, the hub's own too
+  }
+  void tileMoving(uint16_t ep, uint8_t opBits) override { if (Tile *t = tile(ep, "tileMoving")) t->op = opBits; }
+  void tileBattery(uint16_t ep, uint8_t half, uint8_t level) override { if (Tile *t = tile(ep, "tileBattery")) { t->half = half; t->level = level; } }
+  int homeCount() override { need("homeCount"); return (int)hs.size(); }
+  std::vector<MatterHome> homes() override { need("homes"); return hs; }
+  bool windowOpen() override { need("windowOpen"); return open; }
+  bool beingAdded() override { need("beingAdded"); return armed; }
+  void openWindow() override {
+    need("openWindow");
+    if (armed) host::fault("a window opened while a home app is adding the hub");
+    if (open) host::fault("a window opened while one is open");
+    open = true; shareOpen = false; opens++;
+  }
+  bool openShareWindow(uint16_t disc, const uint8_t ver[97], const uint8_t salt[32]) override {
+    need("openShareWindow");
+    if (armed) host::fault("a window opened while a home app is adding the hub");
+    if (shareFails) return false;
+    open = shareOpen = true; shareOpens++;
+    shareDisc = disc;
+    memcpy(shareVer, ver, 97);
+    memcpy(shareSalt, salt, 32);
+    return true;
+  }
+  void closeWindow() override {
+    need("closeWindow");
+    if (armed) host::fault("a window closed while a home app is adding the hub");
+    open = shareOpen = false; closes++;
+  }
+  bool verifier(uint32_t iter, const uint8_t salt[32], uint32_t pin, uint8_t out[97]) override {
+    verifiers++;
+    if (duringVerifier) { std::function<void()> fn = duringVerifier; duringVerifier = nullptr; fn(); }
+    if (verifierFails) return false;
+    for (int i = 0; i < 97; i++) out[i] = (uint8_t)(salt[i % 32] ^ (pin >> (8 * (i % 4))) ^ iter);
+    return true;
+  }
+  bool codeText(uint32_t pin, uint16_t disc, bool onNetwork, std::string &manual, std::string &qr) override {
+    if (textFails) return false;
+    char m[16];
+    snprintf(m, sizeof m, "%04u%07u", (unsigned)disc, (unsigned)(pin % 10000000));
+    manual = m;
+    qr = "MT:" + std::to_string(pin) + (onNetwork ? "-N" : "-B");
+    return true;
+  }
+  void useHomeCode() override { providers++; }
+};
+static FakeMatter fakeMatter;
+static MatterChip &matterChip() { return fakeMatter; }
+static FakeMatter &fm() { return fakeMatter; }
+// The Matter thread: the work waiting for it, in order (and what that work adds).
+static void runMatter() {
+  while (!fm().work.empty()) {
+    auto w = fm().work.front();
+    fm().work.pop_front();
+    fm().onThread = true;
+    w.first(w.second);
+    fm().onThread = false;
+  }
+}
+// What Matter does on its own thread (its events), run there.
+static void onMatterThread(void (*fn)()) { fm().onThread = true; fn(); fm().onThread = false; }
+
 // A restart puts every global of the hub's parts back to its start value, as the chip does; flash stays.
 static void hubStartValues() {
   for (auto &c : ctrls) c = Ctrl();
@@ -108,6 +228,13 @@ static void hubStartValues() {
   topicAsk = TopicAsk{};
   wifiUp = true; updating = false;
   ctrlCalls = 0; ctrlSlot = -1; ctrlLockFree = true; ctrlGot.clear(); ctrlAnswer.clear();
+  matterUp = false;
+  selfUpd = false;
+  moves = nullptr;
+  homeCode = HomeCode();
+  fakeMatter = FakeMatter();
+  ipNow = "10.0.0.5";
+  announced.clear();
 }
 // A start of the hub as app_main does it, as far as these parts go.
 static void start() {
@@ -251,15 +378,6 @@ static void testFindCtrl() {
   CHECK(findCtrl("0011223344ff") == 2 && findCtrl("a0b1c2d3e4f5") == 0, "findCtrl: the place of a known id");
   CHECK(findCtrl("ffffffffffff") == -1, "findCtrl: -1 for an unknown id");
   CHECK(findCtrl("deadbeef0000") == -1, "findCtrl: -1 for an id left in a place no longer in use");
-}
-
-static void testHomeBeingAdded() {
-  start();
-  CHECK(!homeBeingAdded(), "homeBeingAdded: no home app adding the hub");
-  hubhost::setFailSafe(true);
-  CHECK(homeBeingAdded(), "homeBeingAdded: a home app is adding the hub (the fail-safe is armed)");
-  start();
-  CHECK(!homeBeingAdded(), "homeBeingAdded: off after a restart");
 }
 
 static void testHelpers() {
@@ -1553,6 +1671,366 @@ static void testEveryKind() {
   host::slots() = keep;
 }
 
+// ---- Apple Home (hub_matter.h)
+// A start with Matter up, the controllers' memory as app_main sets it.
+static void homeStart() {
+  firstStart();
+  for (auto &k : ctrls) {
+    k.pct = -1; k.chg = -1; k.src = -1; k.sep = -1; k.own = -1;
+    for (auto &b : k.b) b.tilt = b.tgt = INT32_MIN;
+    for (int t = 0; t < PORTS; t++) { k.tileLift[t] = k.tileOp[t] = -1; k.tileLabel[t][0] = 0; }
+  }
+  moves = xQueueCreate(8, sizeof(Move));
+  matterUp = true;
+  host::advanceMs(1000);
+}
+// Controller c, heard just now: `blinds` blinds set up at tilt 50, one tile for all (sep 0) or one per blind (sep 1).
+static Ctrl &plugIn(int c, const char *id, int sep, int blinds) {
+  Ctrl &k = ctrls[c];
+  k.used = true;
+  strlcpy(k.s.id, id, sizeof k.s.id);
+  k.s.keyState = KEY_IN;
+  k.s.sep = (uint8_t)sep;
+  k.sep = sep;
+  strlcpy(k.name, "Den", sizeof k.name);
+  for (int p = 0; p < blinds; p++) { snprintf(k.b[p].name, sizeof k.b[p].name, "Blind %d", p + 1); k.b[p].ok = 1; k.b[p].tilt = 50; }
+  k.pct = 80;
+  k.seen = ms();
+  return k;
+}
+static void show(int c) { homeShow(c); runMatter(); }
+static Saved flashSaved(int c) {
+  Saved all[MAX_CTRL] = {};
+  std::vector<uint8_t> b = host::flashBlob("hub", "ctrls");
+  if (b.size() == sizeof all) memcpy(all, b.data(), sizeof all);
+  return all[c];
+}
+
+static void testTileMade() {
+  homeStart();
+  Ctrl &k = plugIn(1, "a0b1c2d3e4f5", 0, 2);
+  matterUp = false;
+  homeShow(1);
+  CHECK(fm().work.empty(), "Matter not running: nothing for Home");
+  matterUp = true;
+  show(1);
+  uint16_t ep = k.s.ep[0];
+  CHECK(ep && fm().tiles.size() == 1 && !k.s.ep[1] && !k.s.ep[2], "one tile for all: one Window covering");
+  const Tile &t = fm().tiles[ep];
+  CHECK(t.label == "Den" && t.uid == "a0b1c2d3e4f5-0", "one tile for all: named as the controller, its unique id ends in 0");
+  CHECK(t.reachable && t.lift == 5000 && t.target == 5000 && t.op == 0, "a new tile shows the tilt as lift, at rest: Target the same, still");
+  CHECK(t.half == 160 && t.level == 0, "the Battery level in half percents, and OK");
+  CHECK(flashSaved(1).ep[0] == ep, "a new tile: its endpoint is saved");
+  CHECK(!uxQueueMessagesWaiting(moves), "the Target the hub set itself is not a move");
+  CHECK(!host::held(stateMx), "the state lock is free again");
+  show(1);
+  CHECK(fm().tiles[ep].lifts == 1, "the same tilt again: the lift is not sent again");
+  k.b[0].tilt = 70;                              // the two blinds: 70 and 50, so 60
+  show(1);
+  CHECK(fm().tiles[ep].lift == 6000 && fm().tiles[ep].lifts == 2, "a change of 1 % or more: the lift is sent");
+  k.b[0].mov = 1; k.b[0].tgt = 90; k.b[0].tilt = 80;
+  show(1);
+  CHECK(fm().tiles[ep].lift == 6500 && fm().tiles[ep].target == 6000, "moving: the lift sent as it is, the Target kept");
+  CHECK(fm().tiles[ep].op == 10, "moving to close: OperationalStatus says closing");
+  host::advanceMs(1500000);
+  show(1);
+  CHECK(!fm().tiles[ep].reachable, "not heard for 25 minutes: not responding");
+  k.pct = -1;
+  fm().tiles[ep].half = -1;
+  show(1);
+  CHECK(fm().tiles[ep].half == -1, "no Battery level said: none sent");
+}
+
+static void testTileKeptAndGone() {
+  homeStart();
+  Ctrl &k = plugIn(0, "a0b1c2d3e4f5", 0, 2);
+  show(0);
+  uint16_t ep = k.s.ep[0];
+  k.b[0].ok = k.b[1].ok = 0;                     // both unplugged, or not set up for a while
+  show(0);
+  CHECK(k.s.ep[0] == ep && fm().tiles.count(ep) && fm().dropped.empty(), "a blind unplugged: its tile stays");
+  k.b[0].hid = k.b[1].hid = 1;
+  for (int p = 2; p < PORTS; p++) k.b[p].hid = 1;
+  show(0);
+  CHECK(!k.s.ep[0] && !fm().tiles.count(ep) && fm().dropped.size() == 1 && fm().dropped[0] == ep, "every blind hidden: the tile goes");
+  CHECK(flashSaved(0).ep[0] == 0 && k.tileLift[0] == -1 && k.tileOp[0] == -1 && !k.tileLabel[0][0], "a tile gone: saved, and what it showed forgotten");
+  CHECK(host::lastLog().find("Home tile") != std::string::npos, "a tile gone: logged");
+}
+
+static void testNoTileYet() {
+  homeStart();
+  Ctrl &k = plugIn(0, "a0b1c2d3e4f5", 0, 2);
+  k.sep = -1;                                    // its tile setting not heard yet
+  show(0);
+  CHECK(fm().tiles.empty(), "the tile setting not heard: no tile");
+  k.sep = 0;
+  k.b[0].ok = k.b[1].ok = 0;
+  show(0);
+  CHECK(fm().tiles.empty() && !k.s.ep[0], "no blind set up: no tile made");
+  k.b[0].ok = 1;
+  fm().makeFails = true;
+  show(0);
+  CHECK(!k.s.ep[0] && !host::flashHas("hub", "ctrls"), "a tile that cannot be made: none kept, nothing saved");
+}
+
+static void testOnePerBlind() {
+  homeStart();
+  Ctrl &k = plugIn(2, "0011223344ff", 0, 3);
+  show(2);
+  uint16_t all = k.s.ep[0];
+  k.sep = 1;                                     // the owner turned on one tile per blind
+  k.b[1].hid = 1;
+  show(2);
+  CHECK(fm().dropped.size() == 1 && fm().dropped[0] == all, "one per blind turned on: the tile for all goes");
+  CHECK(k.s.sep == 1 && flashSaved(2).sep == 1, "one per blind: kept, and saved");
+  CHECK(k.s.ep[0] && !k.s.ep[1] && k.s.ep[2] && fm().tiles.size() == 2, "one per blind: a tile for each shown blind");
+  CHECK(fm().tiles[k.s.ep[0]].label == "Blind 1" && fm().tiles[k.s.ep[2]].uid == "0011223344ff-3", "one per blind: named as the blind, its unique id its port");
+  uint16_t first = k.s.ep[0];
+  k.sep = 0;
+  show(2);
+  CHECK(!fm().tiles.count(first) && k.s.ep[0] && k.s.ep[0] != first && fm().tiles.size() == 1, "one per blind turned off: the tiles start again, one for all");
+}
+
+static void testRenamed() {
+  homeStart();
+  Ctrl &k = plugIn(0, "a0b1c2d3e4f5", 0, 1);
+  show(0);
+  uint16_t ep = k.s.ep[0];
+  CHECK(!fm().tiles[ep].labels, "a new tile: named as it is made");
+  strlcpy(k.name, "Kitchen", sizeof k.name);
+  show(0);
+  CHECK(fm().tiles[ep].label == "Kitchen" && fm().tiles[ep].labels == 1, "renamed in the app: the tile's name follows");
+  show(0);
+  CHECK(fm().tiles[ep].labels == 1, "the same name again: not sent again");
+  k.name[0] = 0;
+  k.s.ep[0] = 0;
+  fm().tiles.clear();
+  show(0);
+  CHECK(fm().tiles[k.s.ep[0]].label == "Blinds", "no name: Blinds");
+}
+
+static void testTilesBack() {
+  homeStart();
+  plugIn(0, "a0b1c2d3e4f5", 1, 2);
+  plugIn(3, "0011223344ff", 0, 1);
+  ctrls[0].s.ep[0] = 4; ctrls[0].s.ep[1] = 5;
+  ctrls[3].s.ep[0] = 9;
+  fm().resumeFails = 5;
+  fm().hs.push_back({1, 4996, 0x1122334455667788ULL, "Home"});
+  matterChip().onMatter(tilesBack, 0);
+  runMatter();
+  CHECK(inHome, "after a start: in a home if Matter has one");
+  CHECK(fm().tiles.count(4) && fm().tiles.count(9) && fm().tiles[4].label == "Blinds", "after a start: the tiles come back at their endpoints, named Blinds until heard");
+  CHECK(ctrls[0].s.ep[1] == 0 && !fm().tiles.count(5), "a tile that cannot come back: forgotten");
+  CHECK(host::lastLog().find("could not come back") != std::string::npos, "a tile that cannot come back: logged");
+  CHECK(!host::held(stateMx), "after a start: the state lock is free again");
+}
+
+static void testHomeAsks() {
+  homeStart();
+  Ctrl &k = plugIn(1, "a0b1c2d3e4f5", 0, 2);
+  show(1);
+  uint16_t ep = k.s.ep[0];
+  CHECK(!movePass(0), "no ask from Home: no move");
+  ctrlAnswer = "{\"ok\":1}";
+  homeAsked(ep, 10000);
+  CHECK(movePass(0) && ctrlSlot == 1 && ctrlGot == "/api/home?b=all&lift=10000", "Home asks one tile for all: a move of all the blinds");
+  CHECK(host::lastLog().find("{\"ok\":1}") != std::string::npos, "a move: logged with the controller's answer");
+  homeAsked(ep, HOME_LIFT_NULL);
+  homeAsked(ep + 40, 2000);
+  CHECK(!uxQueueMessagesWaiting(moves), "a null Target, or an endpoint that is no tile: no move");
+  k.b[0].mov = 1;                                // moving, and Home asks for where it is: Home's "stop"
+  homeAsked(ep, 5050);
+  ctrlAnswer.clear();
+  CHECK(movePass(0) && ctrlGot == "/api/stop", "Home's stop is a stop");
+  CHECK(host::lastLog().find("no answer") != std::string::npos, "no answer from the controller: logged");
+  homeAsked(ep, 9000);
+  CHECK(movePass(0) && ctrlGot == "/api/home?b=all&lift=9000", "moving, and Home asks for somewhere else: a move");
+  k.b[0].mov = 0;
+  homeAsked(ep, 5050);
+  CHECK(movePass(0) && ctrlGot == "/api/home?b=all&lift=5050", "at rest, Home asks for where it is: a move, not a stop");
+  homeStart();
+  Ctrl &j = plugIn(0, "0011223344ff", 1, 3);
+  show(0);
+  homeAsked(j.s.ep[2], 3000);
+  CHECK(movePass(0) && ctrlSlot == 0 && ctrlGot == "/api/home?b=2&lift=3000", "one per blind: a move of that blind");
+}
+
+static void testHomeCode() {
+  firstStart();
+  host::queueRandom({0, 0, 0, 0});               // a pin of 0: not a Matter code, drawn again
+  homeCodeBegin();
+  CHECK(!hubhost::hubBoard().randomSourceOn, "the random source is off again after the draw");
+  CHECK(homeCode.magic == HOME_CODE_MAGIC && setupPinValid(homeCode.pin) && homeCode.disc <= 0xFFF && homeCode.iter == 1000, "a first start: a new Apple Home code by Matter's rules");
+  CHECK(fm().verifiers == 1 && fm().providers == 1, "a first start: its verifier made, and Matter takes it");
+  std::vector<uint8_t> kept = host::flashBlob("hub", "homecode");
+  CHECK(kept.size() == sizeof homeCode && !memcmp(kept.data(), &homeCode, sizeof homeCode), "a first start: the code is kept in flash");
+  CHECK(homeManual.size() == 13 && homeManual[4] == '-' && homeManual[8] == '-' && homeQr == "MT:" + std::to_string(homeCode.pin) + "-B", "the code to type, dashed, and its QR text (Bluetooth)");
+  HomeCode first = homeCode;
+  start();
+  homeCode = HomeCode();
+  homeCodeBegin();
+  CHECK(!memcmp(&homeCode, &first, sizeof first) && fm().verifiers == 0, "a second start: the same code, none made");
+  host::putFlashBlob("hub", "homecode", &first, sizeof first - 1);
+  start();
+  homeCodeBegin();
+  CHECK(homeCode.pin != first.pin && fm().verifiers == 1, "a code in flash of another size: a new one");
+  host::wipeFlash();
+  start();
+  homeCode = HomeCode();
+  fm().verifierFails = true;
+  fm().textFails = true;
+  homeCodeBegin();
+  CHECK(!host::flashHas("hub", "homecode") && homeCode.magic != HOME_CODE_MAGIC, "no verifier: nothing kept");
+  CHECK(homeManual.empty() && homeQr.empty(), "no code text: none given");
+}
+
+static void testHomesJson() {
+  homeStart();
+  matterUp = false;
+  CHECK(homesJson() == "\"homes\":[],\"home\":0", "Matter not running: no homes");
+  inHome = true;
+  CHECK(homesJson() == "\"homes\":[],\"home\":1", "Matter not running: in a home as last known");
+  matterUp = true;
+  fm().hs.push_back({1, 4996, 0x1122334455667788ULL, "Ho\"me\\\x01 \xc3\xa9"});
+  fm().hs.push_back({2, 4937, 0xABCULL, ""});
+  std::string j = homesJson();
+  CHECK(j == "\"homes\":[{\"i\":1,\"vendor\":4996,\"node\":\"1122334455667788\",\"label\":\"Home \"},{\"i\":2,\"vendor\":4937,\"node\":\"0000000000000ABC\",\"label\":\"\"}],\"home\":1",
+        "the homes: each one's number, maker, node and label in plain ASCII");
+  cJSON *o = cJSON_Parse(("{" + j + "}").c_str());
+  CHECK(o != nullptr, "the homes: good JSON");
+  if (o) cJSON_Delete(o);
+  fm().hs.clear();
+  CHECK(homesJson() == "\"homes\":[],\"home\":0" && !inHome, "no home left: not in a home");
+}
+
+static void testMatterEvents() {
+  homeStart();
+  onHomeAdded();
+  CHECK(inHome, "added to a home: in a home");
+  onMatterThread(onHomeRemoved);
+  CHECK(!inHome, "its last home gone: not in a home");
+  fm().hs.push_back({1, 4996, 1, "Home"});
+  onMatterThread(onHomeRemoved);
+  CHECK(inHome, "a home gone, another kept: still in a home");
+  ipNow = "0.0.0.0";
+  onWifiUp();
+  CHECK(!hubhost::service("Tilt Hub._tilthub._tcp"), "no address yet: the hub is not announced");
+  ipNow = "10.0.0.5";
+  plugIn(0, "a0b1c2d3e4f5", 0, 1).addrOk = true;
+  plugIn(2, "0011223344ff", 0, 1);
+  ctrls[0].announced = ctrls[2].announced = true;
+  ctrls[1].addrOk = true;                        // not in use
+  onWifiUp();
+  const hubhost::Service *s = hubhost::service("Tilt Hub._tilthub._tcp");
+  CHECK(s && s->port == 80 && s->txt.at("ip") == "10.0.0.5" && s->txt.at("id") == hubId() && s->txt.at("owned") == "0", "on Wi-Fi: the hub announced, with its address and id, no owner yet");
+  CHECK(announced == std::vector<int>{0}, "on Wi-Fi: each controller in use with an address is announced again");
+  CHECK(!ctrls[2].announced, "on Wi-Fi: every controller to be announced again");
+  CHECK(host::lastLog().find("10.0.0.5") != std::string::npos, "on Wi-Fi: logged");
+  onWifiUp();
+  s = hubhost::service("Tilt Hub._tilthub._tcp");
+  CHECK(s && s->adds == 1 && s->sets == 1, "on Wi-Fi again: its text set, not added twice");
+}
+
+static void testWindowCare() {
+  homeStart();
+  matterUp = false;
+  homeWindowCare();
+  CHECK(fm().work.empty(), "Matter not running: no window");
+  matterUp = true;
+  homeWindowCare();
+  runMatter();
+  CHECK(fm().open && fm().opens == 1, "a new hub in its first 15 minutes: the window opens");
+  CHECK(host::lastLog().find("open again") != std::string::npos, "the window opened: logged");
+  homeWindowCare();
+  runMatter();
+  CHECK(fm().opens == 1, "the window open: not opened again");
+  fm().open = false;
+  fm().hs.push_back({1, 4996, 1, "Home"});
+  homeWindowCare();
+  runMatter();
+  CHECK(!fm().open, "in a home: the automatic window stays shut");
+  fm().hs.clear();
+  host::advanceMs(900000);
+  homeWindowCare();
+  CHECK(fm().work.empty(), "after 15 minutes: no automatic window");
+  homeWindowUntil = (ms() + 60000) | 1;
+  homeWindowCare();
+  runMatter();
+  CHECK(fm().open, "the owner asked within 15 minutes: the window opens again");
+}
+
+static void testHomeCodeAsk() {
+  homeStart();
+  homeManual = "1234-567-8901"; homeQr = "MT:HUB";
+  matterUp = false;
+  std::string j = homeCodeJson();
+  CHECK(field(j, "code") == "1234-567-8901" && field(j, "qr") == "MT:HUB" && !fm().opens && !homeWindowUntil, "Matter not running: the code, no window");
+  matterUp = true;
+  j = homeCodeJson();
+  CHECK(numField(j, "ok") == 1 && field(j, "code") == "1234-567-8901" && numField(j, "home") == 0, "/api/homecode: the hub's own code and its homes");
+  CHECK(fm().open && fm().opens == 1 && (int32_t)(homeWindowUntil - ms()) > 899000, "/api/homecode: the window opens for 15 minutes");
+  CHECK(!fm().locked, "/api/homecode: the Matter lock is free again");
+  homeCodeJson();
+  CHECK(fm().opens == 1 && !fm().closes, "the window open for the hub's code: kept");
+  fm().shareOpen = true;
+  shareUntil = (ms() + 600000) | 1;
+  homeCodeJson();
+  CHECK(fm().closes == 1 && fm().opens == 2 && !fm().shareOpen && !shareUntil, "a window open for a one-time code: swapped for one that takes the hub's own");
+  homeWindowUntil = 0;
+  fm().armed = true;
+  CHECK(homeCodeJson() == BUSY_JSON && fm().closes == 1 && fm().opens == 2 && !homeWindowUntil, "a home app adding the hub: busy, no window opened or closed");
+}
+
+static void testShareCode() {
+  homeStart();
+  homeManual = "1234-567-8901"; homeQr = "MT:HUB";
+  matterUp = false;
+  CHECK(field(shareCodeJson(), "err").find("not running") != std::string::npos, "Matter not running: no code");
+  matterUp = true;
+  std::string j = shareCodeJson();
+  CHECK(field(j, "code") == "1234-567-8901" && numField(j, "first") == 1 && numField(j, "mins") == 15, "in no home: the hub's own code, for 15 minutes");
+  CHECK(!fm().open && fm().work.size() == 1, "in no home: the window opens on the Matter thread");
+  runMatter();
+  CHECK(fm().open && fm().opens == 1 && homeWindowUntil, "in no home: the window open");
+  fm().open = false;
+  fm().hs.push_back({1, 4996, 1, "Home"});
+  host::queueRandom({0, 0, 0, 0});               // a pin of 0: drawn again
+  j = shareCodeJson();
+  std::string code = field(j, "code");
+  CHECK(numField(j, "ok") == 1 && code.size() == 13 && code != "1234-567-8901" && numField(j, "mins") == 15 && numField(j, "home") == 1, "in a home: a one-time code for 15 minutes");
+  CHECK(fm().shareOpen && fm().shareOpens == 1 && fm().closes == 1 && fm().verifiers == 1, "in a home: the old window closed, one for the one-time code opened");
+  char disc[8];
+  snprintf(disc, sizeof disc, "%04u", (unsigned)fm().shareDisc);
+  CHECK(code.substr(0, 4) == disc && field(j, "qr").find("-N") != std::string::npos, "the one-time code: its window's discriminator, over Wi-Fi only");
+  CHECK(!fm().locked, "a one-time code: the Matter lock is free again");
+  host::advanceMs(300000);
+  j = shareCodeJson();
+  CHECK(field(j, "code") == code && numField(j, "mins") == 10 && fm().shareOpens == 1, "a second ask inside its 15 minutes: the same code");
+  fm().armed = true;
+  j = shareCodeJson();
+  CHECK(field(j, "code") == code && fm().closes == 1, "a home app adding the hub, the code still good: the same code, the window kept");
+  fm().armed = false;
+  host::advanceMs(560000);                       // under a minute left: a new one
+  j = shareCodeJson();
+  CHECK(field(j, "code") != code && fm().shareOpens == 2 && numField(j, "mins") == 15, "under a minute left: a new code");
+  host::advanceMs(1000000);
+  fm().armed = true;
+  CHECK(shareCodeJson() == BUSY_JSON && fm().shareOpens == 2 && fm().closes == 2, "a home app adding the hub, no code good: busy, no window opened or closed");
+  fm().armed = false;
+  fm().duringVerifier = [] { fm().armed = true; };
+  CHECK(shareCodeJson() == BUSY_JSON && fm().closes == 2 && !fm().locked, "a home app began adding the hub just now: busy, the window kept");
+  fm().armed = false;
+  fm().verifierFails = true;
+  CHECK(field(shareCodeJson(), "err") == "could not make a code", "no verifier: no code");
+  fm().verifierFails = false;
+  fm().shareFails = true;
+  CHECK(field(shareCodeJson(), "err") == "the hub could not open pairing" && !fm().locked, "the window does not open: said so");
+  fm().shareFails = false;
+  fm().textFails = true;
+  CHECK(field(shareCodeJson(), "err") == "could not make a code", "no code text: no code");
+}
+
 int main(int argc, char **argv) {
   if (argc < 2) { printf("usage: hub_board_test <link.json>\n"); return 2; }
   host::onRestart(hubStartValues);
@@ -1563,7 +2041,6 @@ int main(int argc, char **argv) {
   testProofs();
   testFindCtrl();
   testHelpers();
-  testHomeBeingAdded();
   testPeopleFromFlash();
   testAccessFromFlash();
   testHubReach();
@@ -1595,6 +2072,19 @@ int main(int argc, char **argv) {
   testCare();
   testUpdates();
   testEveryKind();
+  testTileMade();
+  testTileKeptAndGone();
+  testNoTileYet();
+  testOnePerBlind();
+  testRenamed();
+  testTilesBack();
+  testHomeAsks();
+  testHomeCode();
+  testHomesJson();
+  testMatterEvents();
+  testWindowCare();
+  testHomeCodeAsk();
+  testShareCode();
   failed += host::takeFaults();
   printf("%d passed, %d failed\n", passed, failed);
   return failed ? 1 : 0;

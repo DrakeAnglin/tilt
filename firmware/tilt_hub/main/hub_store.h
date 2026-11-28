@@ -11,7 +11,6 @@
 #include <esp_timer.h>
 #include <esp_random.h>
 #include <lwip/sockets.h>
-#include <app/server/Server.h>                   // homeBeingAdded: the Matter fail-safe
 #include "logic.h"                               // PORTS (the controller's own rules)
 #include "ctrl_link.h"                           // CtrlLink, KeyState
 const uint16_t HUB_PORT = 49100;
@@ -73,18 +72,7 @@ static uint32_t constrain_u(int v, int lo, int hi) { return v < lo ? lo : v > hi
 struct OtaAck { bool ok, num; uint32_t next; };   // a controller's answer to a firmware piece (num: it gave an offset)
 static QueueHandle_t otaAcks;
 static bool hubTrial = false;                    // the hub runs new firmware it has not kept yet
-static volatile uint32_t homeWindowUntil = 0;    // the owner asked to add the hub to Apple Home: pairing open until then
 static volatile int otaFor = -1;                 // the controller being updated (one at a time)
-static std::string homeManual, homeQr;           // the code to type and the QR text (USB log, and to the controllers)
-static std::string shareManual, shareQr;         // the one-time code for another home app (shareCodeJson)
-static volatile uint32_t shareUntil = 0;          // that code's pairing window is open until then (0: none)
-static volatile bool inHome = false;             // added to Apple Home (or another Matter home)
-static std::string homesJson();                  // the homes it is in, read fresh (below)
-static std::string shareCodeJson();              // a one-time code for another home app (below)
-// A home app is adding the hub right now (Matter fail-safe armed): its pairing window must not be closed. Call with
-// the CHIP stack lock held.
-static bool homeBeingAdded() { return chip::Server::GetInstance().GetFailSafeContext().IsFailSafeArmed(); }
-static const char *BUSY_JSON = "{\"ok\":0,\"err\":\"a home app is adding the Tilt Hub right now: try again in a minute\"}";
 static SemaphoreHandle_t stateMx;              // ctrls[] (not the per-controller request lock)
 static nvs_handle_t nv;
 static void proofsSave() { nvs_set_blob(nv, "proof", proofs, sizeof proofs); nvs_commit(nv); }
