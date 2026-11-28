@@ -60,8 +60,8 @@ def params(ports=PORTS):
         pcb_gap=2.4, pcb_t=1.6, pcb_y=-25.0, pcb_w=47.0, pcb_body=27.0, pcb_r=2.0, end_gap=0.3,
         # at end B the gap is 1.8: the board is lowered flat, 1.5 toward end B, then slid home into end wall A's openings
         end_gap_b=2.0,
-        neck=(18.5, 28.5, 3.0),       # the neck: bx from, to; length
-        tab_len=17.6,                 # the end section: a 6 mm strip of small parts, then the two jacks
+        neck=(14.0, 33.0, 3.0),       # the neck: bx from, to; length
+        tab_len=29.0,                 # the end section: a 6 mm strip of small parts, then the two jacks
         # RJ12 Amphenol 87180-066LF: 13.25 W x 11.5 H, 16.77 deep; its front 0.1 inside the wall's outer face
         # (flush to the eye, and never proud whatever the parts' tolerances)
         rj_w=13.25, rj_h=11.5, rj_d=16.77, rj_recess=0.1, rj_bx=(8.6, 8.6, 38.4), rj_mouth_w=9.65, rj_mouth=(1.73, 8.50),
@@ -91,7 +91,7 @@ def params(ports=PORTS):
         # 590: leaf 5.1 wide, 4.1 free reach, its contact bend about 6.2 above the board free and 5.0 fully pressed
         # (scaled from the drawing); its top fold stands about 12.5 high. L = cell + 2.3 (p35: AA 50.3 -> 52.6)
         ct_w=9.1, ct_h=11.4, ct_fold=12.5, ct_base=6.3, ct_t=0.3, ct_leg_back=3.0, ct_leg_span=8.9,
-        ct_btn_d=6.4, ct_btn_z=7.0, ct_btn_proud=0.2, leaf_w=5.1, leaf_reach=4.1, leaf_z=(6.2, 5.0), ct_l_extra=2.3, ct_by0=21.5,
+        ct_btn_d=6.4, ct_btn_z=7.0, ct_btn_proud=0.2, leaf_w=5.1, leaf_reach=4.1, leaf_z=(6.2, 5.0), ct_l_extra=2.3, ct_by0=16.3,
         # ct_by0: the - contact's line. In front of it: the DC jack (9.9 deep on the board) and the one-jack input parts
         ct_edge=0.5,                  # the notch starts this far behind each plate (the cell's end must not meet the board)
         boss_d=7.0, post_d=7.0, screw_l=10.0,
@@ -130,7 +130,7 @@ def params(ports=PORTS):
     c['esp_z0'] = c['zt'] + c['sock_h'] + c['spacer']
     # screw holes (bx, by): one line down the middle, under the rod's groove (the pads take the corners). Three on the
     # main board; the end section has its own, between its jacks, so a cord pushed in there does not lever on the neck
-    c['holes'] = ((23.5, 12.8), (23.5, c['main_len'] - 3.9), (23.5, 46.0))
+    c['holes'] = ((23.5, 12.8), (23.5, 78.0), (23.5, 46.0))
     c['hole_tab'] = (23.5, c['pcb_len'] - 7.0)
     return c
 
@@ -216,87 +216,100 @@ def _p(name, bx0, by0, size=RV, along='y', shape='stand'):
     return (name, bx0, bx0 + (s if along == 'y' else l), by0, by0 + (l if along == 'y' else s), h, shape)
 
 
-def _port_block(n, bx0, by0):
-    """A port's parts that stay on the main board, in an 11.1 x 17.2 block: the 6.8 ohm 2 W resistor lying, the switch
-    with two standing resistors under it, and two capacitors beside them."""
-    return [_p('P%d R 6.8R 2W' % n, bx0, by0, PR02, shape='axial'), _p('P%d switch AO3401A' % n, bx0 + 4.3, by0, SOT23, shape='chip'),
-            _p('P%d R gate' % n, bx0 + 4.3, by0 + 4.6), _p('P%d R pull-up' % n, bx0 + 4.3, by0 + 9.8),
-            _p('P%d C gate' % n, bx0 + 8.0, by0, CK, shape='cap'), _p('P%d C angle 100n' % n, bx0 + 8.0, by0 + 7.2, CK, shape='cap')]
+def _port_block(n, bx0, by0, across=False):
+    """A port's power parts: the 6.8 ohm 2 W resistor lying, the switch, two standing resistors and two capacitors.
+    Along the board it is 11.1 x 17.2 (port 1, beside the ESP); across it, 17.2 x 11.1 (ports 2 and 3, on the end
+    section)."""
+    nm = 'P%d ' % n
+    if across:
+        return [_p(nm + 'R 6.8R 2W', bx0, by0, PR02, 'x', 'axial'), _p(nm + 'switch AO3401A', bx0, by0 + 4.3, SOT23, 'x', 'chip'),
+                _p(nm + 'R gate', bx0 + 5.4, by0 + 4.3, along='x'), _p(nm + 'R pull-up', bx0 + 10.6, by0 + 4.3, along='x'),
+                _p(nm + 'C gate', bx0, by0 + 8.0, CK, 'x', 'cap'), _p(nm + 'C angle 100n', bx0 + 7.3, by0 + 8.0, CK, 'x', 'cap')]
+    return [_p(nm + 'R 6.8R 2W', bx0, by0, PR02, shape='axial'), _p(nm + 'switch AO3401A', bx0 + 4.3, by0, SOT23, shape='chip'),
+            _p(nm + 'R gate', bx0 + 4.3, by0 + 5.4), _p(nm + 'R pull-up', bx0 + 4.3, by0 + 10.6),
+            _p(nm + 'C gate', bx0 + 8.0, by0, CK, shape='cap'), _p(nm + 'C angle 100n', bx0 + 8.0, by0 + 7.2, CK, shape='cap')]
 
 
 JACK_C = ['C IN1 10n', 'C IN2 10n', 'C EN 100n']        # a port's static capacitors: right behind its jack
 JACK_R = ['R IN1 220', 'R IN2 220', 'R angle 1k']       # and its series resistors
 JACK_SIDE = JACK_C + JACK_R
 ROW = 3.1                                               # one row of standing parts
+LINKS = ['W battery to end section', 'W 3V3 to end section']    # wire links, fitted only when the end section is kept
 
 
 def comps(c=None):
     """Every small part on the board: (name, bx0, bx1, by0, by1, height, shape). Connectors, the ESP, the contacts and
-    the cell are built in build() from their own numbers; their footprints are in keepouts(). Ports 2 and 3's parts
-    are left off the one-port board."""
+    the cell are built in build() from their own numbers; their footprints are in keepouts().
+
+    Everything ports 2 and 3 need is on the end section, so a board with that section sawn off has no empty places:
+    it is left off the one-port board here. The two wire links that feed the end section are on the main board; left
+    out, no live copper reaches the sawn edge."""
     c = c or C
     out = []
     e0, e1 = c['esp_by'], c['esp_by'] + c['esp_l']
+    ml = c['main_len']
     # --- behind port 1's jack and on between the ESP's two sockets (soldered before the sockets), in rows across:
     # port 1's static capacitors and series resistors first, a capacitor and a resistor to a row
     y = 15.9
     for k, (cn, rn) in enumerate(zip(JACK_C, JACK_R)):
         out += [_p('P1 %s' % cn, 3.7, y + ROW * k, CK, 'x', 'cap'), _p('P1 %s' % rn, 10.9, y + ROW * k, along='x')]
-    # the charger with its parts, 4 mm from either socket
+    # the charger with its parts, 4 mm from either socket, with room for a via beside its legs
     y += 3 * ROW
-    out += [_p('U1 charger BQ21040', 3.8, y + 0.1, SOT23, shape='chip'),
-            _p('C charger in 1u', 7.6, y, CK, 'x', 'cap'), _p('C charger out 1u', 7.6, y + ROW, CK, 'x', 'cap'),
-            _p('R ISET 1k', 3.7, y + 2 * ROW, along='x'), _p('R TS 1.0k', 8.9, y + 2 * ROW, along='x'),
-            _p('R TS 237k', 3.7, y + 3 * ROW, along='x'), _p('R charge light', 8.9, y + 3 * ROW, along='x')]
-    # the regulator with its two capacitors
-    y += 4 * ROW
-    out += [_p('U2 regulator RT9080', 3.8, y + 0.1, SOT23, shape='chip'),
-            _p('C 10u (regulator in)', 7.6, y, CB, 'x', 'cap'), _p('C 22u (regulator out)', 7.6, y + 4.1, CB, 'x', 'cap')]
-    # its on/off parts: the capacitor by the reset button, the pull-up by the battery line
-    out += [_p('C EN', 16.2, 9.2, CK, shape='cap'), _p('R EN pull-up', 15.0, 67.1)]
+    out += [_p('U1 charger BQ21040', 3.8, y + 1.2, SOT23, shape='chip'),
+            _p('C charger in 1u', 7.6, y + 0.1, CK, 'x', 'cap'), _p('C charger out 1u', 7.6, y + 0.1 + ROW, CK, 'x', 'cap'),
+            _p('R ISET 1k', 3.7, y + 7.6, along='x'), _p('R TS 1.0k', 8.9, y + 7.6, along='x'),
+            _p('R TS 237k', 3.7, y + 7.6 + ROW, along='x'), _p('R charge light', 8.9, y + 7.6 + ROW, along='x')]
+    # the rest of the room between the sockets is left for the tracks from the ESP's pins
+    out.append(_p('C EN', 16.2, 9.2, CK, shape='cap'))                      # by the reset button
     # --- one jack for a 5 V charger or the panels (docs/pcb-v3-concept.md, "One jack"). The DC jack is at the back
-    # wall's side of end A, in front of the cell and well clear of the rod. Its input parts fill the room between it
-    # and the reset button: the two switches in one SOIC-8 (backwards-plug guard and diode bypass), the three series
-    # diodes, the comparator's two TO-92 parts and five resistors
-    out += [_p('Q4 input switches AO4805', 25.4, 0.6, SOIC8, 'x', 'chip'), _p('R bleed 10k', 33.1, 0.4),
+    # wall's side of end A, in front of the cell and well clear of the rod. Between it and the reset button: the two
+    # switches in one SOIC-8 (backwards-plug guard and diode bypass), the gate's zener, two of the three series
+    # diodes and the comparator's TL431; the third diode and the guard's gate resistor beside the jack
+    out += [_p('Q4 input switches AO4805', 26.0, 0.6, SOIC8, 'x', 'chip'), _p('Z guard gate 12V', 33.7, 0.4),
             _p('D in 1 1N4001', 25.4, 6.1, DV, 'x', 'stand'), _p('D in 2 1N4001', 31.0, 6.1, DV, 'x', 'stand'),
-            _p('D in 3 1N4001', 43.3, 2.0, DV, shape='stand'),
-            _p('R guard gate 100k', 43.3, 7.7), _p('Z guard gate 12V', 43.3, 13.0),
-            _p('U3 TL431', 27.3, 10.0, TO92, 'x', 'box'), _p('Q5 2N3906', 33.0, 10.0, TO92, 'x', 'box'),
-            _p('R bypass gate 100k', 27.3, 15.1, along='x')]
-    # --- beside the ESP, under the groove, one part to a row: the comparator's resistors, then the charge light and
-    # the temperature sensor at the cell's edge, well away from the charger chip
+            _p('D in 3 1N4001', 43.3, 2.0, DV, shape='stand'), _p('R guard gate 100k', 43.3, 7.7),
+            _p('U3 TL431', 27.1, 9.8, TO92, shape='box')]
+    # --- beside the ESP, under the groove, at the cell's edge of that strip (the 3 mm left beside the ESP's socket is
+    # where the tracks from its pins run): the comparator's resistors, its transistor, the bypass switch's gate resistor
     names = ['R trip 14.3k', 'R trip 10.0k', 'R drive 2.2k', 'R drive 4.7k', 'R hold 1M']
-    out += [_p(nm, 18.8, 16.5 + ROW * k, along='x') for k, nm in enumerate(names)]
-    y = 16.5 + ROW * 6 + 0.1
-    out += [_p('Charge light', 18.8, y, LED3, 'x', 'box'),
-            ('Temperature sensor NTC', 24.5, 26.6, y, y + 4.6, 6.0, 'box')]           # its bead is bent over to touch the cell
-    # --- past the + contact's line, along end B's edge: the two sense dividers
-    y = c['main_len'] - 8.5
-    names = [('R DC sense a', RV), ('R DC sense b', RV), ('C DC sense 100n', CK), ('R cell sense 1M a', RV), ('R cell sense 1M b', RV), ('C cell sense 100n', CK)]
-    out += [_p(nm, 1.2 + ROW * k, y, size, shape='stand' if size is RV else 'cap') for k, (nm, size) in enumerate(names)]
-    # --- past the ESP: the port fuses standing along the room-side edge, one block per port
+    out += [_p(nm, 21.5, 16.5 + ROW * k, along='x') for k, nm in enumerate(names)]
+    y = 16.5 + ROW * len(names) + 0.1
+    out += [_p('Q5 2N3906', 21.6, y, TO92, shape='box'), _p('R bypass gate 100k', 21.5, y + 5.7, along='x')]
+    # --- past the ESP: port 1's fuse standing at the room-side edge, and its power parts
     ft, fl, fh = c['fuse']
-    for n, (b0, y0) in enumerate(((3.8, e1 + 0.6), (15.0, e1 + 3.7), (3.8, e1 + 18.0)), 1):
-        if n == 1 or c['ports'] > 1:
-            fy = e1 + 1.0 + (n - 1) * (fl + 0.6)
-            out.append(('P%d fuse MF-R110' % n, 0.4, 0.4 + ft, fy, fy + fl, fh, 'box'))
-            out += _port_block(n, b0, y0)
-    # --- ports 2 and 3's static capacitors and series resistors, on the end section: the capacitors in one row behind
-    # the jacks, the resistors between the jacks, round the screw's post; each port's are on its own side
-    if c['ports'] > 1:
-        t0 = c['main_len'] + c['neck'][2]
-        for n, k0, res in ((2, 0, [(15.4, 3.8, 'y'), (15.4, 9.0, 'y'), (20.9, 3.8, 'x')]),
-                           (3, 3, [(28.5, 3.8, 'y'), (28.5, 9.0, 'y'), (20.9, 14.2, 'x')])):
-            out += [_p('P%d %s' % (n, nm), 1.9 + 7.2 * (k0 + k), t0 + 0.6, CK, 'x', 'cap') for k, nm in enumerate(JACK_C)]
-            out += [_p('P%d %s' % (n, nm), b0, t0 + dy, along=al) for nm, (b0, dy, al) in zip(JACK_R, res)]
-    # --- the battery line, toward the + contact's end: fuse, backwards-cell diode, 470 uF; the header for a cell
-    # with a lead
+    out.append(('P1 fuse MF-R110', 0.4, 0.4 + ft, e1 + 1.0, e1 + 1.0 + fl, fh, 'box'))
+    out += _port_block(1, 3.8, e1 + 0.6)
+    # the two sense dividers, clear of the screw's post
+    names = [('R DC sense a', RV), ('R DC sense b', RV), ('R cell sense 1M a', RV), ('R cell sense 1M b', RV)]
+    out += [_p(nm, 15.2, e1 + 3.7 + ROW * k, along='x') for k, (nm, _) in enumerate(names)]
+    out += [_p('C DC sense 100n', 15.2, e1 + 16.2, CK, shape='cap'), _p('C cell sense 100n', 15.2, e1 + 23.5, CK, shape='cap')]
+    # --- the battery line: backwards-cell diode along the cell's edge; then the header for a cell with a lead, the
+    # charge light, the fuse and the 470 uF (the tall ones clear of a cable in the ESP's own USB)
     cl, ct_, ch = c['fuse_cell']
-    out += [('F cell fuse MF-RG400', 15.0, 15.0 + ct_, 72.8, 72.8 + cl, ch, 'box'),
-            _p('D backwards cell 1N5822', 20.9, 67.0, DO201, shape='axial'),
-            ('C 470uF', 0.5, 9.1, 82.2, 90.8, 11.5, 'radial'),
-            ('JST-XH header', 9.3, 17.8, 83.8, 90.7, 7.0, 'box')]               # its plug stands 10 high
+    out += [_p('D backwards cell 1N5822', 20.9, e1 + 4.0, DO201, shape='axial'),
+            ('Temperature sensor NTC', 24.5, 26.6, e1 + 21.0, e1 + 25.6, 6.0, 'box'),  # its bead is bent over to touch the cell
+            ('JST-XH header', 0.6, 9.1, e1 + 18.2, e1 + 25.1, 7.0, 'box'),             # its plug stands 10 high
+            _p('Charge light', 9.4, e1 + 18.2, LED3, 'x', 'box'), _p('R bleed 10k', 9.4, e1 + 23.0, along='x'),
+            ('C 470uF', 0.5, 9.1, e1 + 26.8, e1 + 35.4, 11.5, 'radial'),
+            ('F cell fuse MF-RG400', 9.3, 9.3 + ct_, e1 + 26.8, e1 + 26.8 + cl, ch, 'box'),
+            # the regulator with its two capacitors and its on/off resistor, at end B's room-side corner
+            _p('U2 regulator RT9080', 1.5, e1 + 38.0, SOT23, shape='chip'),
+            _p('C 10u (regulator in)', 7.0, e1 + 37.8, CB, 'x', 'cap'), _p('C 22u (regulator out)', 7.0, e1 + 42.0, CB, 'x', 'cap'),
+            _p('R EN pull-up', 1.6, e1 + 44.4, along='x')]
+    if c['ports'] > 1:
+        # --- the two wire links to the end section, at the main board's end
+        out += [_p(LINKS[0], 14.6, ml - 3.5, along='x'), _p(LINKS[1], 27.6, ml - 3.5, along='x')]
+        # --- the end section: ports 2 and 3 complete. Fuses standing at the two outer edges (clear of the groove),
+        # each port's power parts across the board, then its static capacitors in one row behind the jacks and its
+        # series resistors between the jacks, round the screw's post
+        t0 = ml + c['neck'][2]
+        d = 11.4
+        for n, fx, b0, k0, res in ((2, 0.6, 4.0, 0, [(15.4, 3.8, 'y'), (15.4, 9.0, 'y'), (20.9, 3.8, 'x')]),
+                                   (3, 43.4, 25.8, 3, [(28.5, 3.8, 'y'), (28.5, 9.0, 'y'), (20.9, 14.2, 'x')])):
+            out.append(('P%d fuse MF-R110' % n, fx, fx + ft, t0 + 2.2, t0 + 2.2 + fl, fh, 'box'))
+            out += _port_block(n, b0, t0 + 0.5, across=True)
+            out += [_p('P%d %s' % (n, nm), 1.9 + 7.2 * (k0 + k), t0 + d + 0.6, CK, 'x', 'cap') for k, nm in enumerate(JACK_C)]
+            out += [_p('P%d %s' % (n, nm), b0_, t0 + d + dy, along=al) for nm, (b0_, dy, al) in zip(JACK_R, res)]
     return out
 
 

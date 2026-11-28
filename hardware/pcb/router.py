@@ -92,6 +92,15 @@ class Grid:
                     if self.own[layer][i] != BLOCK:
                         self.own[layer][i] = owner
 
+    def block_free(self, layer, xa, ya, xb, yb):
+        """Close every still-free cell of a rectangle (pads already painted there keep their net)."""
+        ia, ja = self.cell(xa, ya)
+        ib, jb = self.cell(xb, yb)
+        for iy in range(max(0, ja), min(self.ny, jb + 1)):
+            for ix in range(max(0, ia), min(self.nx, ib + 1)):
+                if self.own[layer][iy * self.nx + ix] == FREE:
+                    self.own[layer][iy * self.nx + ix] = BLOCK
+
     def paint_segment(self, layer, a, b, half_w, owner):
         (x0, y0), (x1, y1) = a, b
         steps = max(1, int(math.hypot(x1 - x0, y1 - y0) / (PITCH / 2)))
@@ -113,6 +122,7 @@ class Grid:
         return True
 
 
+HOLE_KEEP = 3.0      # no tracks within this of a mounting hole's center (the screw's head), mm
 HOLE_GAP = 0.3       # drill edge to drill edge, mm (PCBWay asks for >= 0.25)
 
 
@@ -124,6 +134,11 @@ def via_hole_ok(grid, x, y):
     return True
 
 
+def pad_layers(pad):
+    """Which grid layers a pad's copper is on: both for a through-hole pad, one for a surface-mount pad."""
+    return tuple(l for l, lid in ((0, pcbnew.F_Cu), (1, pcbnew.B_Cu)) if pad.IsOnLayer(lid))
+
+
 def paint_board(board, grid, netcode):
     """Paint every pad and hole already on the board."""
     grid.holes = []
@@ -131,20 +146,22 @@ def paint_board(board, grid, netcode):
         for pad in fp.Pads():
             x, y = TO(pad.GetPosition().x), TO(pad.GetPosition().y)
             if pad.GetDrillSize().x > 0:
-                grid.holes.append((x, y, TO(pad.GetDrillSize().x) / 2))
+                grid.holes.append((x, y, max(TO(pad.GetDrillSize().x), TO(pad.GetDrillSize().y)) / 2))
             net = netcode.get(pad.GetNetname(), BLOCK) if pad.GetNetname() else BLOCK
             if pad.GetAttribute() == pcbnew.PAD_ATTRIB_NPTH:           # bare holes: keep everything clear
                 r = TO(pad.GetDrillSize().x) / 2 + CLEAR
                 for layer in (0, 1):
                     grid.paint_disc(layer, x, y, r, BLOCK)
                 continue
+            if not pad.GetNumber() and pad.GetDrillSize().x > 0:       # a part's unnumbered metal leg: nobody's copper
+                net = BLOCK
             sx, sy = TO(pad.GetSize(pcbnew.F_Cu).x), TO(pad.GetSize(pcbnew.F_Cu).y)
             rot = pad.GetOrientationDegrees() % 180
             if rot not in (0, 90):
                 sx = sy = max(sx, sy)
             if rot == 90:
                 sx, sy = sy, sx
-            for layer in (0, 1):
+            for layer in pad_layers(pad):
                 if pad.GetShape(pcbnew.F_Cu) == pcbnew.PAD_SHAPE_CIRCLE:
                     grid.paint_disc(layer, x, y, sx / 2, net)
                 else:
@@ -153,7 +170,7 @@ def paint_board(board, grid, netcode):
         if fp.GetReference().startswith('H'):
             x, y = TO(fp.GetPosition().x), TO(fp.GetPosition().y)
             for layer in (0, 1):
-                grid.paint_disc(layer, x, y, 3.0 + CLEAR, BLOCK)
+                grid.paint_disc(layer, x, y, HOLE_KEEP + CLEAR, BLOCK)
 
 
 def pad_cells(grid, pad):
@@ -170,16 +187,17 @@ DIRS = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)]
 GRID_MARGIN = 0.15           # painted copper can reach this far past a cell center: keep that much extra room
 
 
-def astar(grid, net, starts, goals, half_w, layers_allowed=(0, 1)):
+def astar(grid, net, starts, goals, half_w, layers_allowed=(0, 1), start_layers=(0, 1)):
     """From any start cell (both layers) to any goal cell (layer, ix, iy): the part of the net already connected."""
     r = half_w + CLEAR + GRID_MARGIN
     rv = max(VIA_D / 2 + CLEAR + GRID_MARGIN, r)     # a via is also where a (possibly wide) track starts
     nx = grid.nx
     # a track may only start / end where its full width clears other nets (a wide track ending on a pad's rim could
     # otherwise reach a neighbor); keep at least the pad center
-    ok_starts = [c for c in starts if all(grid.free_for(l, c[0], c[1], net, r) for l in layers_allowed)]
+    start_layers = tuple(l for l in start_layers if l in layers_allowed)
+    ok_starts = [c for c in starts if all(grid.free_for(l, c[0], c[1], net, r) for l in start_layers)]
     starts = ok_starts or starts[:1]
-    start_set = set(starts)
+    start_set = {(l, ix, iy) for ix, iy in starts for l in start_layers}
     goals = {g for g in goals if grid.free_for(g[0], g[1], g[2], net, r)} or goals
     if not goals:
         return None
@@ -190,7 +208,7 @@ def astar(grid, net, starts, goals, half_w, layers_allowed=(0, 1)):
 
     openq, came, cost = [], {}, {}
     for (ix, iy) in starts:
-        for l in layers_allowed:
+        for l in start_layers:
             st = (l, ix, iy, -1)
             cost[st] = 0.0
             heapq.heappush(openq, (h(ix, iy), 0.0, st))
@@ -212,7 +230,7 @@ def astar(grid, net, starts, goals, half_w, layers_allowed=(0, 1)):
             key = (l, jx, jy)
             if key not in ok_cache:
                 ok_cache[key] = (0 <= jx < nx and 0 <= jy < grid.ny and
-                                 (key in goals or (jx, jy) in start_set or grid.free_for(l, jx, jy, net, r)))
+                                 (key in goals or key in start_set or grid.free_for(l, jx, jy, net, r)))
             if not ok_cache[key]:
                 continue
             step = 1.0 if dx == 0 or dy == 0 else 1.4142
@@ -316,65 +334,74 @@ def emit(board, grid, net, netinfo, path, half_w):
     return n_tracks, n_vias
 
 
-def route(board, outline_pts, widths, order, default_w=0.3, first=None):
+def route(board, outline_pts, widths, order, default_w=0.3, first=None, keep=(), log=None, early=()):
     """Route every net in 'order' (net names). widths: {net: track width mm}. first: {net: ([(ref, pad), ...], width)}
-    pads joined first, in that order, as one tree of that width (e.g. the motor-return GND). Returns (failures, stats, grid)."""
+    pads joined first, in that order, as one tree of that width (e.g. the motor-return GND). early: nets whose 'first'
+    group is laid before anything else, while the board is still empty; the rest of each such net follows at its own
+    place in 'order'. Returns (failures, stats, grid)."""
     grid = Grid(outline_pts)
     nets = board.GetNetsByName()
-    netcode = {name: k + 1 for k, name in enumerate(order)}
+    netcode = {name: k + 1 for k, name in enumerate(list(order) + [n for n in early if n not in order])}
     paint_board(board, grid, netcode)
+    for layer, xa, ya, xb, yb in keep:                      # keep: (layer, x0, y0, x1, y1) no new copper here (pads stay)
+        grid.block_free(layer, xa, ya, xb, yb)
     pads_of = {}
     for fp in board.GetFootprints():
         for pad in fp.Pads():
             if pad.GetNetname():
                 pads_of.setdefault(pad.GetNetname(), []).append(pad)
     failures, stats = [], [0, 0]
+    trees, joined = {}, {}                                  # per net: the cells of its copper so far; the pads on it
+
+    def join(name, pad, half_w):
+        net = netcode[name]
+        cells = pad_cells(grid, pad)
+        own = {(l, ix, iy) for ix, iy in cells for l in pad_layers(pad)}
+        if name not in trees:                               # the net's first pad: the tree starts here
+            trees[name] = own
+            joined[name] = [pad]
+            return
+        path = astar(grid, net, cells, trees[name], half_w, start_layers=pad_layers(pad))
+        if path is None:
+            failures.append('%s: %s-%s' % (name, pad.GetParentFootprint().GetReference(), pad.GetNumber()))
+        else:
+            t, v = emit(board, grid, net, nets[name], path, half_w)
+            stats[0] += t
+            stats[1] += v
+            trees[name] |= set(path)
+            trees[name] |= own
+        joined[name].append(pad)
+
+    def pre_pads(name):
+        pre, pre_w = (first or {}).get(name, ([], None))
+        want = set(pre)
+        got = [p for p in pads_of.get(name, []) if (p.GetParentFootprint().GetReference(), p.GetNumber()) in want]
+        got.sort(key=lambda p: pre.index((p.GetParentFootprint().GetReference(), p.GetNumber())))
+        return got, pre_w
+
+    for name in early:
+        got, pre_w = pre_pads(name)
+        if log:
+            log('%s trunk (%d pads)' % (name, len(got)))
+        for pad in got:
+            join(name, pad, pre_w / 2)
     for name in order:
         pads = pads_of.get(name, [])
         if len(pads) < 2:
             continue
-        net = netcode[name]
+        if log:
+            log('%s (%d pads), %d not routed so far' % (name, len(pads), len(failures)))
         half_w = widths.get(name, default_w) / 2
-        # grow a tree: start from the first pad, then add the nearest unconnected pad each time; the goal is always the
-        # connected tree (its pads and the path cells), so the net never splits into islands
-        pre, pre_w = (first or {}).get(name, ([], None))
-        key = {(p.GetParentFootprint().GetReference(), p.GetNumber()): p for p in pads}
-        pre_pads = [key[k] for k in pre if k in key]
-        if pre_pads:
-            pads = pre_pads + [p for p in pads if p not in pre_pads]
-        tree = {(l, ix, iy) for ix, iy in pad_cells(grid, pads[0]) for l in (0, 1)}
-        done = [pads[0]]
-        todo = pads[1:]
+        got, pre_w = pre_pads(name)
+        for pad in got:
+            if pad not in joined.get(name, []):
+                join(name, pad, pre_w / 2)
+        todo = [p for p in pads if p not in joined.get(name, [])]
         while todo:
-            if pre_pads and todo[0] in pre_pads:                # the pre-ordered group, in its own order and width
-                pad = todo.pop(0)
-                cells = pad_cells(grid, pad)
-                path = astar(grid, net, cells, tree, pre_w / 2)
-                if path is None:
-                    failures.append('%s: %s-%s' % (name, pad.GetParentFootprint().GetReference(), pad.GetNumber()))
-                else:
-                    t, v = emit(board, grid, net, nets[name], path, pre_w / 2)
-                    stats[0] += t
-                    stats[1] += v
-                    tree |= set(path)
-                    tree |= {(l, ix, iy) for ix, iy in cells for l in (0, 1)}
-                done.append(pad)
-                continue
-            def dist(p):
-                return min((p.GetPosition() - q.GetPosition()).EuclideanNorm() for q in done)
-            todo.sort(key=dist)
-            pad = todo.pop(0)
-            cells = pad_cells(grid, pad)
-            path = astar(grid, net, cells, tree, half_w)
-            if path is None:
-                failures.append('%s: %s-%s' % (name, pad.GetParentFootprint().GetReference(), pad.GetNumber()))
-            else:
-                t, v = emit(board, grid, net, nets[name], path, half_w)
-                stats[0] += t
-                stats[1] += v
-                tree |= set(path)
-                tree |= {(l, ix, iy) for ix, iy in cells for l in (0, 1)}
-            done.append(pad)
+            if name in joined:                              # nearest pad to what is already joined, each time
+                done = joined[name]
+                todo.sort(key=lambda p: min((p.GetPosition() - q.GetPosition()).EuclideanNorm() for q in done))
+            join(name, todo.pop(0), half_w)
     return failures, stats, grid
 
 

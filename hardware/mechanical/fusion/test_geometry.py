@@ -172,8 +172,8 @@ class ControllerV3Fit(unittest.TestCase):
         self.assertEqual(len(V3.pads(c)), 4)
 
     def test_lengths(self):
-        self.assertAlmostEqual(V3.params(3)['L'], 125.6, places=1)
-        self.assertAlmostEqual(V3.params(1)['L'], 105.0, places=1)
+        self.assertAlmostEqual(V3.params(3)['L'], 131.8, places=1)
+        self.assertAlmostEqual(V3.params(1)['L'], 99.8, places=1)
         self.assertLess(V3.params(3)['L'], V2.C['L'])
 
     def test_cell_and_contacts(self):
@@ -224,7 +224,7 @@ class ControllerV3Fit(unittest.TestCase):
         self.assertGreater(len(V3.comps(V3.params(3))), len(V3.comps(V3.params(1))))   # ports 2 and 3 left off
         names = [p[0] for p in V3.comps(V3.params(3))]
         self.assertEqual(len(names), len(set(names)))
-        self.assertEqual(len(names), 78)                                   # none dropped for want of a slot
+        self.assertEqual(len(names), 80)                                   # none dropped for want of a slot
         self.assertEqual(len(V3.comps(V3.params(1))), 52)
         for must in ('R EN pull-up', 'C EN', 'Charge light'):
             self.assertIn(must, names)
@@ -245,15 +245,34 @@ class ControllerV3Fit(unittest.TestCase):
                 self.assertIn(p[6], ('stand', 'cap', 'axial', 'radial'), p[0])
         self.assertFalse([p[0] for p in cs if 'USB' in p[0]])              # one jack: no USB-C parts left
 
+    def test_ports_2_and_3_are_whole_on_the_end_section(self):
+        """Sawn off, the board has no empty places: every part of ports 2 and 3 is past the neck, and the one-port
+        board carries none of them, nor the two wire links that feed them."""
+        c = V3.params(3)
+        cut = c['main_len'] + c['neck'][2]
+        cs = V3.comps(c)
+        tab = [p for p in cs if p[0].startswith(('P2 ', 'P3 '))]
+        self.assertEqual(len(tab), 2 * 13)                                 # fuse, 6 power parts, 6 by the jack: per port
+        for p in tab:
+            self.assertGreaterEqual(p[3], cut, p[0])
+        for p in cs:
+            if not p[0].startswith(('P2 ', 'P3 ')):
+                self.assertLessEqual(p[4], c['main_len'], p[0])
+        links = [p for p in cs if p[0] in V3.LINKS]
+        self.assertEqual(len(links), 2)
+        one = [p[0] for p in V3.comps(V3.params(1))]
+        self.assertFalse([n for n in one if n.startswith(('P2 ', 'P3 ')) or n in V3.LINKS])
+        self.assertEqual(len(cs) - len(one), 28)
+
     def test_one_jack_input_parts_are_by_the_jack(self):
         c = V3.params(3)
         cs = {p[0]: p for p in V3.comps(c)}
         for nm in ('Q4 input switches AO4805', 'D in 1 1N4001', 'D in 2 1N4001', 'D in 3 1N4001', 'Z guard gate 12V',
                    'U3 TL431', 'Q5 2N3906', 'R trip 14.3k', 'R trip 10.0k', 'R drive 2.2k', 'R drive 4.7k',
-                   'R guard gate 100k', 'R bypass gate 100k', 'R bleed 10k', 'R hold 1M'):
+                   'R guard gate 100k', 'R bypass gate 100k', 'R hold 1M'):
             self.assertIn(nm, cs)
             self.assertLess(cs[nm][4], c['esp_by'] + c['esp_l'])           # all before the ESP's far end: a short power path
-        self.assertAlmostEqual(c['ct_by0'], 21.5)                          # the cell starts 8.4 further in to make that room
+        self.assertAlmostEqual(c['ct_by0'], 16.3)                          # the cell starts right behind the DC jack
 
     def test_layout_check_finds_a_misplaced_part(self):
         c = V3.params(3)
@@ -292,6 +311,114 @@ class ControllerV3Fit(unittest.TestCase):
         T = _load(os.path.join(_HERE, 'Controller', 'tilt_in.py'))
         pieces = [T.hull(q) for q in V3.tilt_pieces(V3.params(1))]
         self.assertLessEqual(T.min_spread(pieces), 0.2)
+
+NET = _load(os.path.join(_HERE, '..', '..', 'pcb', 'netlist_v3.py'))
+
+
+class ControllerV3Board(unittest.TestCase):
+    """The v3 board's parts list (hardware/pcb/netlist_v3.py): whole, wired as the design says, and placed where the
+    fit study has each part."""
+
+    def test_the_list_is_whole(self):
+        self.assertEqual(NET.problems(), [])
+        self.assertEqual(NET.check(), [])                                  # port and cell pins as the firmware has them
+
+    def test_every_study_part_is_one_board_part(self):
+        names = [c[0] for c in V3.comps(V3.params(3))]
+        used = [p['study'] for p in NET.PARTS if p['study']]
+        self.assertEqual(sorted(names), sorted(used))
+        places = NET.study_places()
+        for p in NET.PARTS:
+            self.assertTrue(p['ref'] in NET.FIXED or p['ref'] in places, p['ref'])
+
+    def test_the_pins_are_the_design_s(self):
+        n = NET.ESP_NET
+        self.assertEqual([n['GPIO14'], n['GPIO18'], n['GPIO7'], n['GPIO6']], ['P1_IN1_E', 'P1_IN2_E', 'P1_EN_E', 'P1_ADC'])
+        self.assertEqual([n['GPIO19'], n['GPIO20'], n['GPIO5'], n['GPIO4']], ['P2_IN1_E', 'P2_IN2_E', 'P2_EN_E', 'P2_ADC'])
+        self.assertEqual([n['GPIO16'], n['GPIO17'], n['GPIO1'], n['GPIO2']], ['P3_IN1_E', 'P3_IN2_E', 'P3_EN_E', 'P3_ADC'])
+        self.assertEqual([n['GPIO3'], n['GPIO0'], n['GPIO8']], ['VDIV', 'DC_SENSE', 'CHG'])
+        for free in ('GPIO9', 'GPIO15', '5V'):                             # BOOT; spare; the board feeds the 3V3 pin
+            self.assertNotIn(free, n)
+        sock = NET.BY_REF['J1']['pads']
+        self.assertEqual((sock['1'], sock['2'], sock['3']), ('', 'GND', '+3V3'))
+
+    def test_the_chips_pins_are_their_datasheets(self):
+        self.assertEqual(NET.BY_REF['U1']['pads'], {'1': 'TS', '2': 'VBAT', '3': 'CHG', '4': 'ISET', '5': 'GND', '6': 'CHG_IN'})
+        self.assertEqual(NET.BY_REF['U2']['pads'], {'1': 'VBAT', '2': 'GND', '3': 'REG_EN', '4': '', '5': '+3V3'})
+        # AO4805: 1 S2, 2 G2, 3 S1, 4 G1, 5-6 D1, 7-8 D2
+        self.assertEqual(NET.BY_REF['Q4']['pads'], {'1': 'VPROT', '2': 'BYP_G', '3': 'VPROT', '4': 'GUARD_G', '5': 'DCIN',
+                                                    '6': 'DCIN', '7': 'CHG_IN', '8': 'CHG_IN'})
+        self.assertEqual(NET.BY_REF['U3']['pads'], {'1': 'TRIP', '2': 'GND', '3': 'TL_K'})         # TO-92: ref, anode, cathode
+        self.assertEqual(NET.BY_REF['Q5']['pads'], {'1': 'VPROT', '2': 'Q5_B', '3': 'BYP_G'})      # emitter, base, collector
+        for k in (1, 2, 3):
+            q = NET.BY_REF['Q%d' % k]['pads']
+            self.assertEqual((q['1'], q['2'], q['3']), ('P%d_GATE' % k, '+3V3' if k == 1 else '+3V3_T', 'P%d_SW' % k))
+            j = NET.BY_REF[NET.PORT[k]['jack']]['pads']                   # RJ12: 1 battery +, 2 IN1, 3 GND, 4 angle, 5 EN, 6 IN2
+            self.assertEqual([j[str(i)] for i in range(1, 7)],
+                             ['P%d_VBAT' % k, 'P%d_IN1' % k, 'GND', 'P%d_ANG' % k, 'P%d_EN' % k, 'P%d_IN2' % k])
+
+    def test_the_power_paths(self):
+        nets = NET.nets()
+        # one jack: guard, then the bypass switch beside three diodes in series, into the charger
+        self.assertEqual(NET.BY_REF['J4']['pads'], {'1': 'DCIN', '2': 'GND', '3': 'GND'})
+        self.assertEqual([(NET.BY_REF[d]['pads']['2'], NET.BY_REF[d]['pads']['1']) for d in ('D2', 'D3', 'D4')],
+                         [('VPROT', 'DIN_A'), ('DIN_A', 'DIN_B'), ('DIN_B', 'CHG_IN')])
+        self.assertEqual(NET.BY_REF['D1']['pads'], {'1': 'VPROT', '2': 'GUARD_G'})     # zener: cathode to the source
+        self.assertEqual((NET.BY_REF['R2']['value'], NET.BY_REF['R3']['value']), ('14.3k 1%', '10.0k 1%'))
+        self.assertAlmostEqual(2.495 * (1 + 14.3 / 10.0), 6.06, places=2)             # the trip point, V
+        self.assertNotIn('VBUS', nets)                                                 # no USB-C on the board
+        # the cell's line is fused and guarded; a port's battery + only through its own fuse
+        self.assertEqual(NET.BY_REF['F4']['pads'], {'1': 'VBAT', '2': 'CELL+'})
+        self.assertEqual(sorted(nets['CELL+']), [('BT1', '1'), ('F4', '2'), ('J5', '2')])
+        # the end section's battery and 3.3 V lines come only through the two wire links: left out, the sawn edge is dead
+        self.assertEqual(NET.BY_REF['W1']['pads'], {'1': 'VBAT', '2': 'VBAT_T'})
+        self.assertEqual(NET.BY_REF['W2']['pads'], {'1': '+3V3', '2': '+3V3_T'})
+        self.assertEqual(sorted(nets['VBAT_T']), [('F2', '1'), ('F3', '1'), ('W1', '2')])
+        tab_refs = {r for r, _ in nets['+3V3_T']} - {'W2'}
+        self.assertEqual(tab_refs, {'Q2', 'Q3', 'R32', 'R42', 'C20', 'C30'})
+        for net in ('VBAT', '+3V3'):
+            self.assertFalse([r for r, _ in nets[net] if NET.BY_REF[r]['study'] and NET.BY_REF[r]['study'].startswith(('P2 ', 'P3 '))])
+        self.assertEqual(NET.BY_REF['D6']['pads'], {'1': 'VBAT', '2': 'GND'})
+        for k in (1, 2, 3):
+            self.assertEqual(sorted(nets['P%d_VBAT' % k]), sorted([('F%d' % k, '2'), (NET.PORT[k]['jack'], '1')]))
+
+    def test_small_parts_are_through_hole_footprints(self):
+        smd = sorted(p['ref'] for p in NET.PARTS if NET.FP[p['fp']].split(':')[0] in ('Package_TO_SOT_SMD', 'Package_SO'))
+        self.assertEqual(smd, ['Q1', 'Q2', 'Q3', 'Q4', 'U1', 'U2'])        # the six chips not made with long legs
+        for p in NET.PARTS:
+            if p['ref'][0] in 'RC':
+                self.assertIn('_THT:', NET.FP[p['fp']], p['ref'])
+
+    def test_box_parts_sit_where_the_study_has_them(self):
+        c = NET.C
+        px = c['pcb_x']
+        self.assertAlmostEqual(NET.FIXED['J4'][1], c['sol_in'] - px)       # the DC jack's face
+        self.assertAlmostEqual(NET.FIXED['J4'][0], c['sol'][0])
+        self.assertAlmostEqual(NET.FIXED['J6'][1] - c['rj_d'], c['rj_recess'] - px)
+        for k in (2, 3):
+            self.assertAlmostEqual(NET.FIXED['J%d' % (5 + k)][1] + c['rj_d'], c['L'] - c['rj_recess'] - px)
+            self.assertAlmostEqual(NET.FIXED['J%d' % (5 + k)][0] + 3.18, c['rj_bx'][k - 1])
+        self.assertAlmostEqual(NET.FIXED['SW1'][1] - c['btn_reach'], c['btn_tip'] - px)
+        self.assertAlmostEqual(NET.FIXED['BT1'][1] - NET.FIXED['BT2'][1], c['bat_l'] + c['ct_l_extra'])
+        self.assertEqual([NET.FIXED['H%d' % k][:2] for k in (1, 2, 3)], [tuple(h) for h in c['holes']])
+        self.assertAlmostEqual(NET.FIXED['J1'][1] - 9 * 2.54, c['esp_by'] + (c['esp_l'] - 9 * 2.54) / 2)   # rows centered under the ESP
+
+    def test_the_outline_is_the_study_s(self):
+        c = NET.C
+        pts = NET.outline_polygon()
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        self.assertAlmostEqual(min(xs), 0.0)
+        self.assertAlmostEqual(max(xs), c['pcb_w'])
+        self.assertAlmostEqual(min(ys), 0.0)
+        self.assertAlmostEqual(max(ys), c['pcb_len'])
+        area = abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:] + pts[:1]))) / 2
+        notch = (c['notch'][1] - c['notch'][0]) * (c['pcb_w'] - c['pcb_body'])
+        gap = c['neck'][2] * (c['pcb_w'] - (c['neck'][1] - c['neck'][0]))
+        self.assertAlmostEqual(area, c['pcb_w'] * c['pcb_len'] - notch - gap, delta=8.0)     # less the eight rounded corners
+        arcs = [s for s in NET.outline() if s[0] == 'arc']
+        self.assertEqual(len(arcs), 8)
+        self.assertTrue(all(s[2] == c['pcb_r'] for s in arcs))
+
 
 if __name__ == '__main__':
     unittest.main()

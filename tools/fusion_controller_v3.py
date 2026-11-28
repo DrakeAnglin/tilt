@@ -10,7 +10,7 @@ import math
 import os
 
 PORTS = 3
-SHOTS = True
+SHOTS = False
 
 # REPO, app, ui, adsk and load_script are set by fusion.py exec
 KIT = load_script(os.path.join(REPO, 'hardware/mechanical/fusion/fusion_kit.py'))
@@ -175,7 +175,7 @@ lumps = {g: groups[g][0][1].lumps.count for g in ('Tray', 'Lid')}
 # of wall A along its own tilted length, then lift it clear. A search over (tilt, slide, lift) finds a way or reports
 # none. Only the board and the parts near its edges are moved: the rest stand inside them.
 EDGE = ('Board', 'RJ12', 'DC jack', 'Reset button', 'Cell contact', 'C 470uF', 'ESP32-C6 board', 'ESP socket', 'JST',
-        'F cell', 'D backwards', 'P1 fuse', 'P2 fuse', 'P3 fuse', 'P2 C', 'P2 R I', 'P2 R a', 'P3 C', 'P3 R I', 'P3 R a')
+        'F cell', 'D backwards', 'P1 fuse', 'P2 ', 'P3 ', 'W ', 'D in 3', 'R guard', 'Q4 ', 'Z guard')
 
 
 def path_check():
