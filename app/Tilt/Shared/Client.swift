@@ -49,7 +49,13 @@ struct SchedConfig: Decodable {
     /// The controller has no location: it sends today's sunrise as 0. (Firmware that sends no "sun" is not judged.)
     var placeMissing: Bool { sun.map { ($0.first ?? 0) <= 0 } ?? false }
 }
-struct PhoneKey: Decodable, Identifiable, Equatable { let cid: String; let name: String; let owner: Int; let me: Int; let wait: Int?; let code: String?; var id: String { cid } }
+struct PhoneKey: Decodable, Identifiable, Equatable {
+    let cid: String; let name: String; let owner: Int; let me: Int; let wait: Int?; let code: String?
+    /// On the Tilt Hub only: Hub access (all 1, or 0 with the controller ids). Nil from a controller or an older hub.
+    var all: Int? = nil, ids: [String]? = nil
+    var id: String { cid }
+    var access: HubAccess { HubAccess(all: all, ids: ids) }
+}
 /// {"ok":1} or {"ok":0,"err":"…"}, sometimes with more.
 struct CommandAnswer: Decodable { let ok: Int; let err: String?; let proof: String?; let prob: String? }
 

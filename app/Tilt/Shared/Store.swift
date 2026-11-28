@@ -37,7 +37,7 @@ struct ControllerState: Decodable, Equatable {
     let asks: Int?
     /// 1: the controller knows which key is the Tilt Hub's (only then it trusts the hub's messages).
     let hkey: Int?
-    /// 1 if this phone is an owner of the controller, 0 if a user.
+    /// 1 if this phone is an owner of the controller, 0 if a Guest.
     let me: Int?
     /// 1 while a gentle (slow, over minutes) move is under way.
     let gentle: Int?
@@ -53,10 +53,13 @@ struct ControllerRecord: Codable, Identifiable, Equatable {
     var host: String
     var cid: String         // this phone's id on that controller
     var owner: Bool
-    /// Asked to join, not approved yet; `code` is what both phones show.
+    /// Asked to join, not let in yet; `code` is what both phones show.
     var waiting: Bool?
     var code: String?
     var topic: String?
+    /// The Tilt Hub made this key (it let this phone in here: HubRooms), or knows of it (/api/have). Nil in a record
+    /// saved by an older build, or for a key the hub has not been told of.
+    var viaHub: Bool? = nil
 }
 
 /// This iPhone's link to the Tilt Hub (saved; its key is in the Keychain as "hub-<id>"). `request` nil: this iPhone is in.
@@ -167,6 +170,12 @@ struct CloseBlindsIntent: AppIntent {
 }
 
 extension ControllerRecord {
+    /// The record for a controller this phone just paired with (AppModel.adopt): waiting with its code, or in; viaHub
+    /// when the Tilt Hub let it in there.
+    init(adopting h: Hello, host: String, paired p: Paired) {
+        self.init(id: h.id, name: h.name, host: host, cid: p.cid.hex, owner: p.owner, waiting: p.waiting ? true : nil, code: p.waiting ? p.code : nil,
+                  topic: p.topic.isEmpty ? nil : p.topic, viaHub: p.viaHub ? true : nil)
+    }
     /// Through a Tilt Hub the address is "<hub>/c/<controller id>".
     static let hubPath = "/c/"
     var onHub: Bool { host.contains(Self.hubPath) }

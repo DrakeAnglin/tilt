@@ -91,7 +91,8 @@ static void childSignal(const Ctrl &k, int &rssi, int &lqi) {
 }
 static void announceHub();
 // ---- what the hub tells its people (inside the secured channel; the public /hub only says "a Tilt Hub, owned or not")
-static std::string infoJson() {
+// A Guest sees only the controllers it may use, and no new ones nearby (those are for setting up: an Owner's).
+static std::string infoJson(int slot, bool owner) {
   wifi_ap_record_t ap = {};
   int wifiRssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
   esp_openthread_lock_acquire(portMAX_DELAY);
@@ -104,6 +105,7 @@ static std::string infoJson() {
   for (int c = 0; c < MAX_CTRL; c++) {
     if (!ctrls[c].used) continue;
     Ctrl &k = ctrls[c];
+    if (!owner) { xSemaphoreTake(keyMx, portMAX_DELAY); bool may = people.mayUse(slot, k.s.id); xSemaphoreGive(keyMx); if (!may) continue; }
     int rssi, lqi;
     childSignal(k, rssi, lqi);
     char nums[200];
@@ -123,7 +125,7 @@ static std::string infoJson() {
   xSemaphoreTake(newMx, portMAX_DELAY);
   first = true;
   for (auto &n : newOnes) {
-    if (!n.seen || ms() - n.seen > 300000) continue;
+    if (!owner || !n.seen || ms() - n.seen > 300000) continue;
     char line[100];
     snprintf(line, sizeof line, "%s{\"ble\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"rssi\":%d,\"ageS\":%lu}", first ? "" : ",", n.addr[5], n.addr[4], n.addr[3], n.addr[2], n.addr[1], n.addr[0],
              n.rssi, (unsigned long)((ms() - n.seen) / 1000));
@@ -194,30 +196,16 @@ static std::string hubCommand(int slot, const std::string &cmd) {
   bool owner = people.keys[slot].role == 1;
   if (const char *why = hubPermit(path, owner ? HUB_OWNER : HUB_GUEST)) return std::string("{\"ok\":0,\"err\":\"") + why + "\"}";
   if (path == "/api/info") {                    // owners also get the hub's alert name (their phones watch it for its pushes)
-    std::string j = infoJson();
+    std::string j = infoJson(slot, owner);
     return owner ? "{\"topic\":\"" + hexOf(htopic, 16) + "\"," + j.substr(1) : j;
   }
-  if (path == "/api/keys") {                     // the hub's people (as a controller lists its phones: wire.h keyJson)
-    xSemaphoreTake(keyMx, portMAX_DELAY);
-    std::string j = people.listJson(slot, owner, askCode);
-    xSemaphoreGive(keyMx);
-    return j;
-  }
-  if (path == "/api/keyname") {                  // this phone renames itself (only itself: no cid here)
-    xSemaphoreTake(keyMx, portMAX_DELAY);
-    const char *err = people.rename(slot, qv(q, "name").c_str());
-    xSemaphoreGive(keyMx);
-    if (err) return std::string("{\"ok\":0,\"err\":\"") + err + "\"}";
-    return "{\"ok\":1}";
-  }
-  if (path == "/api/leave") {                    // this phone leaves the hub (everywhere, not just on the phone)
-    xSemaphoreTake(keyMx, portMAX_DELAY);
-    PeopleResult res = people.apply(PO_LEAVE, slot);
-    xSemaphoreGive(keyMx);
-    if (res.err) return std::string("{\"ok\":0,\"err\":\"") + res.err + "\"}";
-    ESP_LOGI(TAG, "%s left the hub", res.name);
-    announceHub();                               // no owner left: it says so (a new person can connect)
-    return "{\"ok\":1}";
+  {                                              // the people: hub_people.h peopleCommand (the list, rename, join, let in, remove...)
+    HubReach reach;
+    PeopleAnswer a = peopleCommand(people, reach, slot, path, q, askCode);
+    if (a.handled) {
+      if (a.announce) announceHub();             // no owner left: it says so (a new person can connect)
+      return a.json;
+    }
   }
   if (path == "/api/light") {                    // test: which light is which on this board (lights.h). For a minute.
     lightTestUntil = (ms() + 60000) | 1;
@@ -225,26 +213,6 @@ static std::string hubCommand(int slot, const std::string &cmd) {
     if (l == "15") { gpio_set_level(GPIO_NUM_15, qv(q, "v") == "1" ? 1 : 0); return "{\"ok\":1}"; }
     if (l == "8") { rgbSet(atoi(qv(q, "r").c_str()), atoi(qv(q, "g").c_str()), atoi(qv(q, "b").c_str())); return "{\"ok\":1}"; }
     return "{\"ok\":0,\"err\":\"l=15&v=0|1 or l=8&r=&g=&b=\"}";
-  }
-  if (path == "/api/resetpeople") {              // forget every phone: the next one to connect becomes the owner.
-    xSemaphoreTake(keyMx, portMAX_DELAY);        // (Its controllers, their Home tiles and Apple Home stay.)
-    people.apply(PO_RESET, slot);
-    xSemaphoreGive(keyMx);
-    ESP_LOGW(TAG, "people reset: waiting for a new owner");
-    announceHub();
-    return "{\"ok\":1}";
-  }
-  if (path == "/api/approve" || path == "/api/revoke" || path == "/api/makeowner") {
-    uint8_t id[8];
-    if (!unhex(qv(q, "cid").c_str(), id, 8)) return "{\"ok\":0,\"err\":\"bad id\"}";
-    PeopleOp op = path == "/api/approve" ? (qv(q, "ok") == "1" ? PO_APPROVE : PO_DENY)
-                : path == "/api/makeowner" ? (qv(q, "on") == "1" ? PO_MAKEOWNER : PO_UNOWNER) : PO_REVOKE;
-    xSemaphoreTake(keyMx, portMAX_DELAY);
-    PeopleResult res = people.apply(op, slot, id, qv(q, "owner") == "1");
-    xSemaphoreGive(keyMx);
-    if (res.err) return std::string("{\"ok\":0,\"err\":\"") + res.err + "\"}";
-    if (op == PO_APPROVE) ESP_LOGI(TAG, "%s let into the hub", res.name);
-    return "{\"ok\":1}";
   }
   if (path == "/api/net") return netJson();
   if (path == "/api/mem" && owner) {             // where the memory goes: free, biggest block, and each task's stack low point

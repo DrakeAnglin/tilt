@@ -6,7 +6,7 @@
 //   Who holds it: the blinds task for each pass of its loop (so webTick, schedRun, rampTick and recoverTick run under
 //   it), every web handler through Lock (api.h), and pairing and secured commands through KeysLock (sec.h).
 //   The mark's steady reading (motion.h setMark) lets the lock go for each of its 50 ms waits (Unlocked, below).
-//   Not under it: the event log (its own lock, store.h) and Matter's pend[] (one word per covering, app_main.cpp).
+//   Not under it: the event log (its own lock, store.h) and Matter's asks (pass.pend[], one word each, blinds_pass.h).
 //
 // Lock order: secMx (sec.h), then mx, then the event log's lock. Nothing that holds mx may take secMx.
 #pragma once

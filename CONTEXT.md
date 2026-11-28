@@ -69,14 +69,22 @@ _Avoid_: state, position, stuck
 ### People and access
 
 **Owner**:
-A phone with full rights on a controller or the Tilt Hub. The first phone to pair is an Owner, and an Owner can make another phone an Owner, so there can be more than one. Can change settings, run Setup, make Schedules, and let in, remove or change the role of other phones.
+A phone with full rights on a controller or the Tilt Hub. The first phone to pair is an Owner, and an Owner can make another phone an Owner, so there can be more than one. Can change settings, run Setup, make Schedules, and let in, remove or change the role of other phones. An Owner of the Tilt Hub is an Owner of every controller on it.
 
 **Guest**:
-A phone an Owner let in without owner rights. Can move blinds and make or change Scenes; cannot change settings, run Setup, make Schedules or manage access.
+A phone an Owner let in without owner rights. Can move blinds and make or change Scenes; cannot change settings, run Setup, make Schedules or manage access. A Guest of the Tilt Hub is a Guest on the controllers its **Hub access** gives it.
 _Avoid_: user, member
+
+**Hub access**:
+The controllers a person let into the Tilt Hub may use: all of them (those added later too), or chosen ones. An Owner always has all. The Owner picks it at Let In and can change it later; the hub then lets the phone in on, or removes it from, each controller ([ADR 0008](docs/adr/0008-the-tilt-hub-lets-people-in.md)). The app calls a controller a room here.
+_Avoid_: permissions, invite
 
 **Matter user**:
 Someone using the blinds through Apple Home or Alexa. Never holds an app key, so is neither Owner nor Guest.
+
+**Recovery**:
+A phone becoming an Owner of a controller when no Owner's phone is at hand, proven by a Manual move of one blind (closed up, closed down, open) within two minutes. The app calls it "Recover Access".
+_Avoid_: reset, factory reset
 
 ### Joining the system
 
@@ -101,7 +109,7 @@ _Avoid_: pairing label (Pairing is a phone getting its key)
 A phone gaining its own secret key for one controller or for the Tilt Hub, over the app's secured channel.
 
 **Join request**:
-A phone's ask to be let in to a controller or the Tilt Hub that an Owner has not answered yet; both phones show the same 4-digit code.
+A phone's ask to be let in to a controller or the Tilt Hub that an Owner has not answered yet; both phones show the same 4-digit code. For a phone it let in, the Tilt Hub answers the phone's Join request on each controller itself, at once, with its own key: no code to compare there, because the Owner already checked the phone on the hub.
 _Avoid_: pending pairing, invite
 
 **Calibration**:

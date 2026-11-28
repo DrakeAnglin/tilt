@@ -5,6 +5,7 @@
 static std::string hubIp();
 static void bleScan();
 static std::string ctrlCommand(int c, const std::string &cmd);
+static void peopleJobs(int c);                   // hub_api.h: people changes this controller has not confirmed yet
 // ---- settings backups: one per controller id (also after it is gone: that is when it is needed). In flash:
 // "bm<n>" = BackupMeta, "bk<n>" = the controller's backup blob (blinds_matter/main/hub_link.h backupBlob).
 struct BackupMeta { char id[13]; char name[33]; uint32_t cv, when; };
@@ -136,6 +137,7 @@ static void careTask(void *) {
         ESP_LOGI(TAG, "%s quiet: no longer announced", ctrls[c].s.id);
       }
       if (ctrls[c].s.keyState == KEY_IN && ctrls[c].cv && ctrls[c].cv != backupCv(ctrls[c].s.id)) takeBackup(c);
+      if (ctrls[c].s.keyState == KEY_IN && ms() - ctrls[c].seen < 30000) peopleJobs(c);   // it checked in: a removal or role change waiting for it
       if (ctrls[c].s.keyState == KEY_NONE) askToJoin(c);
       else if (ctrls[c].s.keyState == KEY_ASKED) ctrlCommand(c, "/api/s");   // let in yet? (also tells us at once)
       if (matterUp) chip::DeviceLayer::PlatformMgr().ScheduleWork(applyStatus, (intptr_t)c);

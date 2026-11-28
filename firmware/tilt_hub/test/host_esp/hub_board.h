@@ -1,58 +1,73 @@
 // What the Tilt Hub adds to the host board (firmware/blinds_matter/test/host_esp/host_board.h): the headers in this
-// folder are the SDK ones only the hub includes (esp_random.h, esp_mac.h, lwip/sockets.h, and app/server/Server.h for
-// the one Matter call hub_store.h makes), and their state is here.
+// folder are the SDK ones only the hub includes (lwip/sockets.h, app/server/Server.h for the one Matter call
+// hub_store.h makes, and esp_tls.h, esp_crt_bundle.h, esp_heap_caps.h for push alerts: main/cloud.h), and their state
+// is here. Random bytes, the MAC and the free memory (heapFree, heapMin) are the shared board's.
 // This folder comes first on the include path of firmware/tilt_hub/test/hub_board_test.cpp. Tests only.
 //
 // What a test can do (namespace hubhost):
-//   random bytes   by default a counted stream (never the same bytes twice, also across restarts); queueRandom puts
-//                  the exact bytes the next esp_fill_random calls give (a test vector's), then the stream goes on
-//   the MAC        setMac: what esp_read_mac gives (a restart puts back the default 02:00:00:00:00:01)
 //   Matter         setFailSafe: a home app is adding the hub right now (off after a restart)
-//   restart        host::restart() clears the queued bytes, puts back the MAC and turns the fail-safe off
+//   a fake iCloud  answer / answerWith: what happens to each next request (esp_tls.h), in order: an answer with a
+//                  status and a body, given whole or `piece` bytes at a time with "try again" between; no connection;
+//                  esp_tls_init fails; the write stops halfway; a write that says "try again" once; no answer at all;
+//                  a connection that goes quiet (every read says "try again" and moves the board's clock 100 ms).
+//                  A request with nothing set is a fault (and gets no connection). requests(): every request as sent
+//                  (host, port, the full text). duringRequest(fn): fn runs once while the next request is out (what
+//                  another task does meanwhile). No socket is ever opened
+//   memory         setLargestBlock: the largest free block (esp_heap_caps.h); watchStarts / watchStops: how many
+//                  times the low-point watch was started and stopped
+// A restart puts all of these back.
 #pragma once
-#include <cstdint>
-#include <cstring>
 #include <deque>
+#include <functional>
+#include <string>
 #include <vector>
 #include "host_board.h"
 
 namespace hubhost {
 
+// What happens to one request (esp_tls.h).
+enum TlsKind { TLS_ANSWER, TLS_NO_CONNECTION, TLS_INIT_FAILS, TLS_WRITE_STOPS, TLS_NO_ANSWER, TLS_QUIET };
+struct TlsPlan {
+  TlsKind kind = TLS_ANSWER;
+  std::string text;                              // the whole answer, as it comes over the wire
+  size_t piece = 0;                              // 0: given whole (up to each read's room); else bytes per read
+  size_t writePiece = 0;                         // 0: the request taken whole; else bytes per write
+  bool writeAgainOnce = false;                   // the first write says "try again"
+};
+struct TlsRequest { std::string host; int port = 0; std::string text; size_t read = 0; };   // read: answer bytes taken
+
 struct HubBoard {
-  uint64_t counted = 0;                                // bytes of the stream given so far
-  std::deque<uint8_t> queued;                          // given first, in order
-  uint8_t mac[6] = {0x02, 0, 0, 0, 0, 0x01};
   bool failSafeArmed = false;
+  std::deque<TlsPlan> plans;
+  std::vector<TlsRequest> requests;
+  std::function<void()> duringRequest;
+  size_t largestBlock = 100000;
+  int watchStarts = 0, watchStops = 0;
+  int open = 0;                                  // connections made and not destroyed
 };
 inline HubBoard &hubBoard() { static HubBoard b; return b; }
 
-inline void queueRandom(const std::vector<uint8_t> &bytes) { for (uint8_t b : bytes) hubBoard().queued.push_back(b); }
-inline size_t randomQueued() { return hubBoard().queued.size(); }
-inline void setMac(const uint8_t m[6]) { memcpy(hubBoard().mac, m, 6); }
 inline void setFailSafe(bool armed) { hubBoard().failSafeArmed = armed; }
 
-// One byte of the stream: a mix of its count (splitmix64), so the bytes look random but repeat from run to run.
-inline uint8_t streamByte() {
-  uint64_t z = ++hubBoard().counted * 0x9e3779b97f4a7c15ULL;
-  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
-  z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-  return (uint8_t)((z ^ (z >> 31)) >> 56);
+// An HTTP answer with this status and body (as iCloud sends it).
+inline std::string httpText(int status, const std::string &body) {
+  return "HTTP/1.1 " + std::to_string(status) + " X\r\nContent-Type: application/json\r\nContent-Length: " +
+         std::to_string(body.size()) + "\r\n\r\n" + body;
 }
-inline void fillRandom(void *p, size_t n) {
-  uint8_t *b = (uint8_t *)p;
-  for (size_t i = 0; i < n; i++) {
-    if (!hubBoard().queued.empty()) { b[i] = hubBoard().queued.front(); hubBoard().queued.pop_front(); }
-    else b[i] = streamByte();
-  }
+inline void answerWith(const TlsPlan &p) { hubBoard().plans.push_back(p); }
+inline void answer(int status, const std::string &body, size_t piece = 0) {
+  TlsPlan p;
+  p.text = httpText(status, body);
+  p.piece = piece;
+  answerWith(p);
 }
+inline void answerKind(TlsKind k) { TlsPlan p; p.kind = k; answerWith(p); }
+inline const std::vector<TlsRequest> &requests() { return hubBoard().requests; }
+inline size_t plansLeft() { return hubBoard().plans.size(); }
+inline void duringRequest(std::function<void()> fn) { hubBoard().duringRequest = fn; }
+inline void setLargestBlock(size_t n) { hubBoard().largestBlock = n; }
 
-inline void hubRestart() {
-  HubBoard &b = hubBoard();
-  b.queued.clear();
-  const uint8_t def[6] = {0x02, 0, 0, 0, 0, 0x01};
-  memcpy(b.mac, def, 6);
-  b.failSafeArmed = false;
-}
+inline void hubRestart() { hubBoard() = HubBoard(); }
 // Put back by the shared board's restart(), before the test program's own hook (this one is added first).
 inline const bool hooked = (host::onRestart(hubRestart), true);
 

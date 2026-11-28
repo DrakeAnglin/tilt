@@ -1012,17 +1012,12 @@ class FakeController:
             body = json.loads(data)
             self.bodies.append(body)
             cpub = base64.b64decode(body['pub'])
-            salt = None
-            if 'inv' in body:
-                salt = bytes.fromhex('00112233')
-                if body['inv'] != 'INV1' or body['mac'] != hmac.new(salt, cpub, hashlib.sha256).hexdigest():
-                    return 403, b'bad invite'
             dpub = self.priv.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
             shared = self.priv.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), cpub))
-            self.key = link_vectors.derive_key(shared, salt, cpub, dpub)
+            self.key = link_vectors.derive_key(shared, None, cpub, dpub)
             check = hmac.new(self.key, b'confirm', hashlib.sha256).hexdigest()[:16]
             r = {'pub': base64.b64encode(dpub).decode(), 'cid': self.cid.hex(), 'check': '0' * 16 if self.wrong_check else check,
-                 'owner': path == '/x/pair' and 'inv' not in body}
+                 'owner': path == '/x/pair'}
             if path == '/x/ask':
                 r.update(wait=1, code='4821')
             return 200, json.dumps(r).encode()
@@ -1047,7 +1042,7 @@ class FakeController:
 
 @unittest.skipUnless(blinds_client, "needs the 'cryptography' package")
 class BlindsClientTalks(unittest.TestCase):
-    """blinds_client.py against a fake controller: pairing, asking, joining, sealed commands and the command line."""
+    """blinds_client.py against a fake controller: pairing, asking, sealed commands and the command line."""
 
     def setUp(self):
         import shutil
@@ -1091,14 +1086,6 @@ class BlindsClientTalks(unittest.TestCase):
         said = self.quietly(blinds_client.main, ['ask', 'Den'])
         self.assertEqual(said, 'asked to join as Den: an owner lets it in (code 4821)\n')
         self.assertEqual(self.c.paths, ['/x/ask'])
-
-    def test_join_sends_the_invite_and_a_mac_the_controller_accepts(self):
-        self.assertEqual(self.quietly(blinds_client.main, ['join', 'INV1', '00112233', 'Guest']), 'paired as Guest\n')
-        self.assertEqual(self.c.bodies[0]['inv'], 'INV1')
-        self.assertEqual(blinds_client.load()['mac']['key'], self.c.key.hex())    # the salted key, on both ends
-        with self.assertRaises(SystemExit) as e:
-            blinds_client.main(['join', 'INV1', 'ffffffff'])
-        self.assertIn('403 bad invite', str(e.exception))
 
     def test_call_opens_the_answer(self):
         self.quietly(blinds_client.pair, 'Mac')
@@ -1154,7 +1141,7 @@ class BlindsClientTalks(unittest.TestCase):
             blinds_client.main(['get', '/api/s'])
         self.assertEqual(str(e.exception), 'refused: 500 busy')
         for args, said in [(['--ip'], '--ip needs a value'), (['get'], 'usage: blinds_client.py get'),
-                           (['join', 'x'], 'usage: blinds_client.py join'), (['fly'], 'unknown command "fly"')]:
+                           (['join', 'x'], 'unknown command "join"'), (['fly'], 'unknown command "fly"')]:
             with self.assertRaises(SystemExit) as e:
                 blinds_client.main(args)
             self.assertIn(said, str(e.exception))

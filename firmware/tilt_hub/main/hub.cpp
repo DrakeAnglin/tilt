@@ -102,6 +102,7 @@ using namespace chip::app::Clusters;
 #include "hub_update.h"                          // firmware updates
 #include "hub_pair.h"                            // the hub's people
 #include "hub_api.h"                             // what the app asks the hub
+static void cloudTask(void *) { for (uint32_t w = 5000;; w = cloudPass()) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(w)); }
 
 // ---- Thread: the hub's own network, made once and kept
 static void threadBegin() {

@@ -8,6 +8,7 @@
 #include "../main/tilter.h"
 #include "../main/wire.h"
 #include "../../tilt_hub/main/alert_rules.h"
+#include "sim_rod.h"
 #include <cstdio>
 #include <ctime>
 #include <fstream>
@@ -95,17 +96,14 @@ static void requestTests() {
     CHECK(s.log.empty() && r.started == 0, "hand, follow off: nobody follows"); }
   { RecMoves s; s.fol = true; s.cur[0] = 48; s.cur[2] = NAN; MoveResult r = moveRequest(moveAsk(FROM_HAND, 1, 50), s);
     CHECK(s.log == "n2:50 " && r.started == 1, "hand: the others follow, unless already there; gentle moves kept"); }
+  { MoveAsk a = moveAsk(FROM_APP, -1, 0); a.from = (MoveFrom)7;
+    CHECK(!movePicks(a, true, 0) && !movePicks(a, false, 2), "movePicks: a MoveFrom outside the four picks no blind"); }
 }
 
 // A simulated Tilter: a rod turned through gear play, an Angle that reads 3 degrees high while the motor runs, hard
 // stops, a PWM sensor's blind spot near its zero, and a hand that can turn the wand.
-struct SimTilter : Tilter {
+struct SimTilter : Tilter, Rod {   // the rod, gear play, speed, hard stops and motor direction: test/sim_rod.h
   uint32_t t = 0;
-  float rod = 290, gear = 290;  // the rod's true angle; where the motor side of the gear play is
-  float play = 5;               // gear play, degrees of rod turn
-  float degPerS = 2.5f;         // at full duty
-  int phys = 1;                 // +1: motor "forward" makes the angle rise
-  float lo = -1e9f, hi = 1e9f;  // hard stops (unwrapped degrees)
   float blindLo = -1, blindHi = -1;  // the sensor sees nothing while the rod is past blindLo or before blindHi (reads 0); -1 = never
   uint32_t wandAt = 0; float wandBy = 0;   // a hand turns the wand this much at this time
   uint32_t handAt = 0, handMs = 0; float handRate = 0;   // a hand turning the wand steadily (deg/s) for a while
@@ -116,7 +114,6 @@ struct SimTilter : Tilter {
   uint32_t motorAfterHand = 0;  // ms the motor ran once the hand started
   uint32_t dropAt = 0, dropMs = 0;   // the sensor gives nothing for a while (a dropout: Dining, 2026-11-25)
   ReadingJudge judge;           // the controller's own rule (logic.h) for what a reading at a rail is
-  float rodMin = 1e9f, rodMax = -1e9f;   // how far the rod went, either way
   int dir = 0, duty = 0;
   int8_t sign = 1;
   TiltMemory mem;
@@ -129,15 +126,8 @@ struct SimTilter : Tilter {
     if (wandAt && t >= wandAt) { rod += wandBy; gear += wandBy; wandAt = 0; }
     if (handMs && t >= handAt && t < handAt + handMs) { rod += handRate * dt / 1000.0f; gear += handRate * dt / 1000.0f; }
     if (handMs && t >= handAt && dir) motorAfterHand += dt;
-    gear += phys * dir * degPerS * duty / 100.0f * dt / 1000.0f;
-    if (gear > rod + play / 2) rod = gear - play / 2;
-    if (gear < rod - play / 2) rod = gear + play / 2;
-    if (rod > hi) rod = hi;
-    if (rod < lo) rod = lo;
-    gear = std::min(std::max(gear, rod - play / 2), rod + play / 2);
-    rodMin = std::min(rodMin, rod); rodMax = std::max(rodMax, rod);
+    turn(dir, duty, dt);
   }
-  float wrapped() { return fmodf(fmodf(rod, 360.0f) + 360.0f, 360.0f); }
   bool inBlind() { float a = wrapped(); return blindLo >= 0 && (a >= blindLo || a <= blindHi); }
   uint32_t ms() override { return t; }
   bool wake() override { return true; }
@@ -340,6 +330,25 @@ static void tilterTests() {
     CHECK(s.endMsg == "reached" && !s.last.stalled && near(t, 100, 5), "no reading at the sensor's zero is not a stall"); }
   { SimTilter s; s.rod = s.gear = 244; s.go(50);
     CHECK(s.endMsg == "already there" && s.dir == 0, "already there: the motor never runs"); }
+  { SimTilter s; s.degPerS = 15; s.lo = 250; s.spikeEvery = 3; s.spikeBy = 2;   // jitter at the stop (+-1.5 degrees)
+    Move m; moveFresh(m, MV_JOG, 0, s.t); m.jogDir = -1; m.pct = 100; m.seek = true; m.deadline = s.t + 30000;
+    uint32_t atStop = 0;
+    while (m.kind != MV_NONE && s.t < 40000) { s.step(10); moveTick(m, s, s.t); if (!atStop && s.rod <= 250.01f) atStop = s.t; }
+    CHECK(s.endMsg == "jog: stalled" && s.last.stalled && near(s.rod, 250, 0.01), "a seek with jitter at the stop: it ends \"jog: stalled\" at the stop");
+    CHECK(atStop && s.last.runMs >= atStop - 20 + SEEK_STALL_MS - 300, "a seek: not before it got there"); }
+  // Bad readings while the motor runs (away from the Target by 20 degrees): each time the move stops to look, the
+  // blind is where it should be, so it carries on; the fifth time it gives up.
+  { SimTilter s; s.glitchAt = 0; s.glitchMs = 1000000; s.glitchBy = 20; s.go(50);
+    CHECK(s.endMsg == "stopped: the sensor reads unsteadily" && s.last.looks == 5, "bad readings that send a move to look five times: it stops"); }
+  // The motor does nothing (degPerS 0) and a slow hand turns the wand away from the Target: farther both ways.
+  { SimTilter s; s.degPerS = 0; s.handAt = 0; s.handMs = 1000000; s.handRate = 6; s.go(50);
+    CHECK(s.endMsg == "stopped: it went the wrong way both ways" && s.last.flipped, "farther from the Target both ways: it stops and says so");
+    CHECK(s.sign == 1 && s.keeps == 0, "and the old motor direction is put back"); }
+  { SimTilter s; s.degPerS = 15; s.sign = 2; s.phys = -1;                 // stored +1, the motor turns it the other way
+    Move m; moveFresh(m, MV_JOG, 0, s.t); m.jogDir = 1; m.pct = 100; m.deadline = s.t + 1500;
+    while (m.kind != MV_NONE && s.t < 10000) { s.step(10); moveTick(m, s, s.t); }
+    CHECK(s.endMsg == "jog" && s.sign == -2 && s.keeps == 1 && s.log.find("motor direction learned (-1)") != std::string::npos,
+          "a jog of over 4 degrees against the stored direction: learned, kept once"); }
 }
 
 // Follow and the watch (handwatch.h), driven the way motionTick drives it: with no watch, an idle look at one blind
@@ -426,6 +435,19 @@ static void handWatchTests() {
     CHECK(s.follows == 0, "follow: the turn before the motor moved it is not followed"); }
   { HandWatch h; h.reading(0, NAN, 100, false, 100); h.reading(0, NAN, 200, false, 500);
     CHECK(h.tick(600).watchPort < 0 && std::isnan(h.ref[0]), "follow: a blind that cannot move is never watched"); }
+  { HandWatch h; h.reading(0, 0, 290, false, 1000);                // where the controller left it: tilt 0
+    h.marked(0, 2000);
+    CHECK(h.tick(2000).watchPort == 0 && std::isnan(h.ref[0]), "marked: the blind is watched, where it was left is not known");
+    h.tick(10000);                                                 // the watch ends
+    h.reading(0, 90, 209, false, 30000);                           // its next reading, far away, after Setup's quiet time
+    HandWatchNow n = h.tick(30000);
+    CHECK(n.watchPort < 0 && n.followFrom < 0 && near(h.ref[0], 90, 0.01), "marked: its next reading, however far, starts no follow"); }
+  { HandWatch h; h.reading(0, 0, 290, false, 1000); h.reading(1, 0, 290, false, 1000);
+    h.forget(0); h.forget(-1); h.forget(3);
+    h.reading(0, 90, 209, false, 2000);
+    CHECK(h.tick(2000).watchPort < 0 && near(h.ref[0], 90, 0.01), "forget: the next plain reading starts no watch");
+    h.reading(1, 90, 209, false, 2000);
+    CHECK(h.tick(2000).watchPort == 1, "forget of port -1 or 3: nothing (blind 2 still knows where it was left)"); }
 }
 
 // Settings that change under a running move (motion.h cfgApply), and the one Current tilt everyone is told.
@@ -826,37 +848,67 @@ int main() {
   std::string me = "aabbccddeeff0011", them = "1122334455667788";
   auto rule = [&](const char *path, bool owner, const std::string &cid) {
     const RouteRule *r = routeRule(path);
-    return r ? permitRule(r->who, owner, cid, me) : "not a command";
+    return r ? permitRule(r->who, owner, false, cid, me) : "not a command";
+  };
+  // The Tilt Hub's own key (a Guest, marked as the hub's): it may let in, remove and change the role of phones, and
+  // nothing else an Owner may do (ADR 0008).
+  auto hubRule = [&](const char *path, const std::string &cid) {
+    const RouteRule *r = routeRule(path);
+    return r ? permitRule(r->who, false, true, cid, me) : "not a command";
   };
   // permit() reads the cid from the whole query with the parser the handlers use (wire.h queryValue), so a Guest
   // cannot show one cid to the rule and another to the handler (#173 review M2).
   {
     const RouteRule *kn = routeRule("/api/keyname");
-    CHECK(kn && !permitQuery(kn->who, false, "cid=" + me + "&name=x", me), "a Guest renames itself");
-    CHECK(kn && permitQuery(kn->who, false, "cid=" + them + "&name=x", me), "a Guest may not rename another phone");
-    CHECK(kn && permitQuery(kn->who, false, "CID=" + me + "&cid=" + them + "&name=x", me), "a cid in other case is not this phone's: refused");
-    CHECK(kn && permitQuery(kn->who, false, "z&cid=" + them + "&cid=" + me + "&name=x", me), "a key with no value cannot hide the cid the handler reads: refused");
+    CHECK(kn && !permitQuery(kn->who, false, false, "cid=" + me + "&name=x", me), "a Guest renames itself");
+    CHECK(kn && permitQuery(kn->who, false, false, "cid=" + them + "&name=x", me), "a Guest may not rename another phone");
+    CHECK(kn && permitQuery(kn->who, false, false, "CID=" + me + "&cid=" + them + "&name=x", me), "a cid in other case is not this phone's: refused");
+    CHECK(kn && permitQuery(kn->who, false, false, "z&cid=" + them + "&cid=" + me + "&name=x", me), "a key with no value cannot hide the cid the handler reads: refused");
     CHECK(kn && queryValue("z&cid=" + them + "&cid=" + me, "cid") == them, "the handler reads the same first cid the rule refused");
-    CHECK(kn && !permitQuery(kn->who, true, "cid=" + them + "&name=x", me), "an Owner renames any phone");
+    CHECK(kn && !permitQuery(kn->who, true, false, "cid=" + them + "&name=x", me), "an Owner renames any phone");
   }
   {
     bool roles = routeRuleCount > 30, paths = true, once = true;
+    std::string keepers;
     for (int i = 0; i < routeRuleCount; i++) {
       Who w = routeRules[i].who;
-      if (w != OWNER && w != GUEST && w != SELF) roles = false;
+      if (w != OWNER && w != GUEST && w != SELF && w != KEEPER) roles = false;
+      if (w == KEEPER) keepers += routeRules[i].path + std::string(" ");
       if (strncmp(routeRules[i].path, "/api/", 5)) paths = false;
       for (int k = 0; k < i; k++) if (!strcmp(routeRules[i].path, routeRules[k].path)) once = false;
     }
     CHECK(roles, "every route has a role");
     CHECK(paths && once, "every route is an /api/ command, listed once");
+    CHECK(keepers == "/api/revoke /api/approve /api/makeowner ", "only the three people commands are KEEPER");
   }
+  CHECK(hubRule("/api/approve", them) == nullptr, "the hub's key may let a phone in");
+  CHECK(hubRule("/api/revoke", them) == nullptr, "the hub's key may remove one phone");
+  CHECK(hubRule("/api/makeowner", them) == nullptr, "the hub's key may change a phone's role");
+  CHECK(hubRule("/api/revoke", "all") != nullptr, "the hub's key may not remove every phone");
+  CHECK(hubRule("/api/makeowner", me) != nullptr && hubRule("/api/approve", me) != nullptr, "the hub's key may not change its own role");
+  {  // its own id spelled another way the handler's unhex still reads (#305 review M1): refused, as is any other spelling
+    std::string up = me;
+    for (char &ch : up) ch = (char)toupper((unsigned char)ch);
+    for (const std::string &c : {up, " " + me.substr(1), "+" + me.substr(1), me + " ", me.substr(0, 15), std::string("AABBCCDDEEFF0011")})
+      CHECK(hubRule("/api/makeowner", c) != nullptr, ("the hub's key: a cid not written as ids are (" + c + ") is refused").c_str());
+    CHECK(canonicalCid(them) && !canonicalCid("all") && !canonicalCid("") && !canonicalCid("1122334455667g88"), "the one spelling of an id: 16 lower-case hex");
+    CHECK(permitRule(KEEPER, true, false, up, me) == nullptr, "an Owner's phone is not held to it (the handler finds the phone either way)");
+  }
+  CHECK(permitRule(KEEPER, true, true, "all", me) != nullptr, "not even a hub key made an Owner may remove every phone");
+  CHECK(permitRule(KEEPER, true, false, "all", me) == nullptr, "an Owner's phone may remove every phone");
+  for (const char *p : {"/api/set", "/api/sched", "/api/mark", "/api/factory", "/api/hubkey", "/api/hubnet", "/api/restore", "/api/reset", "/api/otaopen"})
+    CHECK(hubRule(p, them) != nullptr, "the hub's key is refused an owner command");
+  for (int i = 0; i < routeRuleCount; i++) if (routeRules[i].who == OWNER) CHECK(hubRule(routeRules[i].path, them) != nullptr, routeRules[i].path);
+  CHECK(permitQuery(KEEPER, false, true, "cid=" + them + "&ok=1", me) == nullptr && permitQuery(KEEPER, false, true, "cid=all", me) != nullptr,
+        "the whole query: the hub's cid read as the handler reads it");
+  CHECK(rule("/api/approve", false, them) != nullptr, "a plain Guest (not the hub's key) may not let a phone in");
   for (const char *p : {"/api/s", "/api/cfg", "/api/go", "/api/stop", "/api/home", "/api/backup", "/api/keys", "/api/scenes", "/api/scene"})
     CHECK(rule(p, false, "") == nullptr, "a guest may see and move, and make Scenes");
   for (const char *p : {"/api/set", "/api/sched", "/api/mark", "/api/approve", "/api/revoke", "/api/makeowner", "/api/otaopen", "/api/hubjoin", "/api/hubnet", "/api/restore", "/api/factory", "/api/swapfw", "/api/homeopen", "/api/hubkey", "/api/reboot", "/api/reset"})
     CHECK(rule(p, false, "") != nullptr, "a guest is refused an owner command");
   {
     int guestOk = 0;
-    for (int i = 0; i < routeRuleCount; i++) if (permitRule(routeRules[i].who, false, "", me) == nullptr) guestOk++;
+    for (int i = 0; i < routeRuleCount; i++) if (permitRule(routeRules[i].who, false, false, "", me) == nullptr) guestOk++;
     CHECK(guestOk == 9, "a guest may send exactly the nine guest commands");
   }
   CHECK(rule("/api/keyname", false, me) == nullptr, "a guest may rename themself");
@@ -1001,6 +1053,18 @@ int main() {
   CHECK(!fixCfg.empty(), "wire/cfg.json is there");
   CHECK(cfgJson(FIX) == fixCfg, "/api/cfg matches wire/cfg.json byte for byte");
   if (cfgJson(FIX) != fixCfg) printf("  got: %s\n", cfgJson(FIX).c_str());
+  // The status push and the hello: the bodies the Tilt Hub takes apart (its reading tests use the same files, #275)
+  {
+    const WirePushBlind pb[3] = {{"Left", 0, 1, 42.3f, -50, 1, 0}, {"Middle", 1, 0, NAN, NAN, 0, 0}, {"Right", 0, 1, -100, NAN, 0, 2}};
+    const WirePush push = {"6055f9aabb0c", "Den \"Caf\xC3\xA9\"", "2.3.0", "a1b2c3d4", 7, 1, 64, 0, 1, SRC_USB, 1, 0, 3735928559u, 1, pb, 3};
+    std::string fixPush = readFile("wire/push.json");
+    CHECK(!fixPush.empty() && statusPushJson(push) == fixPush, "the status push matches wire/push.json byte for byte");
+    if (statusPushJson(push) != fixPush) printf("  got: %s\n", statusPushJson(push).c_str());
+    const WireHello hello = {"6055f9aabb0c", "Den \"Caf\xC3\xA9\"", "2.3.0", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "a1b2c3d4", 1, 0, 1, 1};
+    std::string fixHello = readFile("wire/hello.json");
+    CHECK(!fixHello.empty() && ctrlHelloJson(hello) == fixHello, "the hello matches wire/hello.json byte for byte");
+    if (ctrlHelloJson(hello) != fixHello) printf("  got: %s\n", ctrlHelloJson(hello).c_str());
+  }
   // /api/s, one blind each: a set-up PWM blind, a blind whose sensor was never burned to PWM ("an":1), an empty port,
   // and one not checked yet since a restart (no "an" until it has been seen)
   {
@@ -1113,6 +1177,18 @@ int main() {
   bad = hc; bad.iter = 999;
   CHECK(!homeCodeKeep(bad, sizeof bad), "too few iterations: make one");
   CHECK(manualCodeDashed("12345678901") == "1234-567-8901" && manualCodeDashed("123") == "123", "the manual code is dashed 4-3-4");
+  {
+    // A new code from random numbers (home_code.h draws them): 8 digits, a 12-bit discriminator, 1000 rounds.
+    HomeCode d = homeCodeDraft(4123456789u, 0xFABC);
+    CHECK(d.pin == 23456789 && d.disc == 0xABC, "a draft: the random number cut to 8 digits, the discriminator to 12 bits");
+    CHECK(d.magic == HOME_CODE_MAGIC && d.iter == 1000 && d.salt[0] == 0 && d.verifier[0] == 0, "a draft: the magic and 1000 rounds set, no salt yet");
+    CHECK(!setupPinValid(homeCodeDraft(300000000u, 1).pin) && !setupPinValid(homeCodeDraft(111111111u, 1).pin) &&
+          !setupPinValid(homeCodeDraft(212345678u, 1).pin), "a draft of 0, 11111111 or 12345678 is not allowed: the caller draws again");
+    CHECK(homeCodeAnswer("12345678901", "MT:Y.K90AFN00KA0648G00") == "{\"ok\":1,\"code\":\"1234-567-8901\",\"qr\":\"MT:Y.K90AFN00KA0648G00\"}",
+          "the answer for the app: the code dashed and the QR text");
+    CHECK(homeCodeAnswer("", "MT:Y.K90AFN00KA0648G00") == "{\"err\":\"no setup code\"}" && homeCodeAnswer("12345678901", "") == "{\"err\":\"no setup code\"}",
+          "an empty text: no setup code");
+  }
   {
     // The 144 bytes tools/device_identity.py writes for a hub (home_code_blob, the same hex in tools/test_tools.py):
     // the SDK test passcode and discriminator and its verifier, salt 00..1f. The firmware has to read them as written.

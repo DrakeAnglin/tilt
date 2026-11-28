@@ -5,7 +5,9 @@
 //   Apple Home's slider: 100 % open = slats level, 0 % = closed in the "Close" direction (cfg.closeUp).
 //   Matter counts the other way round ("percent closed", in hundredths): lift 0 = open, 10000 = closed.
 //
-// The moves, marks, stall rules and settings live in config.h, store.h, power.h and motion.h, on ardu.h.
+// The moves, marks, stall rules and settings live in config.h, store.h, power.h and motion.h, on ardu.h. One pass of
+// the blinds task, and what Matter is told, is blinds_pass.h; this file is the chip side: the Matter node, its
+// endpoints and callbacks, HomeChip, the task and the start order.
 #include <esp_err.h>
 #include <esp_log.h>
 #include <esp_pm.h>
@@ -27,20 +29,15 @@
 #include "ble.h"
 #include "home_code.h"
 #include "home_view.h"
-#include "hub_link.h"
+#include "hub_chip.h"
+#include "blinds_pass.h"
 #include <app/server/CommissioningWindowManager.h>
 
-static const char *TAG = "blinds";
-// 1 while this firmware is being developed over USB: never doze (the Mac suspends an idle USB port, the chip then
-// thinks the cable is gone, dozes, and its USB port stays off). Set to 0 for battery use.
-#define DEV_STAY_AWAKE 0
 using namespace esp_matter;
 using namespace esp_matter::attribute;
 using namespace esp_matter::endpoint;
 using namespace chip::app::Clusters;
 
-// The shown positions are refreshed (wand turned by hand?) for a few seconds every minute.
-bool uiActive() { return (lastWeb && millis() - lastWeb < 8000) || millis() % 60000 < 3500; }
 int homesPaired() { return chip::Server::GetInstance().GetFabricTable().FabricCount(); }
 void openHomeWindow()
 {
@@ -50,23 +47,16 @@ void openHomeWindow()
     }, 0);
 }
 
-int nEp = 0;
-uint16_t epId[PORTS];
-int epPort[PORTS];                       // which blind an endpoint stands for; -1 = all of them
-volatile int32_t pend[PORTS];            // a target that arrived from Matter, lift hundredths; -1 = none
-int lastLift[PORTS], lastOp[PORTS];
+uint16_t epId[PORTS];                            // the Matter endpoint of each Window covering (blinds_pass.h)
 bool selfUpd = false;
-esp_pm_lock_handle_t awake;
-
-float tiltOfLift(int lift) { return tiltOfHomeLift(lift, cfg.closeUp); }
 
 static esp_err_t attr_cb(attribute::callback_type_t type, uint16_t endpoint_id, uint32_t cluster_id, uint32_t attribute_id,
                          esp_matter_attr_val_t *val, void *priv_data)
 {
     if (type != PRE_UPDATE || selfUpd || cluster_id != WindowCovering::Id) return ESP_OK;
     if (attribute_id != WindowCovering::Attributes::TargetPositionLiftPercent100ths::Id) return ESP_OK;
-    if ((val->type == ESP_MATTER_VAL_TYPE_NULLABLE_UINT16 || val->type == ESP_MATTER_VAL_TYPE_UINT16) && homeLiftValid(val->val.u16))
-        for (int e = 0; e < nEp; e++) if (epId[e] == endpoint_id) { pend[e] = val->val.u16; pokeBlinds(); }
+    if (val->type == ESP_MATTER_VAL_TYPE_NULLABLE_UINT16 || val->type == ESP_MATTER_VAL_TYPE_UINT16)
+        for (int e = 0; e < pass.nEp; e++) if (epId[e] == endpoint_id) homeAsk(e, val->val.u16);
     return ESP_OK;
 }
 static esp_err_t ident_cb(identification::callback_type_t, uint16_t, uint8_t, uint8_t, void *) { return ESP_OK; }
@@ -77,98 +67,50 @@ static void event_cb(const ChipDeviceEvent *ev, intptr_t)
 }
 
 // Hand a value to Matter without waiting for it: the blinds task must never stall while a motor runs.
-struct Upd { uint16_t ep; uint32_t attr; esp_matter_attr_val_t v; };
-void setAttr(int e, uint32_t attr, esp_matter_attr_val_t v)
+struct Upd { uint16_t ep; uint32_t cluster, attr; esp_matter_attr_val_t v; bool self; };
+static void setAttr(int e, uint32_t cluster, uint32_t attr, esp_matter_attr_val_t v, bool self)
 {
-    Upd *u = new Upd{epId[e], attr, v};
+    Upd *u = new Upd{epId[e], cluster, attr, v, self};
     chip::DeviceLayer::PlatformMgr().ScheduleWork([](intptr_t a) {
         Upd *u = (Upd *)a;
-        selfUpd = true;                          // our own report, not a command from a home
-        attribute::update(u->ep, WindowCovering::Id, u->attr, &u->v);
-        selfUpd = false;
+        if (u->self) selfUpd = true;             // our own report, not a command from a home
+        attribute::update(u->ep, u->cluster, u->attr, &u->v);
+        if (u->self) selfUpd = false;
         delete u;
     }, (intptr_t)u);
 }
+// What blinds_pass.h tells Matter, for Window covering e.
+struct EspHomeChip : HomeChip {
+    void tilt(int e, int lift) override
+    {
+        setAttr(e, WindowCovering::Id, WindowCovering::Attributes::CurrentPositionLiftPercent100ths::Id, esp_matter_nullable_uint16(nullable<uint16_t>((uint16_t)lift)), true);
+    }
+    void target(int e, int lift) override
+    {
+        setAttr(e, WindowCovering::Id, WindowCovering::Attributes::TargetPositionLiftPercent100ths::Id, esp_matter_nullable_uint16(nullable<uint16_t>((uint16_t)lift)), true);
+    }
+    void moving(int e, uint8_t opBits) override
+    {
+        setAttr(e, WindowCovering::Id, WindowCovering::Attributes::OperationalStatus::Id, esp_matter_bitmap8(opBits), true);
+    }
+    void battery(int e, uint8_t halfPercents, uint8_t level) override
+    {
+        setAttr(e, PowerSource::Id, PowerSource::Attributes::BatPercentRemaining::Id, esp_matter_nullable_uint8(nullable<uint8_t>(halfPercents)), false);
+        setAttr(e, PowerSource::Id, PowerSource::Attributes::BatChargeLevel::Id, esp_matter_enum8(level), false);
+    }
+};
+HomeChip &homeChip() { static EspHomeChip c; return c; }
+
 TaskHandle_t blindsTaskH = nullptr;
 void pokeBlinds() { if (blindsTaskH) xTaskNotifyGive(blindsTaskH); }
 
-// Tell Matter where the blinds are. Lift = how far closed, whichever way the slats are closed.
-void reportBattery()                           // every few minutes
-{
-    static int lastPct = -1, lastLvl = -1;
-    int pct = battPercent(vbatRest), lvl = homeChargeLevel(pct);
-    if (pct == lastPct && lvl == lastLvl) return;
-    lastPct = pct; lastLvl = lvl;
-    for (int e = 0; e < nEp; e++) {
-        Upd *a = new Upd{epId[e], PowerSource::Attributes::BatPercentRemaining::Id, esp_matter_nullable_uint8(nullable<uint8_t>(homeBatPercent(pct)))};
-        Upd *b = new Upd{epId[e], PowerSource::Attributes::BatChargeLevel::Id, esp_matter_enum8((uint8_t)lvl)};
-        for (Upd *u : {a, b})
-            chip::DeviceLayer::PlatformMgr().ScheduleWork([](intptr_t x) { Upd *u = (Upd *)x; attribute::update(u->ep, PowerSource::Id, u->attr, &u->v); delete u; }, (intptr_t)u);
-    }
-}
-void report(bool force)
-{
-    for (int e = 0; e < nEp; e++) {
-        BlindNow b[PORTS];
-        int n = 0;
-        for (int p = 0; p < PORTS; p++) {
-            BlindReport r = blindNow(p);         // the same answer the app and the hub get
-            if ((epPort[e] < 0 || epPort[e] == p) && r.movable) b[n++] = {r.tilt, r.busy, r.target};
-        }
-        HomeView v = homeViewOf(b, n);
-        HomeSend s = homeSendOf(v, force, lastLift[e], lastOp[e]);
-        if (s.lift) {
-            lastLift[e] = v.lift;
-            setAttr(e, WindowCovering::Attributes::CurrentPositionLiftPercent100ths::Id, esp_matter_nullable_uint16(nullable<uint16_t>((uint16_t)v.lift)));
-            if (s.target) setAttr(e, WindowCovering::Attributes::TargetPositionLiftPercent100ths::Id, esp_matter_nullable_uint16(nullable<uint16_t>((uint16_t)v.lift)));
-        }
-        if (s.op) {
-            lastOp[e] = v.op;
-            setAttr(e, WindowCovering::Attributes::OperationalStatus::Id, esp_matter_bitmap8(s.opBits));
-        }
-    }
-}
-
 void blindsTask(void *)
 {
-    uint32_t lastP = 0, lastR = 0;
-    bool was = false, held = true;
-    uint32_t lastW = 0;
     for (;;) {
         xSemaphoreTake(mx, portMAX_DELAY);
-        uint32_t now = millis();
-        if (now - lastP >= 200) { lastP = now; powerSample(); }
-        if (now - lastW >= 1000) { lastW = now; webTick(); }
-        static uint32_t lastB = 0;
-        if (now - lastB >= 300000 || !lastB) { lastB = now ? now : 1; reportBattery(); }
-        for (int e = 0; e < nEp; e++) {
-            int32_t v = pend[e];
-            if (v < 0) continue;
-            pend[e] = -1;
-            if (homeAskIsStop(moving(), v, lastLift[e])) { moveStop(); continue; }   // "stop" arrives as: go to where you are
-            int started = moveBlinds(moveAsk(FROM_HOME, epPort[e], tiltOfLift(v))).started;   // (ends a gentle move too)
-            ::event("Home: %d %% closed (%d blind%s)", (int)v / 100, started, started == 1 ? "" : "s");
-        }
-        if (!held) { esp_pm_lock_acquire(awake); held = true; }      // no dozing while a sensor or motor is on
-        motionTick();
-        bool busy = moving() || bs[0].queued || bs[1].queued || bs[2].queued;
-        // Dozing switches the chip's USB port off (no logs, no flashing). So: stay awake for the first minute after
-        // every start, and for as long as a computer is connected by USB.
-        // With nothing to do, the chip dozes between check-ins with the hub (USB charger and solar too; Home and the
-        // web app still reach it). It stays fully awake: while moving, for a minute after a start, while
-        // a computer is on its USB port, while someone uses the web app, or when asked to (/api/awake).
-        bool stay = DEV_STAY_AWAKE || busy || now < 60000 || usb_serial_jtag_is_connected() ||
-                    (lastWeb && now - lastWeb < 15000) || (int32_t)(keepAwakeUntil - now) > 0 || hubOtaBusy();
-        if (!stay && held) { esp_pm_lock_release(awake); held = false; }
-        static uint32_t lastS = 0;
-        if (now - lastS >= 10000) {   // a status line for whoever is watching the USB log
-            lastS = now;
-            ESP_LOGI(TAG, "battery %.2f V  rail %.2f V  input %.2f V | 1: %s %.0f mV %.1f deg tilt %.0f | 2: %s %.0f mV | 3: %s %.0f mV", vbatRest, vdd, vin,
-                     bs[0].present ? "plugged" : "empty", bs[0].mv, bs[0].ang, bs[0].tilt, bs[1].present ? "plugged" : "empty", bs[1].mv, bs[2].present ? "plugged" : "empty", bs[2].mv);
-        }
-        if (busy != was || now - lastR >= (busy ? 1000u : 5000u)) { lastR = now; report(busy != was); was = busy; }
+        uint32_t wait = blindsPass();
         xSemaphoreGive(mx);
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(busy ? 2 : stay ? 20 : 500));   // a command or a web request wakes it at once
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait));   // a command or a web request wakes it at once
     }
 }
 
@@ -183,8 +125,8 @@ extern "C" void app_main()
     esp_pm_config_t pm = {.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ, .min_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ, .light_sleep_enable = true};
     esp_pm_configure(&pm);
 #endif
-    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "blinds", &awake);
-    esp_pm_lock_acquire(awake);                  // released by blindsTask (see there)
+    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "blinds", &awakeLock);
+    esp_pm_lock_acquire(awakeLock);              // released by blindsPass (see there)
 
     adcBegin();
     storeBegin();                                // 3. settings, counters (this start counted), Home layout, battery history
@@ -204,9 +146,8 @@ extern "C" void app_main()
     // (With one covering for all, hidden takes effect at once: report() uses only movable blinds.) Nobody sees these
     // endpoints on a Tilt Hub: the hub makes Apple Home's tiles from this controller's status (sep and h in
     // hubStatusJson, hub_link.h) and remakes them at once.
-    for (int i = 0; i < PORTS; i++) {
-        pend[i] = -1; lastLift[i] = -1; lastOp[i] = -1;
-        if (hkSeparate ? cfg.b[i].hidden : i > 0) continue;       // one covering for all, or one per blind that is shown
+    int coverings = passBegin();                 // which blinds get a Window covering (blinds_pass.h)
+    for (int e = 0; e < coverings; e++) {
         window_covering::config_t wc((uint8_t)WindowCovering::EndProductType::kInteriorBlind);
         wc.window_covering.type = (uint8_t)WindowCovering::Type::kTiltBlindLiftAndTilt;
         wc.window_covering.feature_flags = cluster::window_covering::feature::lift::get_id() |
@@ -224,9 +165,7 @@ extern "C" void app_main()
             cluster_t *pc = cluster::get(ep, PowerSource::Id);
             if (pc) cluster::power_source::attribute::create_bat_percent_remaining(pc, nullable<uint8_t>(homeBatPercent(battPercent(vbatRest))), nullable<uint8_t>((uint8_t)0), nullable<uint8_t>((uint8_t)200));
         }
-        epId[nEp] = endpoint::get_id(ep);
-        epPort[nEp] = hkSeparate ? i : -1;
-        nEp++;
+        epId[e] = endpoint::get_id(ep);
     }
 
     esp_openthread_platform_config_t config = {
@@ -242,6 +181,6 @@ extern "C" void app_main()
 
     webBegin();                                  // 12. the temperature sensor
     hubBegin();                                  // 12b. the Tilt Hub link (Thread build)
-    ::event("start %s (%s), battery %.2f V, input %.2f V, %d covering%s for Home", FW_VERSION, resetReason(), vbatRest, vin, nEp, nEp == 1 ? "" : "s");
+    ::event("start %s (%s), battery %.2f V, input %.2f V, %d covering%s for Home", FW_VERSION, resetReason(), vbatRest, vin, coverings, coverings == 1 ? "" : "s");
     xTaskCreate(blindsTask, "blinds", 6144, NULL, 5, &blindsTaskH);   // 13. the blinds task
 }

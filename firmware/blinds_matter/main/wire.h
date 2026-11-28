@@ -89,6 +89,39 @@ inline std::string cfgJson(const WireCfg &c) {
   return j;
 }
 
+// ---- the two bodies the Tilt Hub takes apart (test/wire/push.json and hello.json; the hub's reading tests: #275)
+// The status push (hub_link.h hubStatusJson): what the hub needs to show the blinds in Apple Home, whole numbers so it
+// only changes when a blind really moves. bn: the start count; sep: one covering per blind; low: under the Motor
+// cut-off; chg: on input power; src: Power source (logic.h); mv: the first blind moving (-1 none); cv: the backup's
+// checksum (the hub fetches a new backup when it changes); own: owned. Per blind: n name, h hidden, ok movable,
+// t Current tilt, g Target, m moving, st stalls since this start (for the hub's alerts).
+struct WirePushBlind { const char *name; int hid, ok; float tilt, tgt; int mov; unsigned st; };
+struct WirePush {
+  const char *id, *name, *fw, *boot; uint32_t bn; int sep, pct, low, chg, src, closeUp, mv; uint32_t cv; int own;
+  const WirePushBlind *b; int ports;
+};
+inline std::string statusPushJson(const WirePush &p) {
+  std::string j;                              // two parts and one per blind: each must fit ap's buffer
+  ap(j, "{\"id\":\"%s\",\"name\":%s,\"fw\":\"%s\",\"boot\":\"%s\",\"bn\":%lu", p.id, jq(p.name).c_str(), p.fw, p.boot, (unsigned long)p.bn);
+  ap(j, ",\"sep\":%d,\"pct\":%d,\"low\":%d,\"chg\":%d,\"src\":%d,\"closeUp\":%d,\"mv\":%d,\"cv\":%lu,\"own\":%d,\"b\":[", p.sep, p.pct, p.low, p.chg, p.src,
+     p.closeUp, p.mv, (unsigned long)p.cv, p.own);
+  for (int i = 0; i < p.ports; i++) {
+    const WirePushBlind &b = p.b[i];
+    ap(j, "%s{\"n\":%s,\"h\":%d,\"ok\":%d,\"t\":%s,\"g\":%s,\"m\":%d,\"st\":%u}", i ? "," : "", jq(b.name).c_str(), b.hid, b.ok, jn(b.tilt, 0).c_str(),
+       jn(b.tgt, 0).c_str(), b.mov, b.st);
+  }
+  return j + "]}";
+}
+// The controller's hello (web.h helloJson), read by the hub (ctrl_link.h, hub_ctrl.h) and the app (Secure.swift
+// Hello). img: the running firmware's SHA-256, so an update can be a patch made from exactly it.
+struct WireHello { const char *id, *name, *fw, *img, *boot; int owned, home, hub, proto; };
+inline std::string ctrlHelloJson(const WireHello &h) {
+  std::string j;                              // two parts: each must fit ap's buffer
+  ap(j, "{\"id\":\"%s\",\"name\":%s,\"fw\":\"%s\"", h.id, jq(h.name).c_str(), h.fw);
+  ap(j, ",\"img\":\"%s\",\"boot\":\"%s\",\"owned\":%d,\"home\":%d,\"net\":\"thread\",\"hub\":%d,\"proto\":%d}", h.img, h.boot, h.owned, h.home, h.hub, h.proto);
+  return j;
+}
+
 // ---- one blind in the status the app polls (/api/s: web.h hState; the keys are listed there). pwm: the port's sensor
 // sends PWM (seen now or last time). "an":1 is sent only for a sensor on the analog fallback (sensorAnalogRule):
 // a PWM or empty port has no "an", the same as older firmware, and older apps ignore it.

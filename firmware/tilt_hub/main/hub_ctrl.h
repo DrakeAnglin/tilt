@@ -40,8 +40,6 @@ static int ask(int c, char type, const std::string &payload, std::string &ans, u
 }
 
 // ---- the hub's own key for each controller (it moves blinds like a phone would)
-#include "cloud.h"                               // alertRaise: push alerts through iCloud
-#include "alert_rules.h"                         // when to send them
 // The link key for the proofs on messages between the hub and a controller that has let the hub in (and been told
 // which key is the hub's). False when there is none. Protocol: blinds_matter/main/tilt_link.h.
 static bool linkOf(int c, uint8_t link[32]) { return ctrls[c].s.keyState == KEY_IN && linkKey(ctrls[c].s.key, link); }
