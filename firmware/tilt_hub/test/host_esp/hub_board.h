@@ -1,7 +1,7 @@
 // What the Tilt Hub adds to the host board (firmware/blinds_matter/test/host_esp/host_board.h): the headers in this
 // folder are the SDK ones only the hub includes (lwip/sockets.h: the UDP socket to the controllers; esp_tls.h, esp_crt_bundle.h, esp_heap_caps.h for push
 // alerts: main/cloud.h; mdns.h and bootloader_random.h for main/hub_matter.h; esp_partition.h, esp_ota_ops.h,
-// esp_app_desc.h and esp_http_server.h for main/hub_update.h), and their state is here. Matter,
+// esp_app_desc.h and esp_http_server.h for main/hub_update.h; esp_wifi.h for main/hub_care.h), and their state is here. Matter,
 // OpenThread and the Bluetooth scan are not stood in for: each is behind the hub's own seam (hub_matter.h MatterChip,
 // hub_care.h ThreadChip and BleChip), faked in the test program. Random bytes, the MAC and the free memory (heapFree, heapMin) are the shared board's.
 // This folder comes first on the include path of firmware/tilt_hub/test/hub_board_test.cpp. Tests only.
@@ -22,6 +22,8 @@
 //                  another task does meanwhile). No socket is ever opened
 //   memory         setLargestBlock: the largest free block (esp_heap_caps.h); watchStarts / watchStops: how many
 //                  times the low-point watch was started and stopped
+//   Wi-Fi          aps: the networks a scan finds (esp_wifi.h); scanFails: a scan does not start; scanHidden: the
+//                  last scan asked for hidden networks; wifiDisconnects / wifiConnects: how many times each was asked
 // A restart puts all of these back. The chip's own, which a restart keeps:
 //   the spare slot spare(): its bytes (esp_partition.h: erased bytes are 0xFF), and how many writes and erases it
 //                  had; wipeSpare() erases it and puts the counts back
@@ -51,6 +53,7 @@ struct TlsRequest { std::string host; int port = 0; std::string text; size_t rea
 
 struct Dgram { sockaddr_in6 peer = {}; std::string bytes; };   // a datagram, and where it came from or went to
 struct Service { int port = 0; std::map<std::string, std::string> txt; int adds = 0, sets = 0; };   // on Bonjour (mdns.h)
+struct WifiAp { std::string ssid; int channel = 1, rssi = -50; };   // a Wi-Fi network in range (esp_wifi.h)
 
 struct HubBoard {
   std::map<std::string, Service> services;
@@ -65,6 +68,9 @@ struct HubBoard {
   size_t largestBlock = 100000;
   int watchStarts = 0, watchStops = 0;
   int open = 0;                                  // connections made and not destroyed
+  std::vector<WifiAp> aps;                       // the Wi-Fi networks in range (esp_wifi.h)
+  bool scanFails = false, scanHidden = false;    // a Wi-Fi scan does not start; the last one asked for hidden ones
+  int wifiDisconnects = 0, wifiConnects = 0;
 };
 inline HubBoard &hubBoard() { static HubBoard b; return b; }
 

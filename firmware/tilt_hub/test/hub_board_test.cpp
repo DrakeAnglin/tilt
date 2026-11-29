@@ -3275,6 +3275,24 @@ static void testNewNearby() {
   CHECK(newOnes[0].seen == 1, "heard at the start: time 1, not 0 (0 is none)");
 }
 
+// The care task's start (careFirst): no Wi-Fi 20 s after the start, the networks in range on the USB log.
+static void testCareFirst() {
+  firstStart();
+  careFirst();
+  CHECK(ms() == 20000 && hubhost::hubBoard().wifiDisconnects == 0 && hubhost::hubBoard().wifiConnects == 0, "Wi-Fi up after 20 s: nothing");
+  firstStart();
+  ipNow = "0.0.0.0";
+  for (int i = 0; i < 21; i++) hubhost::hubBoard().aps.push_back(hubhost::WifiAp{"net" + std::to_string(i), 1 + i % 11, -40 - i});
+  careFirst();
+  CHECK(hubhost::hubBoard().wifiDisconnects == 1 && hubhost::hubBoard().wifiConnects == 1 && hubhost::hubBoard().scanHidden, "no Wi-Fi: let go, a scan with hidden networks, joined again");
+  CHECK(host::lastLog() == "W hub:   'net19' channel 9 -59 dBm", "each network logged, the first 20");
+  firstStart();
+  ipNow = "0.0.0.0";
+  hubhost::hubBoard().scanFails = true;
+  careFirst();
+  CHECK(host::lastLog() == "W hub: no Wi-Fi, and the scan did not start" && hubhost::hubBoard().wifiConnects == 1, "a scan that does not start: logged, joined again");
+}
+
 int main(int argc, char **argv) {
   if (argc < 2) { printf("usage: hub_board_test <link.json>\n"); return 2; }
   host::onRestart(hubStartValues);
@@ -3354,6 +3372,7 @@ int main(int argc, char **argv) {
   testThreadAndScan();
   testCareControllers();
   testNewNearby();
+  testCareFirst();
   failed += host::takeFaults();
   printf("%d passed, %d failed\n", passed, failed);
   return failed ? 1 : 0;

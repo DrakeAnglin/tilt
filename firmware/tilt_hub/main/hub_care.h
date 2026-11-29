@@ -1,5 +1,5 @@
-// The Tilt Hub's slow housekeeping: settings backups of each controller, the care round (carePass, every few
-// seconds: hub.cpp careTask runs it), and new controllers nearby on Bluetooth. Part of hub.cpp. OpenThread and the
+// The Tilt Hub's slow housekeeping: settings backups of each controller, the care round (careFirst once, then
+// carePass every few seconds: hub.cpp careTask runs them), and new controllers nearby on Bluetooth. Part of hub.cpp. OpenThread and the
 // Bluetooth scan are behind two small seams (ThreadChip, BleChip): the chip's calls are in hub_chip_thread.h and
 // hub_chip_ble.h, the tests' fakes in test/hub_board_test.cpp. Every decision is here.
 #pragma once
@@ -18,6 +18,7 @@
 #include <esp_log.h>
 #include <esp_ota_ops.h>
 #include <esp_app_desc.h>
+#include <esp_wifi.h>
 #include <lwip/sockets.h>
 #include <mdns.h>
 #include <nvs.h>
@@ -118,6 +119,22 @@ static void helloTo(const uint8_t ext[8], uint32_t scope) {
   d.sin6_scope_id = scope;
   const char h[] = {'H', 0, 0};
   if (sendto(sock, h, 3, 0, (sockaddr *)&d, sizeof d) != 3) ESP_LOGW(TAG, "hello not sent (errno %d)", errno);
+}
+// The care task's start: 20 s after the hub starts, with no Wi-Fi yet, it shows what the hub can see (USB log).
+static void careFirst() {
+  vTaskDelay(pdMS_TO_TICKS(20000));
+  if (hubIp() != "0.0.0.0") return;
+  esp_wifi_disconnect();
+  wifi_scan_config_t sc = {};
+  sc.show_hidden = true;
+  if (esp_wifi_scan_start(&sc, true) == ESP_OK) {
+    uint16_t n = 20;
+    static wifi_ap_record_t aps[20];
+    esp_wifi_scan_get_ap_records(&n, aps);
+    ESP_LOGW(TAG, "no Wi-Fi: %d networks in range", n);
+    for (int i = 0; i < n; i++) ESP_LOGW(TAG, "  '%s' channel %d %d dBm", (const char *)aps[i].ssid, aps[i].primary, aps[i].rssi);
+  } else ESP_LOGW(TAG, "no Wi-Fi, and the scan did not start");
+  esp_wifi_connect();
 }
 // One care round: look after the hub's own new firmware, look for new controllers on Bluetooth, say hello on Thread,
 // ask to join any controller the hub has no key for, mark quiet ones not responding, back up changed settings. The
