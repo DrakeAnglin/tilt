@@ -169,6 +169,12 @@ void cfgDefaults() { cfgDefaultsOf(cfg); }
 void cfgSave() { nvs.putBytes("cfg", &cfg, sizeof cfg); }
 void syncSave() { nvs.putUChar("sync", syncMode); nvs.putUChar("par", parMode); }
 void tuneSave() { nvs.putBytes("tune", &tune, sizeof tune); }
+// The tune's four numbers, put in range by the one rule (logic.h tuneInRange).
+void tuneTake(TuneNums n) {
+  n = tuneInRange(n);
+  tune.graceMs = n.graceMs; tune.stallMs = n.stallMs; tune.stallDeg10 = n.stallDeg10; tune.moveMaxS = n.moveMaxS;
+}
+TuneNums tuneNums(const Tune &t) { return {t.graceMs, t.stallMs, t.stallDeg10, t.moveMaxS}; }
 void statsSave() { nvs.putBytes("stat", &stats, sizeof stats); }
 void histSave() { nvs.putBytes("bhist", battHist, sizeof battHist); }
 void storeBegin() {
@@ -182,6 +188,7 @@ void storeBegin() {
   parMode = nvs.getUChar("par", 1);
   hkSeparate = nvs.getUChar("hksep", 0);
   leadMax10 = nvs.getUChar("lmax", 80);
+  if (leadMaxInRange(leadMax10) != leadMax10) { leadMax10 = leadMaxInRange(leadMax10); nvs.putUChar("lmax", leadMax10); }
   if (nvs.getUChar("angv", 1) < 2) {             // marks made with the first angle scale (rail - 0.10 V): rescale once
     for (int i = 0; i < PORTS; i++) {
       float *m[3] = {&cfg.b[i].up, &cfg.b[i].open, &cfg.b[i].down};
@@ -191,7 +198,7 @@ void storeBegin() {
     nvs.putUChar("angv", 2);
   }
   Tune t;
-  if (nvs.getBytes("tune", &t, sizeof t) == sizeof t && t.magic == TUNE_MAGIC) tune = t;
+  if (nvs.getBytes("tune", &t, sizeof t) == sizeof t && t.magic == TUNE_MAGIC) tune = t;   // in range: schedBegin (storedInRange)
   if (nvs.getBytes("bhist", battHist, sizeof battHist) != sizeof battHist) memset(battHist, 0, sizeof battHist);
 #ifdef TILT_DEVLOG
   plogBegin();

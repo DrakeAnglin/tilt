@@ -150,6 +150,8 @@ esp_err_t hHubJoin(httpd_req_t *r) {
 }
 // ---- settings backup: everything a replacement needs to carry on (names, schedules, marks, place, tuning, switches).
 // Layout: "TB1" | sizes (3 x uint16) | settings (the old Wi-Fi fields cleared) | tune | schedule extras | sync par hksep pwm.
+// A restore puts every value in range on the way in (schedules.h storedInRange; the ranges: logic.h and wire.h
+// slotInRange) and refuses a bad place, so a damaged or hand-made blob cannot switch off the stall stop.
 // A Tilt Hub keeps a copy (it fetches it when "cv", the checksum in the status push, changes) for the app to restore.
 static std::string backupBlob() {
   Settings c = cfg;
@@ -190,12 +192,16 @@ esp_err_t hRestore(httpd_req_t *r) {
   static_assert(offsetof(Tune, magic) == 0 && sizeof(Tune::magic) == 2, "backupRefusal reads the tune magic first, 16-bit");
   const BackupLayout lay = {sizeof cfg, sizeof tune, sizeof sx, CFG_MAGIC, SX_MAGIC, offsetof(Settings, tz), sizeof cfg.tz, TUNE_MAGIC};
   if (const char *why = backupRefusal((const uint8_t *)in.data(), in.size(), lay)) { in.clear(); return fail(r, why); }
-  // Nothing above this line writes: a refused backup changes nothing.
-  const char *p = in.data() + 9;
+  const char *p = in.data() + 9;                 // each part into a copy first
   Settings c; memcpy(&c, p, sizeof c); p += sizeof c;
   Tune t; memcpy(&t, p, sizeof t); p += sizeof t;
+  SchedExtra x; memcpy(&x, p, sizeof x); p += sizeof x;
+  uint8_t sw[4]; memcpy(sw, p, sizeof sw);
+  if (!placeOk(x.lat, x.lon)) { in.clear(); return fail(r, "bad place"); }   // as the set path: a clamped place is a wrong place
+  // Nothing above this line writes: a refused backup changes nothing.
+  storedInRange(c, t, x, sw);                    // every number in range (schedules.h)
   SchedExtra was = sx;
-  memcpy(&sx, p, sizeof sx); p += sizeof sx;
+  sx = x;
   // The backup does not carry the Light trigger's latches: a slot that now holds another Schedule has not run today.
   bool lit = false;
   for (int i = 0; i < SCHEDS; i++)
@@ -206,8 +212,9 @@ esp_err_t hRestore(httpd_req_t *r) {
   { std::string n(c.name, strnlen(c.name, sizeof c.name)); strlcpy(c.name, keptName(n, sizeof c.name - 1).c_str(), sizeof c.name); }
   for (int i = 0; i < PORTS; i++) { std::string n(c.b[i].name, strnlen(c.b[i].name, sizeof c.b[i].name)); strlcpy(c.b[i].name, keptName(n, sizeof c.b[i].name - 1).c_str(), sizeof c.b[i].name); }
   cfgApply(c); tune = t;                         // a move on a blind whose Marks change is stopped first (motion.h)
-  syncMode = p[0]; parMode = p[1]; hkSeparate = p[2]; pwmSaved = p[3];
+  syncMode = sw[0]; parMode = sw[1]; hkSeparate = sw[2]; pwmSaved = sw[3];
   tuneSave(); sxSave(); syncSave(); nvs.putUChar("hksep", hkSeparate); nvs.putUChar("pwm", pwmSaved); nvs.putUChar("angv", 2);
+  hand.reset();                                  // Follow and Marks may have changed: no old wand turn is followed (ADR 0004)
   in.clear();
   event("settings restored from a backup");
   return ok(r);

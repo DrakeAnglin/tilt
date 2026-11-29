@@ -178,10 +178,29 @@ inline PowerSource powerSourceOf(bool powered, bool clockOk, uint32_t now, uint3
 // ---- time zone: the POSIX zone string Schedules run on (Settings.tz: cap bytes, its end included)
 // A zone a controller takes: at least 3 characters, and it fits the field.
 inline bool zoneOk(const char *tz, size_t cap) { size_t n = strlen(tz); return n >= 3 && n < cap; }
+// ---- value ranges: the one place for each. The app's set path (web.h hSet), a settings restore (hub_link.h hRestore)
+// and a start from flash (schedules.h storedInRange) all go through these, so the ranges cannot drift apart. A Schedule
+// slot's rule is wire.h slotInRange.
+// The stall tune (store.h Tune): grace 0-30000 ms, stall time 200-10000 ms, stall angle 1-100 tenths of a degree, the
+// longest move 5-600 s. stallDeg10 0 would never call a stall (stallCheck), so the floor of 1 keeps the stall stop on.
+struct TuneNums { int graceMs, stallMs, stallDeg10, moveMaxS; };
+inline TuneNums tuneInRange(TuneNums t) {
+  return {wireClamp(t.graceMs, 0, 30000), wireClamp(t.stallMs, 200, 10000), wireClamp(t.stallDeg10, 1, 100), wireClamp(t.moveMaxS, 5, 600)};
+}
+inline int leadMaxInRange(int v) { return wireClamp(v, 20, 250); }   // the most a blind may learn to stop early: 2..25 degrees
+inline int speedInRange(int v) { return wireClamp(v, 50, 100); }     // a blind's speed, percent
+inline int favInRange(int v) { return wireClamp(v, -100, 100); }     // a blind's favorite tilt
+// A place: "no place" (both NAN) or a real one (both finite, |lat| <= 90, |lon| <= 180).
+inline bool placeOk(double lat, double lon) {
+  if (std::isnan(lat) && std::isnan(lon)) return true;
+  return std::isfinite(lat) && std::isfinite(lon) && fabs(lat) <= 90 && fabs(lon) <= 180;
+}
 // ---- a settings backup (hub_link.h hRestore): "TB1", three uint16 sizes, then Settings, Tune, SchedExtra and 4 bytes.
 // The parts as this firmware has them. Settings and SchedExtra hold a 4-byte magic first, Tune a 2-byte one.
 struct BackupLayout { size_t settings, tune, sched; uint32_t settingsMagic, schedMagic; size_t tzAt, tzCap; uint16_t tuneMagic; };
 // Why this backup is refused, or nullptr when it may be taken. It only reads the blob: a refused backup changes nothing.
+// It checks the layout, the magics and the time zone; hRestore refuses a bad place (placeOk) and puts every number in
+// range (the rules above, through schedules.h storedInRange) on the way in.
 inline const char *backupRefusal(const uint8_t *b, size_t n, const BackupLayout &l) {
   if (n < 9 || memcmp(b, "TB1", 3)) return "not a Tilt backup";
   uint16_t sz[3];

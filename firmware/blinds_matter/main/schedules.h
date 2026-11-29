@@ -22,8 +22,48 @@ void sxSave() { nvs.putBytes("schx", &sx, sizeof sx); }
 struct LiteStore { uint32_t magic; LightLatch l[SCHEDS]; PanelWatch pw; } lite;
 const uint32_t LITE_MAGIC = 0x4C540001;
 void liteSave() { nvs.putBytes("lite", &lite, sizeof lite); }
+// ---- every stored value in range, with the same rules as the app's set path (logic.h, wire.h slotInRange). A settings
+// restore (hub_link.h hRestore) and a start (schedBegin) put what they take through this. sw: the four switch bytes
+// (Follow, par, hksep, the PWM ports). Marks, names, the time zone, the place and the unused old Wi-Fi fields are not
+// touched (a place is refused at a restore and dropped at a start: placeOk). True when anything changed.
+bool storedInRange(Settings &c, Tune &t, SchedExtra &x, uint8_t sw[4]) {
+  const Settings c0 = c;
+  const Tune t0 = t;
+  const SchedExtra x0 = x;
+  uint8_t sw0[4];
+  memcpy(sw0, sw, 4);
+  TuneNums n = tuneInRange(tuneNums(t));
+  t.graceMs = n.graceMs; t.stallMs = n.stallMs; t.stallDeg10 = n.stallDeg10; t.moveMaxS = n.moveMaxS;
+  for (int i = 0; i < PORTS; i++) {
+    BlindCfg &b = c.b[i];
+    b.speed = speedInRange(b.speed);
+    b.fav = favInRange(b.fav);
+    b.hidden = b.hidden ? 1 : 0;
+    b.motSign = b.motSign ? wireClamp(b.motSign, -2, 2) : 1;     // +-1 assumed, +-2 seen; 0 is no direction: the default
+  }
+  for (int i = 0; i < SCHEDS; i++) {
+    Sched &s = c.sched[i];
+    SchedX &e = x.x[i];
+    WireSlot w = slotInRange({s.on, s.days, s.mask, s.minute, s.tilt, e.kind, e.off, e.ramp, e.gid, 0, 0}, PORTS);
+    s.on = w.on; s.days = w.days; s.mask = w.mask; s.minute = w.min; s.tilt = w.tilt;
+    e.kind = w.kind; e.off = w.off; e.ramp = w.ramp;
+  }
+  c.closeUp = c.closeUp ? 1 : 0;
+  for (int k = 0; k < 3; k++) sw[k] = sw[k] ? 1 : 0;
+  sw[3] &= (1 << PORTS) - 1;
+  return memcmp(&c, &c0, sizeof c) || memcmp(&t, &t0, sizeof t) || memcmp(&x, &x0, sizeof x) || memcmp(sw, sw0, 4);
+}
 void schedBegin() {                              // the Schedules' extra facts and place; the saved time zone
   if (nvs.getBytes("schx", &sx, sizeof sx) != sizeof sx || sx.magic != SX_MAGIC) { memset(&sx, 0, sizeof sx); sx.magic = SX_MAGIC; sx.lat = sx.lon = NAN; }
+  // What flash held, in range (it may be from a backup taken before these checks). The last load at a start: settings,
+  // tune and switches (storeBegin), the PWM ports (motionBegin) are in. Saved only when something changed.
+  uint8_t sw[4] = {syncMode, parMode, hkSeparate, pwmSaved};
+  bool fix = storedInRange(cfg, tune, sx, sw);
+  if (!placeOk(sx.lat, sx.lon)) { sx.lat = sx.lon = NAN; fix = true; }   // no place: Schedules that need one wait for it
+  if (fix) {
+    syncMode = sw[0]; parMode = sw[1]; hkSeparate = sw[2]; pwmSaved = sw[3];
+    cfgSave(); tuneSave(); sxSave(); syncSave(); nvs.putUChar("hksep", hkSeparate); nvs.putUChar("pwm", pwmSaved);
+  }
   if (nvs.getBytes("lite", &lite, sizeof lite) != sizeof lite || lite.magic != LITE_MAGIC) { memset(&lite, 0, sizeof lite); lite.magic = LITE_MAGIC; }
   for (int i = 0; i < SCHEDS; i++) lite.l[i].run = 0;       // a steady run does not carry over a restart
   lite.pw.darkRun = lite.pw.litRun = 0;

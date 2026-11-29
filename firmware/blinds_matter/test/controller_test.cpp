@@ -2702,7 +2702,7 @@ static void testSetRefusals() {
   SchedExtra sxBefore = sx;
   static const std::string longZone(44, 'A');
   struct { const char *k, *v, *why; } cases[] = {
-      {"loc", "41.8", "bad place"}, {"loc", "91,0", "bad place"}, {"loc", "0,181", "bad place"},
+      {"loc", "41.8", "bad place"}, {"loc", "91,0", "bad place"}, {"loc", "0,181", "bad place"}, {"loc", "nan,5", "bad place"},
       {"tz", "ab", "bad time zone"}, {"tz", longZone.c_str(), "bad time zone"},
       {"battMode", "1", "not in this version"}, {"checkin", "1", "not in this version"}, {"tx", "20", "not in this version"},
       {"b9.name", "X", "no such blind"}, {"b0.zzz", "1", "unknown setting"}, {"zzz", "1", "unknown setting"}};
@@ -4128,6 +4128,127 @@ static void testBackupRestore() {
   CHECK(!strcmp(cfg.name, "Caf\xC3\xA9 \"East\"") && strlen(cfg.b[1].name) == sizeof cfg.b[1].name - 1, "names kept as typed, every string ended");
 }
 
+// A restore keeps every value inside the ranges the app's set path allows (logic.h, wire.h slotInRange); a bad place
+// refuses the whole backup. F-5: a restored tune can never switch the stall stop off.
+static std::string hexOfStr(const std::string &s) { return hexOf((const uint8_t *)s.data(), (int)s.size()); }
+static std::string restoreOne(SimPhone &o, const std::string &blob) { return send(o, "/api/restore?o=0&end=1&d=" + hexOfStr(blob)).out; }
+static const size_t B_CFG = 9, B_TUNE = 9 + sizeof(Settings), B_SX = 9 + sizeof(Settings) + sizeof(Tune);
+static void testRestoreRanges() {
+  Room r;
+  roomStart(r);
+  std::string blob = strOf(jsonStr(send(r.o, "/api/backup").out, "d"));
+  Tune bad = tune;
+  bad.graceMs = 0xFFFF; bad.stallMs = 0; bad.stallDeg10 = 0; bad.moveMaxS = 0xFFFF;
+  std::string in = blob;
+  memcpy(&in[B_TUNE], &bad, sizeof bad);
+  CHECK(restoreOne(r.o, in) == OK, "a backup with the tune 65535 / 0 / 0 / 65535: taken");
+  CHECK(rawOf(send(r.o, "/api/dev").out, "tune") == "{\"grace\":30000,\"stall\":200,\"deg10\":1,\"max\":600,\"lead10\":80}",
+        "the status shows the tune held to its ranges: 30000 / 200 / 1 / 600");
+  // F-5: with that tune a held rod still stops on a stall, within the grace and the stall time.
+  uint32_t stalls = stats.stalls[0];
+  host::hold(0);
+  seenReset();
+  tiltTo(0, 50);
+  bool ended = endsBy(200000);
+  uint32_t ranFor = seen.offAt[0] - seen.onAt[0];
+  CHECK(ended && seen.offAt[0] && ranFor <= 30000u + 200u + 100u && stats.stalls[0] == stalls + 1 && is(bs[0].last, "blocked (stalled)"),
+        "then a move with the rod held: the motor off within grace plus stall time, a stall counted");
+  host::letGo(0);
+  motionRestart();
+  CHECK(tune.graceMs == 30000 && tune.stallMs == 200 && tune.stallDeg10 == 1 && tune.moveMaxS == 600, "and the same after a restart (saved in flash)");
+
+  // Blinds and a Schedule slot out of range: each brought into range.
+  Room q;
+  roomStart(q);
+  blob = strOf(jsonStr(send(q.o, "/api/backup").out, "d"));
+  Settings c;
+  memcpy(&c, &blob[B_CFG], sizeof c);
+  SchedExtra x;
+  memcpy(&x, &blob[B_SX], sizeof x);
+  c.b[0].speed = 0; c.b[1].speed = 255; c.b[0].fav = 127; c.b[1].fav = -128; c.b[0].hidden = 9; c.b[0].motSign = 0; c.b[1].motSign = 100; c.b[2].motSign = -100;
+  c.closeUp = 7;
+  c.sched[2] = {5, 0xFF, 0xFF, 65535, 127};
+  x.x[2] = {9, 255, 30000, 42};
+  in = blob;
+  memcpy(&in[B_CFG], &c, sizeof c);
+  memcpy(&in[B_SX], &x, sizeof x);
+  CHECK(restoreOne(q.o, in) == OK, "a backup with blinds and a slot out of range: taken");
+  std::string cj = send(q.o, "/api/cfg").out;
+  std::vector<std::string> b = items(rawOf(cj, "b")), sc = items(rawOf(cj, "sched"));
+  CHECK(b.size() == 3 && num(b[0], "speed") == 50 && num(b[1], "speed") == 100 && num(b[0], "fav") == 100 && num(b[1], "fav") == -100 && num(b[0], "hid") == 1,
+        "/api/cfg: speed 50 and 100, favorite 100 and -100, hidden 1");
+  CHECK(cfg.b[0].motSign == 1 && cfg.b[1].motSign == 2 && cfg.b[2].motSign == -2 && cfg.b[0].hidden == 1 && cfg.closeUp == 1 && num(cj, "closeUp") == 1,
+        "motor direction 0 to 1 (the default), 100 to 2, -100 to -2; closeUp 7 to 1");
+  CHECK(sc.size() == SCHEDS && num(sc[2], "on") == 1 && num(sc[2], "days") == 127 && num(sc[2], "mask") == 7 && num(sc[2], "min") == 1439 && num(sc[2], "tilt") == 100 &&
+            num(sc[2], "kind") == 4 && num(sc[2], "off") == 180 && num(sc[2], "ramp") == 60 && num(sc[2], "gid") == 42,
+        "/api/cfg: the slot at its limits, mask to the Ports, days to 7 bits, its gid kept");
+
+  // A bad place: the whole backup refused, nothing changed.
+  Settings c0 = cfg;
+  Tune t0 = tune;
+  SchedExtra x0 = sx;
+  uint8_t sw0[4] = {syncMode, parMode, hkSeparate, pwmSaved};
+  std::string f0 = flashNow();
+  bool all = true;
+  for (int k = 0; k < 2; k++) {
+    SchedExtra px;
+    memcpy(&px, &blob[B_SX], sizeof px);
+    if (k == 0) { px.lat = 91; px.lon = 0; } else { px.lat = 41.88f; px.lon = INFINITY; }
+    in = blob;
+    memcpy(&in[B_SX], &px, sizeof px);
+    in[in.size() - 4] = (char)(1 - syncMode);
+    all = restoreOne(q.o, in) == refused("bad place") && all;
+  }
+  uint8_t sw1[4] = {syncMode, parMode, hkSeparate, pwmSaved};
+  CHECK(all && !memcmp(&cfg, &c0, sizeof cfg) && !memcmp(&tune, &t0, sizeof tune) && !memcmp(&sx, &x0, sizeof sx) && !memcmp(sw0, sw1, 4) && flashNow() == f0,
+        "lat 91, an infinite lon: \"bad place\", and settings, tune, Schedules, switches and flash as before");
+
+  // The switch bytes: each to 0/1, the PWM ports to the Ports' bits. Every wand turn noted is forgotten.
+  in = blob;
+  in[in.size() - 4] = 7; in[in.size() - 3] = 9; in[in.size() - 2] = 3; in[in.size() - 1] = (char)0xFF;
+  lockedDo([] { hand.ref[0] = 12; hand.ref[1] = -30; hand.ref[2] = 0; });
+  CHECK(restoreOne(q.o, in) == OK && syncMode == 1 && parMode == 1 && hkSeparate == 1 && pwmSaved == 7, "switches 7, 9, 3, 255: Follow 1, par 1, hksep 1, PWM only the 3 Ports");
+  CHECK(num(send(q.o, "/api/cfg").out, "sync") == 1 && isnan(hand.ref[0]) && isnan(hand.ref[1]) && isnan(hand.ref[2]),
+        "Follow on after a restore: no old wand turn is followed");
+}
+
+// A start puts what flash holds in range too (a controller that took a bad backup before this check), and saves only
+// when something changed.
+static void testStartRanges() {
+  firstStart();
+  start();
+  const char *keys[] = {"tune", "lmax", "sync", "par", "hksep", "pwm", "schx"};
+  bool none = true;
+  for (const char *k : keys) none = none && !host::flashHas("blinds", k);
+  CHECK(none, "a normal start: nothing more written (no tune, lmax, switches or Schedule extras saved)");
+  Tune t = {TUNE_MAGIC, 0, 0, 0, 65535};
+  host::putFlashBlob("blinds", "tune", &t, sizeof t);
+  host::putFlashU8("blinds", "lmax", 5);
+  host::putFlashU8("blinds", "sync", 7);
+  host::putFlashU8("blinds", "pwm", 0xFF);
+  Settings c = cfg;
+  c.b[1].speed = 0;
+  host::putFlashBlob("blinds", "cfg", &c, sizeof c);
+  SchedExtra x = sx;
+  x.lat = 95; x.lon = 10; x.x[1].kind = 200;
+  host::putFlashBlob("blinds", "schx", &x, sizeof x);
+  host::setMilliVolts(PIN_VIN, 3300);
+  start(ESP_RST_POWERON, {}, true);
+  CHECK(tune.graceMs == 0 && tune.stallMs == 200 && tune.stallDeg10 == 1 && tune.moveMaxS == 600 && leadMax10 == 20, "a saved tune of 0 / 0 / 0 / 65535 and lmax 5: 0 / 200 / 1 / 600 and 20");
+  Tune ft;
+  std::vector<uint8_t> fb = host::flashBlob("blinds", "tune");
+  CHECK(fb.size() == sizeof ft && (memcpy(&ft, fb.data(), sizeof ft), ft.stallMs == 200 && ft.stallDeg10 == 1 && ft.moveMaxS == 600) &&
+            host::flashBlob("blinds", "lmax") == std::vector<uint8_t>{20},
+        "the repaired tune and lead limit in flash");
+  CHECK(syncMode == 1 && pwmSaved == 7 && cfg.b[1].speed == 50 && sx.x[1].kind == 4 && isnan(sx.lat) && isnan(sx.lon), "Follow 7 to 1, PWM to the Ports, speed 0 to 50, kind 200 to 4, a bad place to no place");
+  SchedExtra fx;
+  fb = host::flashBlob("blinds", "schx");
+  CHECK(fb.size() == sizeof fx && (memcpy(&fx, fb.data(), sizeof fx), isnan(fx.lat)) && host::flashBlob("blinds", "sync") == std::vector<uint8_t>{1} &&
+            host::flashBlob("blinds", "pwm") == std::vector<uint8_t>{7},
+        "and saved so");
+  unplugAll();
+}
+
 static void testFactory() {
   Linked l;
   linkStart(l);
@@ -4781,6 +4902,8 @@ int main(int argc, char **argv) {
   testHubNetwork();
   testHubKeyCommand();
   testBackupRestore();
+  testRestoreRanges();
+  testStartRanges();
   testFactory();
   testSwapFw();
   testLongAnswers();
