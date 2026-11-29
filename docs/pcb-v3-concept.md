@@ -33,7 +33,7 @@ A mock-up from the [fit study](#fit-study-the-board-in-the-box): the real board 
 | Reset | unplug the cell | a button behind a pin hole in the end wall |
 | One blind | same long board | cut the end section off: 34 mm shorter, and nothing on the board is left empty |
 | Charger or solar | cannot tell | one sense line on the jack: a steady 5 V is a charger |
-| Soldering | about 45 through-hole parts + a crimped harness | about 90 parts for three ports (about 60 for one). All have wire legs except six chips that are not made that way ([decision 1](#1-hand-soldered-with-ordinary-through-hole-parts)) |
+| Soldering | about 45 through-hole parts + a crimped harness | about 98 parts for three ports (about 68 for one). All have wire legs except nine small chips that are not made that way ([decision 1](#1-hand-soldered-with-ordinary-through-hole-parts)) |
 | Box | 157.4 × 51.8 × 23.0 mm | 137.8 × 51.8 × 23.0 mm, or 104.1 mm long for one blind. Same width and height; the rod groove is where the v2.2 box has it flat on the rail's floor, measured from the rail (on pads v3 keeps 1.8 mm under the rod's corners, v2.2 does not) |
 | Cost per board, 3 ports, no ESP or cell | about $21 | about $16–18 |
 
@@ -45,9 +45,10 @@ any maker's kit: 1/4 W resistors and ceramic capacitors with legs 5 mm apart. So
 the 6.8 Ω resistors, the 470 µF and the sockets.
 
 - **The resistors stand on end**, one leg bent over, legs 2.54 mm apart. Lying flat they would take twice the room.
-- **Six parts are surface-mount**, because they are not made with long legs: the charger (6 legs), the regulator
-  (5 legs), the three sensor switches (3 legs each) and the input switches (8 legs, 1.27 mm apart, the easiest of
-  the six). A fine tip, flux and tweezers. Their legs are 0.95 mm apart.
+- **Nine parts are surface-mount**, because they are not made with long legs: the charger (6 legs), the regulator
+  (5 legs), six small transistors of one kind (3 legs each: three sensor switches and the cell guard's three) and
+  the input switches (8 legs, 1.27 mm apart, the easiest). A fine tip, flux and tweezers. Their legs are 0.95 mm
+  apart.
 - **What it costs in size:** the box is 104.1 mm for one blind and 137.8 mm for three. With 0805 chips and USB-C
   (rev 5) it was 96.4 and 114.5 mm. v2.2 is 157.4 mm.
 - **Order:** the parts between the ESP's two sockets go on first and are tested before the sockets are soldered.
@@ -155,16 +156,20 @@ lies on v2.2, between a fixed contact (+) and a spring contact (−) soldered to
   On paper that holds; it is the first thing to prove with sample parts ([open items](#open-items-before-the-layout)).
 - The cell goes in from the floor side, through the board's cut-out, with the floor tray off. It needs no finger notch.
 - If the contacts fail their test, the fallback is the cell with a lead, as today.
-- **A cell put in backwards:** the board has a 4 A resettable fuse in the cell's + lead and a diode (1N5822) across the
-  board side of it. A backwards cell is shorted through the diode, and the fuse or the cell's own protection opens.
-  The chips see about −0.6 to −0.9 V for a moment instead of −4 V. That is still past their −0.3 V rating, and the
-  4 A fuse is slow, so this leans on the cell's own protection and has to pass a bench test before it is trusted.
-  **Simulated (`hardware/pcb/sim_v3_rest.py`): the line goes to −1.3 V at about 29 A** until the cell's protection
-  opens. That is worse than the estimate above and is an open fault of this design
-  ([#327](https://github.com/DrakeAnglin/tilt/issues/327)). A blocking transistor in the cell's line was tried in the
-  simulator and fails two ways (it costs too much voltage at a low cell, and with a charger plugged in it turns on
-  against a backwards cell). A printed gate in front of the + contact, so a flat end cannot touch it, is the next
-  thing to try.
+- **A cell put in backwards is cut off.** In the cell's + line, behind the fuse, are three small transistors
+  (AO3401A) side by side. They are on only while the cell's own terminal is positive: a 2N3904 watches that
+  terminal and holds them on; with a backwards cell it lets go and they are off. Because the cell's side decides,
+  a charger plugged in at the same time cannot turn them on.
+  Simulated (`hardware/pcb/sim_v3_rest.py`), at the transistors' tolerance corners:
+  - backwards cell: the battery line moves to −0.18 V with 0.9 mA flowing (the chips are rated −0.3 V);
+  - backwards cell with a charger in, or pushed in while a charger is in: the line stays at 0 V, 1.8 mA;
+  - right way round: the guard costs 0.03 to 0.08 V at 2 to 3 A, down to a 3.0 V cell;
+  - a cell whose own protection has opened: a 4.7 kΩ resistor past the transistors lets the charger wake it, and
+    the guard then comes on and it charges at 540 mA.
+  The guard adds 7 µA to the idle drain. A 1N5819 across the battery line catches the 1 mA that the wake resistor
+  passes from a backwards cell. The first design (a diode across the line, leaning on the cell's own protection)
+  let the line go to −1.3 V at 29 A in the same simulation, which is why it changed
+  ([#327](https://github.com/DrakeAnglin/tilt/issues/327)).
 - A thin printed gate in front of the + contact, which a button top passes and a flat end does not, may still be
   possible. It is tried with the sample parts, as an extra.
 - **A cell with a lead** (about 66 mm) lies in the same notch and plugs into a 2-pin JST-XH header on the same
@@ -261,7 +266,7 @@ The controller carries the reservoir for motor starts: the 470 µF on battery +.
 DC jack ── guard ── pass FET ──► IN  BQ21040  OUT ── BAT ──┬── 1 M / 1 M ─► GPIO3
  (5 V charger       (on at 5 V; holds 5.9 V   │   │              ├── 4 A fuse ── cell + contact / JST-XH
   or panels)         for panels; off above    │   └ 10 k sensor  │                      (cell −: GND)
-       (sense→GPIO0)  8.3 V at the jack)      │     by the cell  ├── 1N5822 to GND (backwards-cell diode), 470 µF
+       (sense→GPIO0)  8.3 V at the jack)      │     by the cell  ├── cell guard (3 × AO3401A, on only for a right-way cell), 470 µF
                                  status→GPIO8 ┘                  ├── RT9080 3.3 V ─► ESP 3V3 pin, sensor switches ×3
                                      + light                     │        ▲ reset button holds it off
                                                                  └── 1.1 A fuse ×3 ─► RJ12 pin 1
@@ -303,7 +308,8 @@ Numbers are from the datasheet named, read 2026-11-27. "Stock" parts are already
 | Cell contact + | Keystone **596** (button) | [catalog p. 11](https://www.keyelco.com/userAssets/file/M65p11.pdf), [holes p. 35](https://www.keyelco.com/userAssets/file/M65p35.pdf) | plate 9.1 × 11.4 mm, button 7.0 mm above the board; middle leg clipped |
 | Cell contact − | Keystone **590** (leaf) | same pages | leaf reaches 4.1 mm; spacing = cell + 2.3 mm; middle leg clipped. Force and resistance are not published: measured on samples |
 | Cell fuse | Bourns **MF-RG400** (radial) | [mfrg.pdf](https://www.bourns.com/docs/Product-Datasheets/mfrg.pdf) | holds 4 A (2.8 A at 60 °C), 16 V; 21 to 60 mΩ (60 after a trip; the aim was 50); 9.9 × 3.0 × 12.8 mm. The 3 A one (MF-RG300) is up to 98 mΩ, which would cost the 3.3 V line too much at a low cell |
-| Backwards-cell diode | **1N5822** (3 A Schottky) | onsemi 1N5820 series | to read at the schematic: surge rating |
+| Cell guard ×3 | Alpha & Omega **AO3401A** (SOT-23), with a **2N3904** | [AO3401A](https://www.aosmd.com/pdfs/datasheet/AO3401A.pdf) | 85 mΩ at 2.5 V drive each; threshold 0.5 to 1.3 V, so fully on down to a 3.0 V cell |
+| Battery line clamp | **1N5819** | stock | carries 1 mA at most here |
 | Input switches | Alpha & Omega **AO4805** (SOIC-8, two P-channel FETs) | [AO4805](https://www.aosmd.com/res/data_sheets/AO4805.pdf) | 30 V; gate ±25 V; 29 mΩ at 4.5 V drive (the sheet does not say whether that is typical or the most) |
 | Input regulator and cut-off ×2 | TI **TL431BILP** (TO-92, 0.5 %) | [tl431.pdf](https://www.ti.com/lit/ds/symlink/tl431.pdf) | one holds 5.91 V with 41.2 k / 30.1 k (1 %), one cuts off at 8.28 V with 69.8 k / 30.1 k |
 | Its transistor | **2N3906** (TO-92) | [onsemi](https://www.onsemi.com/pdf/datasheet/2n3906-d.pdf) | any small PNP |
@@ -319,8 +325,8 @@ Numbers are from the datasheet named, read 2026-11-27. "Stock" parts are already
 | Diodes, 470 µF, JST-XH header, sockets | 1N5819 and the rest | stock | as v2.2 |
 | Resistors, capacitors, lights | from the kits | | |
 
-To buy new for v3: the charger, regulator, three transistors, the input's AO4805, two TL431s and 2N3906, cell contacts, the two
-kinds of fuse, the 1N5822 and the 12 V zener, the 2 W resistors, DC jack, button, sensor, and a 5 V charger or a USB-to-barrel cable. The resistors and capacitors are kit parts, but for the 1 % ones (41.2 k, 69.8 k, two 30.1 k, 237 k) and the 10 and 22 µF ceramics. DigiKey's live stock was not checked. The 6.2 V zeners on hand are not used.
+To buy new for v3: the charger, regulator, three transistors, the input's AO4805, two TL431s and 2N3906, three more AO3401A and a 2N3904 for the cell guard, cell contacts, the two
+kinds of fuse, the 12 V zener, the 2 W resistors, DC jack, button, sensor, and a 5 V charger or a USB-to-barrel cable. The resistors and capacitors are kit parts, but for the 1 % ones (41.2 k, 69.8 k, two 30.1 k, 237 k) and the 10 and 22 µF ceramics. DigiKey's live stock was not checked. The 6.2 V zeners on hand are not used.
 
 ## Cost
 
@@ -365,9 +371,10 @@ board with US duty, which is why rev 4 was dropped.
 5. **Shorted EN line.** The 6.8 Ω resistor is rated 2 W (it carries about 1.6 W into a shorted cord), and the
    firmware switches a port off within a second when no sensor answers, and leaves it off after a restart during
    switch-on. Bench: short pin 5 to ground; the ESP stays up and the port is reported.
-6. **Bench test: a backwards cell.** The 4 A fuse and the 1N5822 with a charger and a regulator on the line (log the
-   diode's temperature): cell in
-   backwards with and without a charger. Nothing is damaged, and it works again with the cell turned round.
+6. **Bench test: a backwards cell.** The cell guard with a charger and a regulator on the line: a cell in
+   backwards with and without a charger, and pushed in backwards while the charger is in. The battery line stays
+   above −0.3 V (the simulation says −0.18 V), nothing warms, and it works again with the cell turned round.
+   Then a cell whose own protection has opened: the charger wakes it.
 7. **Bench tests: the rest.** Charging stops near 43 °C and near 5 °C, and with the sensor lead open; charging
    ends with the board's own load on; the 3.3 V line holds through radio bursts at a 3.5 V cell.
 8. **At layout:** keep to the fit study's places for everything that meets the box (jacks, the DC jack,
@@ -431,8 +438,8 @@ It is not a print file yet.
 | Check, both lengths | Result |
 |---|---|
 | Box | 137.8 mm (3 ports) or 104.1 mm (1 port) × 51.8 × 23.0 mm, on 2 mm pads. v2.2 is 157.4 mm long |
-| Every part has a place | 81 small parts (53 for one port) plus the connectors: none off the board, none overlapping, none too tall for the room above it |
-| Parts against each other, the floor tray and the housing | no collisions (121 bodies; 89 for one port) |
+| Every part has a place | 89 small parts (61 for one port) plus the connectors: none off the board, none overlapping, none too tall for the room above it |
+| Parts against each other, the floor tray and the housing | no collisions (129 bodies; 97 for one port) |
 | Nothing outside the box's outside shape | none |
 | Rod groove | the square rod's corners clear it by 1.8 mm with the box on its pads |
 | Tilting into the rail | goes in without spreading the rail's walls (the top bevel is 3.5 mm; v2.2 has 3.0) |
