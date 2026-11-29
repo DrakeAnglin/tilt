@@ -16,7 +16,8 @@
 #include "ctrl_link.h"                           // CtrlLink, KeyState
 const uint16_t HUB_PORT = 49100;
 const int MAX_CTRL = 4;                          // PORTS: logic.h
-static uint32_t ms() { return (uint32_t)(esp_timer_get_time() / 1000); }
+static uint32_t ms() { return (uint32_t)(esp_timer_get_time() / 1000); }   // plain ages; wraps every 49.7 days
+static uint64_t uptimeMs() { return (uint64_t)(esp_timer_get_time() / 1000); }   // timed windows (deadline.h): never wraps
 static int rng(void *, unsigned char *b, size_t n) { esp_fill_random(b, n); return 0; }
 static uint8_t htopic[16];                       // the hub's own alert topic: made and kept by keysBegin (hub_pair.h)
 

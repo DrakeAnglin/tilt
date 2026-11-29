@@ -37,7 +37,9 @@ Words like Blind, Tilter, Controller, Port and Marks are defined in [CONTEXT.md]
   and the hub's push alerts (no server of our own).
 - **Thread only, through a Tilt Hub** ([ADR 0003](adr/0003-thread-only-tilt-hub.md)). A sleeping Thread device uses
   about a tenth of the battery of Wi-Fi power save, and a tap reacts in about half a second. The hub is Apple Home's
-  Matter device for every blind, so no Apple Thread border router is needed.
+  Matter device for every blind, so no Apple Thread border router is needed. With the hub gone, a controller searches
+  for it less and less often, Thread off in between (every 1, 5, then 15 minutes at most: `hub_search.h`), so an
+  outage costs about the battery of a normal night.
 - **ESP32-C6 SuperMini.** Small (about 22.5 × 18 mm), Thread and Bluetooth (Bluetooth for first setup),
   enough pins for 3 ports. It plugs into sockets, so it can be swapped.
 - **Motor driver in each tilter.** The cord carries battery power and logic, not motor current switching at 20 kHz.

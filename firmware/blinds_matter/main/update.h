@@ -9,12 +9,13 @@
 #include <esp_image_format.h>
 #include <mbedtls/sha256.h>
 #include <mbedtls/ecdsa.h>
+#include "deadline.h"
 #include "fwkey.h"                               // FW_SIGN_PUB
 #include "motion.h"                              // stopAll, event, stats
 #include "sec.h"                                 // owned
 #include "api.h"                                 // Lock, ok, fail, restartSoon
 
-uint64_t otaWindow = 0;                          // uptimeMs until which a firmware upload is accepted (0: never opened)
+Deadline otaWindow;                              // a firmware upload is accepted while open (uptimeMs; deadline.h)
 bool otaPending = false;                         // this firmware is on trial (kept or dropped by webTick, /api/keep)
 static uint32_t appSize = 0;                     // this firmware's size, for the developer page
 void updateBegin() {                             // is this firmware on trial? how big is it?

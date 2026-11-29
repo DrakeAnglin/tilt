@@ -18,8 +18,8 @@ static int passed = 0, failed = 0;
 static bool same(const char *a, const char *b) { return (!a && !b) || (a && b && !strcmp(a, b)); }
 
 // ---- people
-static uint32_t fakeNow = 1000;
-static uint32_t fakeClock() { return fakeNow; }
+static uint64_t fakeNow = 1000;
+static uint64_t fakeClock() { return fakeNow; }
 static int saves = 0;
 static void countSave(const HubPeople &) { saves++; }
 
@@ -142,6 +142,18 @@ static void pairTests() {
     CHECK(p.pairGate(false, first, err) == 409 && same(err, "someone else is connecting to this hub: try again in a minute"), "claim: others wait within 60 s");
     fakeNow += 1;
     CHECK(p.pairGate(false, first, err) == 0 && !p.keys[s].used, "claim: expires after 60 s, the place goes"); }
+  // A claim left for 2^32 ms + 1 s: gone, not "someone else is connecting" (a 32-bit age read it as 1 s old).
+  { HubPeople p = fresh(); bool first; const char *err; int st;
+    uint8_t id[8], key[32] = {0}; idOf(7, id);
+    int s = p.pairPlace(false, st, err);
+    p.pairTake(s, false, true, id, key, "");
+    fakeNow += (1ULL << 32) + 1000;
+    CHECK(p.pairGate(false, first, err) == 0 && !p.keys[s].used, "a claim left for 2^32 ms + 1 s: expired, the place goes"); }
+  // A Join request 2^32 ms + 5 s after the last: not "try again in a few seconds".
+  { HubPeople p = fresh(); addIn(p, 1, true); bool first; const char *err;
+    CHECK(p.pairGate(true, first, err) == 0, "an ask");
+    fakeNow += (1ULL << 32) + 5000;
+    CHECK(p.pairGate(true, first, err) == 0, "an ask 2^32 ms + 5 s after the last: may go on"); }
   // The right code: the owner. Saved.
   { HubPeople p = fresh(); int st; const char *err; uint8_t id[8], key[32] = {0}; idOf(7, id);
     int s = p.pairPlace(false, st, err); p.pairTake(s, false, true, id, key, "Ann");
@@ -160,12 +172,16 @@ static void lockoutTests() {
     int s = p.pairPlace(false, st, err); p.pairTake(s, false, true, id, key, "x");
     CHECK(p.openFailed(s) && !p.keys[s].used, "wrong code: the place goes");
   }
-  CHECK(p.pinLockUntil && p.pinFails == 0, "five wrong codes: locked");
+  CHECK(p.pinLock.open(fakeNow) && p.pinFails == 0, "five wrong codes: locked");
   CHECK(p.pairGate(false, first, err) == 429 && same(err, "too many wrong codes: try again in a few minutes"), "locked: no connecting");
   fakeNow += 299999;
   CHECK(p.pairGate(false, first, err) == 429, "locked: still within 5 minutes");
-  fakeNow += 2;                                 // the end is marked odd: 300000 or 300001 ms
-  CHECK(p.pairGate(false, first, err) == 0, "locked: open again after 5 minutes");
+  fakeNow += 1;
+  CHECK(p.pairGate(false, first, err) == 0, "locked: open again at 5 minutes");
+  fakeNow += 1ULL << 31;
+  CHECK(p.pairGate(false, first, err) == 0, "the lock that ran out stays out 2^31 ms later");
+  fakeNow += 1ULL << 31;
+  CHECK(p.pairGate(false, first, err) == 0, "and 2^32 ms later");
   // Not a claim: a bad key is just refused.
   HubPeople q = fresh(); int s = addIn(q, 1, true);
   CHECK(!q.openFailed(s) && q.keys[s].used == HK_IN && q.pinFails == 0, "a phone that is in with a bad message stays");
@@ -173,7 +189,14 @@ static void lockoutTests() {
   HubPeople r = fresh();
   for (int n = 1; n <= 4; n++) { uint8_t id[8]; idOf(n, id); int t = r.pairPlace(false, st, err); r.pairTake(t, false, true, id, key, "x"); r.openFailed(t); }
   { uint8_t id[8]; idOf(9, id); int t = r.pairPlace(false, st, err); r.pairTake(t, false, true, id, key, "x"); r.opened(t, 1); }
-  CHECK(r.pinFails == 0 && !r.pinLockUntil, "the right code: wrong codes forgotten");
+  CHECK(r.pinFails == 0 && !r.pinLock.open(fakeNow), "the right code: wrong codes forgotten");
+  // Long uptime: a hub that never locked lets a first phone in.
+  for (uint64_t at : {1ULL << 31, 1ULL << 32}) {
+    fakeNow = at;
+    HubPeople n = fresh();
+    CHECK(n.pairGate(false, first, err) == 0 && first, at == 1ULL << 31 ? "never locked, 2^31 ms up: a first phone may connect" : "never locked, 2^32 ms up: a first phone may connect");
+  }
+  fakeNow = 1000;
 }
 
 static void waitingTests() {
@@ -186,6 +209,11 @@ static void waitingTests() {
   CHECK(p.pairPlace(true, st, err) < 0 && st == 429 && same(err, "two requests are waiting already. Try again later."), "a third waits for room");
   fakeNow += 600001;
   CHECK(p.pairPlace(true, st, err) == a, "after 10 minutes a new ask takes the oldest place");
+  { HubPeople q = fresh(); addIn(q, 1, true);
+    int c = addAsked(q, 2);
+    addAsked(q, 3);
+    fakeNow += (1ULL << 32) + 1000;
+    CHECK(q.pairPlace(true, st, err) == c, "two asks waiting for 2^32 ms + 1 s: a new ask takes an old place, not 429"); }
   saves = 0;
   p.forget(b);
   CHECK(!p.keys[b].used && saves == 1, "a waiting phone that leaves is forgotten");

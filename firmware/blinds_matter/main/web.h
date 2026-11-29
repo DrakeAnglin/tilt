@@ -178,17 +178,19 @@ esp_err_t hSet(httpd_req_t *r) {
     if (!c.name[0]) strlcpy(c.name, "Blinds", sizeof c.name);   // the default (store.h)
   }
   else if (k == "closeUp") c.closeUp = n ? 1 : 0;
-  else if (k == "loc") { float la = NAN, lo = NAN; if (sscanf(v.c_str(), "%f,%f", &la, &lo) != 2 || fabsf(la) > 90 || fabsf(lo) > 180) return fail(r, "bad place"); sx.lat = la; sx.lon = lo; sxSave(); }
+  else if (k == "loc") { float la = NAN, lo = NAN; if (sscanf(v.c_str(), "%f,%f", &la, &lo) != 2 || !placeOk(la, lo)) return fail(r, "bad place"); sx.lat = la; sx.lon = lo; sxSave(); }
   else if (k == "sync") { syncMode = n ? 1 : 0; syncSave(); hand.reset(); }   // start fresh: no following of old turns
   else if (k == "par") { parMode = n ? 1 : 0; syncSave(); }
   // Home layout: the restart is only for the controller's own Matter endpoints (made at a start, app_main.cpp). On a
   // Tilt Hub, Apple Home's tiles follow sep in the status at once, without it.
   else if (k == "hksep") { hkSeparate = n ? 1 : 0; nvs.putUChar("hksep", hkSeparate); restartSoon = true; }
-  else if (k == "tune.grace") { tune.graceMs = constrain(n, 0, 30000); tuneSave(); }
-  else if (k == "tune.stall") { tune.stallMs = constrain(n, 200, 10000); tuneSave(); }
-  else if (k == "tune.deg10") { tune.stallDeg10 = constrain(n, 1, 100); tuneSave(); }
-  else if (k == "tune.max") { tune.moveMaxS = constrain(n, 5, 600); tuneSave(); }
-  else if (k == "tune.lead10") { leadMax10 = constrain(n, 20, 250); nvs.putUChar("lmax", leadMax10); }   // 2..25 degrees
+  else if (k == "tune.grace" || k == "tune.stall" || k == "tune.deg10" || k == "tune.max") {   // ranges: logic.h tuneInRange
+    TuneNums t = tuneNums(tune);
+    (k == "tune.grace" ? t.graceMs : k == "tune.stall" ? t.stallMs : k == "tune.deg10" ? t.stallDeg10 : t.moveMaxS) = n;
+    tuneTake(t);
+    tuneSave();
+  }
+  else if (k == "tune.lead10") { leadMax10 = leadMaxInRange(n); nvs.putUChar("lmax", leadMax10); }   // 2..25 degrees
   else if (k == "battMode" || k == "checkin" || k == "tx") return fail(r, "not in this version");
   else if (k == "tz") {
     if (!zoneOk(v.c_str(), sizeof c.tz)) return fail(r, "bad time zone");
@@ -203,8 +205,8 @@ esp_err_t hSet(httpd_req_t *r) {
       strlcpy(b.name, keptName(v, sizeof b.name - 1).c_str(), sizeof b.name);
       if (!b.name[0]) snprintf(b.name, sizeof b.name, "Blind %d", p + 1);
     }
-    else if (f == "speed") b.speed = constrain(n, 50, 100);
-    else if (f == "fav") b.fav = constrain(n, -100, 100);
+    else if (f == "speed") b.speed = speedInRange(n);
+    else if (f == "fav") b.fav = favInRange(n);
     else if (f == "hid") b.hidden = n ? 1 : 0;   // own endpoint (one per blind): next start; Tilt Hub tiles: at once
     else if (f == "sign") b.motSign = n < 0 ? -1 : 1;   // a move on this blind is stopped first (cfgApply)
     else return fail(r, "unknown setting");
@@ -282,7 +284,7 @@ esp_err_t hTrace(httpd_req_t *r) {              // the recording of the last mov
   }
   return sendJson(r, j);
 }
-esp_err_t hAwake(httpd_req_t *r) { Lock l; keepAwakeUntil = millis() + (uint32_t)constrain(argi(r, "min"), 0, 720) * 60000; return ok(r); }
+esp_err_t hAwake(httpd_req_t *r) { Lock l; keepAwake.openFor(uptimeMs(), (uint64_t)constrain(argi(r, "min"), 0, 720) * 60000); return ok(r); }
 // Keep the firmware on trial: it is the one this controller starts from from now on (hKeep, and trialTick below).
 void trialKeep() {
   if (!otaPending) return;
@@ -324,7 +326,7 @@ esp_err_t hHomeOpen(httpd_req_t *r) {            // let Apple Home (or Alexa) ad
   openHomeWindow();
   return sendJson(r, homeCodeJson());
 }
-esp_err_t hOtaOpen(httpd_req_t *r) { Lock l; otaWindow = uptimeMs() + OTA_WINDOW_MS; event("firmware updates allowed for 5 minutes"); return ok(r); }
+esp_err_t hOtaOpen(httpd_req_t *r) { Lock l; otaWindow.openFor(uptimeMs(), OTA_WINDOW_MS); event("firmware updates allowed for 5 minutes"); return ok(r); }
 esp_err_t hHome(httpd_req_t *r);                // hub_link.h
 esp_err_t hHubJoin(httpd_req_t *r);
 esp_err_t hSwapFw(httpd_req_t *r);
@@ -405,10 +407,13 @@ static void devlogTick() {
   lastPl = nowMs ? nowMs : 1;
 }
 #endif
-static void powerTick() {                        // input power connected or gone: a line in the log
+static void powerTick() {                        // input power connected or gone: a line in the log (and a search wake)
   bool &wasPowered = webTicks.wasPowered;
   if (!webTicks.powerKnown) { webTicks.powerKnown = true; wasPowered = powered; }   // the first tick only takes it
-  if (wasPowered != powered) { wasPowered = powered; event(powered ? "input power connected (%.2f V)" : "on battery (%.2f V)", powered ? vin : vbatRest); }
+  if (wasPowered == powered) return;
+  wasPowered = powered;
+  event(powered ? "input power connected (%.2f V)" : "on battery (%.2f V)", powered ? vin : vbatRest);
+  if (powered) hubSearchWake();                  // a lost hub is looked for at once
 }
 static void restartTick() {                      // asked for (an update, a setting): motors off and held first
   if (restartSoon) restartNow(false, 600);

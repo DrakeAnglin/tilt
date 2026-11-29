@@ -12,6 +12,8 @@ The first part of this page is what a builder needs. [For developers](#for-devel
   when the controller's "separate tiles" setting (`hksep`) is on. Battery and "not responding" come with each tile.
 - **Controllers** run the Thread build of `blinds_matter` and join the hub's own Thread network as sleepy children
   (one check-in a second). They push their status to the hub only when something changes, and every 10 minutes.
+  When the hub is gone they search for it less and less often to save the battery, so after the hub restarts a
+  controller can take up to 15 minutes to come back (sooner after a turn of its wand).
 - **The Tilt app** finds each controller as before: the hub announces it as `_tilt._tcp` with
   `ip=<hub address>/c/<controller id>` and passes the app's sealed commands along. It cannot read them.
 - **The hub's own key:** it asks to join each controller as "Tilt Hub"; the app lets it in by itself and tells the

@@ -58,10 +58,10 @@ struct MatterChip {
 static MatterChip &matterChip();
 
 static bool matterUp = false;                    // Matter started (hub.cpp)
-static volatile uint32_t homeWindowUntil = 0;    // the owner asked to add the hub to Apple Home: the window open until then
+static Deadline homeWindow;                      // the owner asked to add the hub to Apple Home: the window kept open (uptimeMs)
 static std::string homeManual, homeQr;           // the code to type and the QR text (USB log, and to the controllers)
 static std::string shareManual, shareQr;         // the one-time code for another home app (shareCodeJson)
-static volatile uint32_t shareUntil = 0;         // that code's Commissioning window is open until then (0: none)
+static Deadline shareWindow;                     // that code's Commissioning window is open (uptimeMs)
 static volatile bool inHome = false;             // added to Apple Home (or another Matter home)
 static const char *BUSY_JSON = "{\"ok\":0,\"err\":\"a home app is adding the Tilt Hub right now: try again in a minute\"}";
 static std::string homesJson();
@@ -267,7 +267,7 @@ static void windowAgain(intptr_t) {
 // owner opens "Add Tilt Hub to Apple Home" in the app (sealed /api/homecode). Not open all the time. The care task
 // calls this.
 static void homeWindowCare() {
-  if (matterUp && (ms() < 900000 || (int32_t)(homeWindowUntil - ms()) > 0)) matterChip().onMatter(windowAgain, 0);
+  if (matterUp && (uptimeMs() < 900000 || homeWindow.open(uptimeMs()))) matterChip().onMatter(windowAgain, 0);
 }
 static void windowIfClosed(intptr_t) { if (!matterChip().windowOpen()) matterChip().openWindow(); }
 // /api/homecode: the hub's own code, and its window opened now (Apple's add screen comes next).
@@ -282,12 +282,12 @@ static std::string homeCodeJson() {
     bool busy = mc.beingAdded();
     if (!busy) {
       // A window open for an Alexa code takes only that code: swap it for one that takes the hub's own code.
-      if (mc.windowOpen() && shareUntil && (int32_t)(shareUntil - ms()) > 0) { mc.closeWindow(); shareUntil = 0; }
+      if (mc.windowOpen() && shareWindow.open(uptimeMs())) { mc.closeWindow(); shareWindow.close(); }
       if (!mc.windowOpen()) mc.openWindow();
     }
     mc.unlock();
     if (busy) return BUSY_JSON;
-    homeWindowUntil = (ms() + 900000) | 1;
+    homeWindow.openFor(uptimeMs(), 900000);
   }
   return "{\"ok\":1,\"code\":\"" + homeManual + "\",\"qr\":\"" + homeQr + "\"," + homesJson() + "}";
 }
@@ -303,12 +303,12 @@ static std::string shareCodeJson() {
   MatterChip &mc = matterChip();
   mc.lock();
   bool homed = mc.homeCount() > 0;
-  bool same = homed && shareUntil && (int32_t)(shareUntil - ms()) > 60000 && mc.windowOpen();
+  bool same = homed && shareWindow.left(uptimeMs()) > 60000 && mc.windowOpen();
   bool busy = mc.beingAdded();
   mc.unlock();
   if (busy && !same) return BUSY_JSON;            // its window stays; the code still good is given (same) as before
   if (!homed) {                                  // the first home: the hub's own code (like /api/homecode)
-    homeWindowUntil = (ms() + 900000) | 1;
+    homeWindow.openFor(uptimeMs(), 900000);
     mc.onMatter(windowIfClosed, 0);
     return "{\"ok\":1,\"code\":\"" + homeManual + "\",\"qr\":\"" + homeQr + "\",\"mins\":15,\"first\":1," + homesJson() + "}";
   }
@@ -331,9 +331,9 @@ static std::string shareCodeJson() {
     if (!mc.codeText(pin, disc, true, manual, qr)) return "{\"ok\":0,\"err\":\"could not make a code\"}";
     shareManual = manualCodeDashed(manual);
     shareQr = qr;
-    shareUntil = (ms() + 900000) | 1;
+    shareWindow.openFor(uptimeMs(), 900000);
     ESP_LOGI(TAG, "pairing open for another home app for 15 minutes");
   }
-  int mins = (int)(((int32_t)(shareUntil - ms())) / 60000);
+  int mins = (int)(shareWindow.left(uptimeMs()) / 60000);
   return "{\"ok\":1,\"code\":\"" + shareManual + "\",\"qr\":\"" + shareQr + "\",\"mins\":" + std::to_string(mins < 1 ? 1 : mins) + "," + homesJson() + "}";
 }

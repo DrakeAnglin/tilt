@@ -9,6 +9,9 @@ ESP32-C6, ESP-IDF v5.5 + esp-matter. One controller drives up to 3 blinds.
   Matter, firmware flash) are in `main/hub_chip.h`, so every decision in `hub_link.h` is tested on the Mac. The same
   goes for the blinds task's pass (`main/blinds_pass.h`, with Matter behind `HomeChip`) and the request letters
   (`main/letters.h`).
+- **Searching:** with the hub gone, Thread runs as usual for 2 minutes, then goes off (radio too) with a short try at
+  each step: every 1, then 5, then 15 minutes at most, and at once after a motor start, a Manual move or input power
+  connected. The rule is `main/hub_search.h`; a status push the hub does not answer slows down the same way.
 - **Per port:** IN1 / IN2 to the DRV8833 in the tilter, EN wakes the driver and the angle sensor, angle = AS5600 PWM
   output read by a capture timer (`main/pwmin.h`).
 - **Motion** (`main/motion.h`, `main/tilter.h`): soft start, slows near the target, stops on a stall, blinds can move at

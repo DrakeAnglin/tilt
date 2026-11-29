@@ -139,20 +139,33 @@ inline std::string blindStateJson(const WireBlindState &b) {
 }
 
 // ---- a Schedule slot write: /api/sched?i=N&on=&days=&mask=&min=&tilt=&kind=&off=&ramp=&gid=
-// `arg(key)` gives one value of the query ("" when missing). Out-of-range values are brought into range.
+// A Schedule slot's fields in range: the one rule, for a slot written from the app (slotOfArgs) and for one restored
+// or read from flash (schedules.h storedInRange). gid and the rest are kept.
+inline WireSlot slotInRange(WireSlot s, int ports) {
+  s.on = s.on ? 1 : 0;
+  s.days &= 0x7F;
+  s.mask &= (1 << ports) - 1;
+  s.min = wireClamp(s.min, 0, 1439);
+  s.tilt = wireClamp(s.tilt, -100, 100);
+  s.kind = wireClamp(s.kind, 0, 4);                   // 4: when it gets dark, the highest (logic.h)
+  s.off = wireClamp(s.off, -180, 180);
+  s.ramp = wireClamp(s.ramp, 0, 60);
+  return s;
+}
+// `arg(key)` gives one value of the query ("" when missing). Out-of-range values are brought into range (slotInRange).
 template <class Arg> WireSlot slotOfArgs(Arg arg, int ports) {
   auto n = [&](const char *k) { return atoi(arg(k).c_str()); };
   WireSlot s{};
-  s.on = n("on") ? 1 : 0;
-  s.days = n("days") & 0x7F;
-  s.mask = n("mask") & ((1 << ports) - 1);
-  s.min = wireClamp(n("min"), 0, 1439);
-  s.tilt = wireClamp(n("tilt"), -100, 100);
-  s.kind = wireClamp(n("kind"), 0, 4);                // 4: when it gets dark, the highest (logic.h)
-  s.off = wireClamp(n("off"), -180, 180);
-  s.ramp = wireClamp(n("ramp"), 0, 60);
+  s.on = n("on");
+  s.days = n("days");
+  s.mask = n("mask");
+  s.min = n("min");
+  s.tilt = n("tilt");
+  s.kind = n("kind");
+  s.off = n("off");
+  s.ramp = n("ramp");
   s.gid = strtoul(arg("gid").c_str(), nullptr, 10);
-  return s;
+  return slotInRange(s, ports);
 }
 
 // ---- Scenes: /api/scenes lists them, /api/scene?gid=&ver=&name=&sym=&mask=&t=a,b,c writes one (mask 0 deletes it)

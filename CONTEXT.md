@@ -153,5 +153,9 @@ _Avoid_: charge source, charge state
 The controller sleeps between check-ins with the Tilt Hub (about once a second) to save the battery, so a command waits up to a second. Normal; the user never sees it, and a command still works.
 
 **Unreachable**:
-The controller has not answered after a timeout. The app shows it with **Last seen**; Matter and the app use the same word.
+The controller has not answered after a timeout. The app shows it with **Last seen**; Matter and the app use the same word. After the Tilt Hub comes back, a controller can stay Unreachable for up to 15 minutes (it is **Searching**).
 _Avoid_: offline, asleep (to the user)
+
+**Searching**:
+The controller has lost the Tilt Hub and looks for it less and less often (after 2 minutes, every 1, then 5, then 15 minutes at most) to save the battery; it looks at once when it wakes for its own reasons, such as a Manual move. An internal word: the user sees Unreachable.
+_Avoid_: detached, offline
