@@ -11,6 +11,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '../hardware/pcb'))
+import app_listing  # noqa: E402
 import bambu  # noqa: E402
 import bambu_project  # noqa: E402
 import check_docs  # noqa: E402
@@ -3015,6 +3016,60 @@ class CoverageGateEdges(unittest.TestCase):
     def test_the_gate_as_a_script(self):
         r = run_script('coverage_gate.py', 'readme', '--check')
         self.assertEqual((r.returncode, r.stdout), (0, 'README coverage table: up to date\n'))
+
+
+class AppListingTest(unittest.TestCase):
+    """The App Store listing text in app/Tilt/listing/ (issue #307)."""
+    LIMITS = {'description.txt': 4000, 'promotional-text.txt': 170, 'keywords.txt': 100}
+
+    def folder(self, **texts):
+        root = tempfile.mkdtemp()
+        self.addCleanup(__import__('shutil').rmtree, root)
+        os.makedirs(os.path.join(root, 'app/Tilt/listing'))
+        files = {'description.txt': 'Tilt opens your blinds.', 'promotional-text.txt': 'Open your blinds.',
+                 'keywords.txt': 'blinds,tilt'}
+        files.update({k.replace('_', '-') + '.txt': v for k, v in texts.items()})
+        for name, text in files.items():
+            if text is not None:
+                with open(os.path.join(root, 'app/Tilt/listing', name), 'w') as f:
+                    f.write(text)
+        return root
+
+    def stops(self, root, *words):
+        with self.assertRaises(SystemExit) as e:
+            app_listing.texts(root)
+        for w in words:
+            self.assertIn(w, str(e.exception.code))
+
+    def test_the_real_texts_can_be_sent(self):
+        t = app_listing.texts(os.path.join(HERE, '..'))
+        self.assertEqual(sorted(t), ['description', 'keywords', 'promotionalText'])
+        for key, limit in [('description', 4000), ('promotionalText', 170), ('keywords', 100)]:
+            self.assertTrue(0 < len(t[key]) <= limit, key)
+        for fix in ['Guest', 'Tilt Hub', 'light or dark']:
+            self.assertIn(fix, t['description'])
+
+    def test_texts_are_read_and_stripped(self):
+        t = app_listing.texts(self.folder(description='  Tilt opens your blinds.\n\n'))
+        self.assertEqual(t, {'description': 'Tilt opens your blinds.', 'promotionalText': 'Open your blinds.',
+                             'keywords': 'blinds,tilt'})
+
+    def test_an_old_word_stops_it(self):
+        for old in ['as an Owner or a User', 'Follow sunrise and sunset', 'talks to it directly', 'set any angle']:
+            word = next(w for w, _ in app_listing.OLD_WORDS if w.lower() in old.lower())
+            self.stops(self.folder(description='Tilt. ' + old + '.'), 'description.txt', word)
+
+    def test_a_missing_or_empty_file_stops_it(self):
+        for name in self.LIMITS:
+            key = name[:-4].replace('-', '_')
+            self.stops(self.folder(**{key: None}), name, 'missing')
+            self.stops(self.folder(**{key: ' \n'}), name, 'empty')
+
+    def test_one_character_over_the_limit_stops_it(self):
+        for name, limit in self.LIMITS.items():
+            key = name[:-4].replace('-', '_')
+            app_listing.texts(self.folder(**{key: 'x' * limit}))
+            self.stops(self.folder(**{key: 'x' * (limit + 1)}), name, str(limit))
 
 
 if __name__ == '__main__':
