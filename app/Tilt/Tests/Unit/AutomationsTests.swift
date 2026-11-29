@@ -280,15 +280,15 @@ final class AutomationsPageTests: XCTestCase {
     func testTheAutomationsPageLaysOut() async {
         for owner in [true, false] {
             let c = await Fixture.controller(owner: owner)
-            Fixture.render(AutomationsTab().environment(model([c])), settle: 1)
+            await Fixture.render(AutomationsTab().environment(model([c])), settle: 1)
         }
     }
     func testTheEditorsLayOut() async {
         let c = await Fixture.controller()
         let m = model([c])
         let every = Set((0..<3).map { BlindTarget(controller: c.id, blind: $0) })
-        Fixture.render(ScheduleEditor(schedule: Schedule(kind: 0, tilt: 30, targets: [BlindTarget(controller: c.id, blind: 0)]), isNew: false, everyBlind: every, panels: [c.id: 1]) { _, _ in }.environment(m))
-        Fixture.render(ScheduleEditor(schedule: Schedule(kind: 1, offset: 10), isNew: true, everyBlind: every, panels: [:]) { _, _ in }.environment(m))
-        Fixture.render(SceneEditor(scene: BlindScene(name: "Movie", tilts: [BlindTarget(controller: c.id, blind: 0): -100])) { _ in }.environment(m))
+        await Fixture.render(ScheduleEditor(schedule: Schedule(kind: 0, tilt: 30, targets: [BlindTarget(controller: c.id, blind: 0)]), isNew: false, everyBlind: every, panels: [c.id: 1]) { _, _ in }.environment(m))
+        await Fixture.render(ScheduleEditor(schedule: Schedule(kind: 1, offset: 10), isNew: true, everyBlind: every, panels: [:]) { _, _ in }.environment(m))
+        await Fixture.render(SceneEditor(scene: BlindScene(name: "Movie", tilts: [BlindTarget(controller: c.id, blind: 0): -100])) { _ in }.environment(m))
     }
 }

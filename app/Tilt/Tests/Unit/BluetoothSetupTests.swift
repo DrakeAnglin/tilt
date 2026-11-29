@@ -298,18 +298,24 @@ final class BluetoothSetupFlowTests: XCTestCase {
         await f.begin()
         XCTAssertNil(f.problem)
         XCTAssertEqual(f.step, .choose)
+        await f.joinHub()                                         // the fake controller refuses the sealed hub step
+        XCTAssertEqual(f.step, .choose)
+        XCTAssertNotNil(f.problem)
+        XCTAssertTrue(model.controllers.isEmpty, "nothing kept")
+        await Fixture.render(NavigationStack { BluetoothSetupView(ble: BleSetup(), device: BleSetup.Found(id: UUID(), name: "B"), hub: HubWatch.shared, model: model) {} }
+            .environment(model).environment(HubWatch.shared))
     }
     func testTheScreensLayOut() async {
         let model = AppModel()
         for owner in [true, false] {
             let f = flow(wire(owned: false), hub: FakeHub(owner: owner))
-            Fixture.render(NavigationStack { BluetoothSetupView(flow: f) {} }.environment(model).environment(HubWatch.shared), settle: 0.8)
+            await Fixture.render(NavigationStack { BluetoothSetupView(flow: f) {} }.environment(model).environment(HubWatch.shared), settle: 0.8)
             await f.joinHub()
-            Fixture.render(NavigationStack { BluetoothSetupView(flow: f) {} }.environment(model).environment(HubWatch.shared))
+            await Fixture.render(NavigationStack { BluetoothSetupView(flow: f) {} }.environment(model).environment(HubWatch.shared))
         }
         let bad = flow(wire(owned: true), hub: FakeHub(owner: true))
-        Fixture.render(NavigationStack { BluetoothSetupView(flow: bad) {} }.environment(model).environment(HubWatch.shared), settle: 0.8)
-        Fixture.render(ProgressWords(steps: ["a", "b"]))
+        await Fixture.render(NavigationStack { BluetoothSetupView(flow: bad) {} }.environment(model).environment(HubWatch.shared), settle: 0.8)
+        await Fixture.render(ProgressWords(steps: ["a", "b"]))
     }
 }
 

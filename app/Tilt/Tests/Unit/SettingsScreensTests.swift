@@ -130,17 +130,31 @@ final class ControllerSettingsTests: XCTestCase {
         let demo = ControllerSettingsModel(controller: await Fixture.controller())
         do { _ = try await demo.homeCode(); XCTFail("the demo has none") } catch {}
     }
+    func testOpenHomeShowsTheCodeOrSaysWhy() async {
+        let t = Recorder()
+        await t.answer(Api.homeOpen, #"{"ok":1,"code":"1234-567-8901","qr":"MT:Y.K90"}"#)
+        let page = ControllerSettingsModel(controller: await Fixture.controller(t))
+        let shown = await page.openHome(showCode: true) { _, show, code in XCTAssertTrue(show); return try await code() }
+        XCTAssertEqual(shown?.code, "1234-567-8901")
+        XCTAssertFalse(page.opening)
+        let added = await page.openHome(showCode: false) { _, _, _ in nil }
+        XCTAssertNil(added, "Apple's screen did it")
+        XCTAssertNotNil(page.cfg, "read again afterwards")
+        let failed = await page.openHome(showCode: true) { _, _, code in try await code() }
+        XCTAssertNil(failed)
+        XCTAssertNotNil(page.problem, "the demo room has no code")
+    }
     func testTheScreensLayOut() async {
         let model = AppModel()
         for owner in [true, false] {
             let c = await Fixture.controller(owner: owner)
             model.controllers = [c]
-            Fixture.render(NavigationStack { ControllerSettingsView(controller: c) }.environment(model).environment(HubWatch.shared), settle: 1)
+            await Fixture.render(NavigationStack { ControllerSettingsView(controller: c) }.environment(model).environment(HubWatch.shared), settle: 1)
         }
         let c = await Fixture.controller()
-        Fixture.render(NavigationStack { BlindSettingsView(controller: c, index: 0, blind: .init(name: "Left", hid: 0, speed: 100, fav: 0)) {} })
-        Fixture.render(HomeSheet(info: HomeSetup.Code(code: "1234-567-8901", qr: "MT:Y.K90")))
-        Fixture.render(HomeSheet(info: HomeSetup.Code(code: "1234-567-8901", qr: "MT:Y.K90", hub: true, inHome: true)))
+        await Fixture.render(NavigationStack { BlindSettingsView(controller: c, index: 0, blind: .init(name: "Left", hid: 0, speed: 100, fav: 0)) {} })
+        await Fixture.render(HomeSheet(info: HomeSetup.Code(code: "1234-567-8901", qr: "MT:Y.K90")))
+        await Fixture.render(HomeSheet(info: HomeSetup.Code(code: "1234-567-8901", qr: "MT:Y.K90", hub: true, inHome: true)))
     }
 }
 
@@ -202,13 +216,12 @@ final class HubPageTests: XCTestCase {
         let page = HubPage(hub: HubWatch.shared)
         XCTAssertEqual(page.isOwner, HubWatch.shared.isOwner)
     }
-    func testTheScreensLayOut() {
-        Fixture.render(NavigationStack { HubView() }.environment(AppModel()).environment(HubWatch.shared))
+    func testTheScreensLayOut() async {
         for owner in [true, false] {
-            Fixture.render(List { IntegrationRow(icon: "homekit", tint: .orange, name: "Apple Home", detail: "d", added: false, busy: false, canAdd: owner) {} })
+            await Fixture.render(List { IntegrationRow(icon: "homekit", tint: .orange, name: "Apple Home", detail: "d", added: false, busy: false, canAdd: owner) {} })
         }
-        Fixture.render(AlexaSheet(info: AlexaCode(code: "1234-567", mins: 15, first: false)))
-        Fixture.render(AlexaSheet(info: AlexaCode(code: "1234-567", mins: 15, first: true)))
+        await Fixture.render(AlexaSheet(info: AlexaCode(code: "1234-567", mins: 15, first: false)))
+        await Fixture.render(AlexaSheet(info: AlexaCode(code: "1234-567", mins: 15, first: true)))
     }
 }
 
@@ -216,6 +229,23 @@ final class HubPageTests: XCTestCase {
 final class SmallScreensTests: XCTestCase {
     override func setUp() { Launch.current.startFresh() }
 
+    /// The Tilt Hub page with a hub this iPhone owns (the demo hub), laid out at once: its tasks would ask for Home
+    /// access.
+    func testTheHubPageLaysOut() async {
+        Launch.current.startFresh()
+        let rec = HubRecord(id: "demohub", host: Demo.host, cid: "00000000000000aa", owner: true)
+        Keychain.save(HubWatch.recordKey, try! JSONEncoder().encode(rec))
+        Keychain.save("hub-demohub", Data(repeating: 1, count: 32))
+        defer { Keychain.delete(HubWatch.recordKey); Keychain.delete("hub-demohub") }
+        await DemoHub.shared.addAsk(cid: "00000000000000a5", name: "Ann", code: "1234")
+        let hub = HubWatch()
+        await hub.refresh()
+        XCTAssertNotNil(hub.info)
+        let model = AppModel()
+        model.controllers = [await Fixture.controller(id: Demo.id)]
+        Fixture.renderNow(NavigationStack { HubView() }.environment(model).environment(hub))
+        Fixture.renderNow(NavigationStack { HubView() }.environment(model).environment(HubWatch.shared))
+    }
     func testTheIntegrationsAddButtonIsAnOwners() {
         func row(added: Bool = false, busy: Bool = false, canAdd: Bool) -> IntegrationRow.Trailing {
             IntegrationRow(icon: "", tint: .orange, name: "", detail: "", added: added, busy: busy, canAdd: canAdd) {}.trailing
@@ -287,31 +317,39 @@ final class SmallScreensTests: XCTestCase {
     func testTheScreensLayOut() async {
         let model = AppModel()
         model.controllers = [await Fixture.controller(owner: true), await Fixture.controller(Recorder(), id: "c2", owner: false)]
-        Fixture.render(SettingsTab().environment(model).environment(HubWatch.shared), settle: 0.8)
-        Fixture.render(AddControllerSheet().environment(model).environment(HubWatch.shared).environment(Discovery()), settle: 0.8)
+        await Fixture.render(SettingsTab().environment(model).environment(HubWatch.shared), settle: 0.8)
+        await Fixture.render(AddControllerSheet().environment(model).environment(HubWatch.shared).environment(Discovery()), settle: 0.8)
         let c = await Fixture.controller()
-        Fixture.render(NavigationStack { DeveloperView(controller: c) }, settle: 1)
+        await Fixture.render(NavigationStack { DeveloperView(controller: c) }, settle: 1)
     }
 }
 
 @MainActor
 final class SetupWizardTests: XCTestCase {
+    /// Port 3 of the demo room: it stands at 60, so the first move to Open really moves.
     private func wizard(_ t: Recorder) async -> SetupWizardModel {
-        let m = SetupWizardModel(client: ControllerClient(transport: t), index: 0)
+        let m = SetupWizardModel(client: ControllerClient(transport: t), index: 2)
         m.pollEvery = .milliseconds(5)
         return m
     }
     func testThreeMarksThenTheWiringCheck() async {
         let t = Recorder()
         for _ in 0..<3 { await t.answer("/api/mark", #"{"ok":1}"#) }
-        await t.answer(Api.dev, #"{"p":[{"sign":-1}]}"#)
+        await t.answer(Api.dev, #"{"p":[{"sign":1},{"sign":1},{"sign":-1}]}"#)
+        func state(_ mov: Int, _ last: String) -> String {
+            let b = #"{"name":"R","hid":0,"pres":1,"seen":1,"cal":1,"tilt":0,"tgt":0,"mov":\#(mov),"q":0,"fav":0,"ang":0,"last":"\#(last)"}"#
+            return #"{"v":"2.2.0","name":"R","batt":{"v":3.9,"pct":80,"st":"battery","low":0},"closeUp":1,"sync":0,"mv":-1,"b":[\#(b),\#(b),\#(b)]}"#
+        }
+        await t.answer(Api.state, state(1, ""), state(0, "reached open"))
         let m = await wizard(t)
         await m.mark(.up); await m.mark(.open); await m.mark(.down)
         XCTAssertNil(m.problem)
         XCTAssertEqual(m.setup.step, 3)
-        await eventually("checked", seconds: 10) { !m.checking && (m.wiring != nil || m.problem != nil) }
+        await eventually("checked", seconds: 15) { !m.checking && (m.wiring != nil || m.problem != nil) }
+        XCTAssertNil(m.problem)
+        XCTAssertEqual(m.wiring, BlindSetup.WiringCheck.words(sign: -1))
         let go = await t.sent("/api/go")
-        XCTAssertEqual(go, [Api.go(blind: 0, tilt: 0)], "the first move goes to Open")
+        XCTAssertEqual(go, [Api.go(blind: 2, tilt: 0)], "the first move goes to Open")
         m.restart()
         XCTAssertEqual(m.setup.step, 0); XCTAssertNil(m.wiring)
     }
@@ -336,7 +374,7 @@ final class SetupWizardTests: XCTestCase {
         await m.mark(.up); await m.mark(.open); await m.mark(.down)
         XCTAssertEqual(m.problem, "The marks are too close. Start again from step 1.")
         XCTAssertEqual(m.setup.step, 0)
-        let clear = await t.sent(Api.mark(blind: 0, "clear"))
+        let clear = await t.sent(Api.mark(blind: 2, "clear"))
         XCTAssertEqual(clear.count, 1, "the controller forgets the marks")
     }
     func testAWiringCheckThatCannotMoveSaysWhy() async {
@@ -349,7 +387,7 @@ final class SetupWizardTests: XCTestCase {
     }
     func testTheScreenLaysOut() async {
         let c = await Fixture.controller()
-        Fixture.render(SetupWizard(controller: c, index: 0, name: "Left"), settle: 0.8)
-        Fixture.render(HoldButton(title: "Up", systemImage: "chevron.up", press: {}, release: {}))
+        await Fixture.render(SetupWizard(controller: c, index: 0, name: "Left"), settle: 0.8)
+        await Fixture.render(HoldButton(title: "Up", systemImage: "chevron.up", press: {}, release: {}))
     }
 }

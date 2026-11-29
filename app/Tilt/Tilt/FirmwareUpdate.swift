@@ -11,7 +11,8 @@ import UniformTypeIdentifiers
 // The release list and downloads. Installing is FirmwareInstaller (Shared/FirmwareInstaller.swift).
 @MainActor @Observable
 final class FirmwareUpdates {
-    static let shared = FirmwareUpdates()
+    /// A test run asks nothing of the network (Launch).
+    static let shared = Launch.current.testRun ? FirmwareUpdates(fetch: { _ in throw URLError(.notConnectedToInternet) }) : FirmwareUpdates()
     /// Where the release list lives. tools/release_firmware.py writes it; it is uploaded with each release.
     static let defaultSource = "https://github.com/DrakeAnglin/tilt/releases/latest/download/firmware.json"
 

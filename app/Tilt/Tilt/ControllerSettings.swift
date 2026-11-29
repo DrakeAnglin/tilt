@@ -12,7 +12,6 @@ struct ControllerSettingsView: View {
     @State private var renaming: PhoneKey?
     @State private var newName = ""
     @State private var home: HomeSetup.Code?
-    @State private var opening = false             // asking for the code / Apple's add screen is open
     @State private var homeTask: Task<Void, Never>?
     @State private var confirmRemove = false
     @AppStorage(Prefs.devMode) private var devMode = false
@@ -44,7 +43,7 @@ struct ControllerSettingsView: View {
                 }
                 Section {
                     if page.offersAppleHome {
-                        Button { openHome() } label: { Label(opening ? "Opening Apple Home…" : "Add to Apple Home", systemImage: "homekit") }.disabled(opening)
+                        Button { openHome() } label: { Label(page.opening ? "Opening Apple Home…" : "Add to Apple Home", systemImage: "homekit") }.disabled(page.opening)
                     }
                     Toggle("Show each blind separately", isOn: Binding(get: { cfg.hksep == 1 }, set: { on in change { try await $0.setHomeSeparate(on) } }))
                 } header: { Text("Apple Home") } footer: {
@@ -52,7 +51,7 @@ struct ControllerSettingsView: View {
                     else {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(page.offersAppleHome ? "Not added to Apple Home yet." : "Added to Apple Home. Changing how blinds are shown restarts the controller.")
-                            if page.offersAppleHome { Button("Show the code instead") { openHome(showCode: true) }.font(.footnote).disabled(opening) }
+                            if page.offersAppleHome { Button("Show the code instead") { openHome(showCode: true) }.font(.footnote).disabled(page.opening) }
                         }
                     }
                 }
@@ -153,15 +152,9 @@ struct ControllerSettingsView: View {
     private func change(_ what: @escaping @Sendable (ControllerClient) async throws -> Void) { Task { await page.change(what) } }
     /// Apple's add screen with the code filled in; the code itself only if that can't open (or `showCode`).
     private func openHome(showCode: Bool = false) {
-        guard !opening else { return }
-        opening = true; page.problem = nil
-        homeTask = Task {
-            defer { opening = false }
-            do {
-                home = try await HomeSetup.start(name: controller.state?.name ?? controller.record.name, showCode: showCode) { try await page.homeCode() }
-                if home == nil { await page.load() }
-            } catch { if !Task.isCancelled { page.problem = error.localizedDescription } }   // the page was closed: nothing to say
-        }
+        guard !page.opening else { return }
+        page.opening = true
+        homeTask = Task { home = await page.openHome(showCode: showCode) }
     }
 }
 
@@ -174,6 +167,8 @@ final class ControllerSettingsModel {
     var phones: [PhoneKey] = []
     var name = ""
     var problem: String?
+    /// Asking for the Apple Home code, or Apple's add screen is open.
+    var opening = false
     @ObservationIgnored private var retried = false
     /// How long to wait before the one retry of a canceled read.
     @ObservationIgnored var retryAfter = Duration.milliseconds(300)
@@ -250,6 +245,20 @@ final class ControllerSettingsModel {
     func remove(reset: Bool, from model: AppModel) async {
         if reset, owner { try? await controller.client.revokeAll() }
         model.remove(controller)
+    }
+    /// Apple's add screen with the code filled in (`start`: HomeSetup.start). Returns the code to show: when that
+    /// screen could not open, or when `showCode` asks for it.
+    func openHome(showCode: Bool, start: (String, Bool, () async throws -> HomeSetup.Code) async throws -> HomeSetup.Code? = HomeSetup.start) async -> HomeSetup.Code? {
+        opening = true; problem = nil
+        defer { opening = false }
+        do {
+            let home = try await start(controller.state?.name ?? controller.record.name, showCode) { try await self.homeCode() }
+            if home == nil { await load() }
+            return home
+        } catch {
+            if !Task.isCancelled { problem = error.localizedDescription }    // the page was closed: nothing to say
+            return nil
+        }
     }
     /// The controller's Apple Home code.
     func homeCode() async throws -> HomeSetup.Code {

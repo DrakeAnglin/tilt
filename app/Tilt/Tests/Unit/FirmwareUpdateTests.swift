@@ -129,9 +129,9 @@ final class FirmwareUpdatesTests: XCTestCase {
     }
     func testTheScreensLayOut() async {
         let c = await Fixture.controller()
-        Fixture.render(NavigationStack { List { FirmwareSection(controller: c) } })
+        await Fixture.render(NavigationStack { List { FirmwareSection(controller: c) } })
         for job in [FirmwareJob.release(Fixture.release("2.3.0")), .file(Data([1, 2]), "my.bin")] {
-            Fixture.render(FirmwareInstallSheet(job: job, controller: c), settle: 0.6)    // no hub: it says so
+            await Fixture.render(FirmwareInstallSheet(job: job, controller: c), settle: 0.6)    // no hub: it says so
         }
     }
 }
