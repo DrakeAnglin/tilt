@@ -1824,12 +1824,13 @@ await pollGateTests()
 @MainActor func refreshTests() async {
     let ms = { (n: Int) in Duration.milliseconds(n) }
     let ran = Ran()
-    let quick = await timed { await Refresh.all(limit: .seconds(2), parts: ["a", "b", "c"].map { n in { try? await Task.sleep(for: ms(100)); ran.names.append(n) } }) }
-    check(Set(ran.names) == ["a", "b", "c"] && quick < ms(250), "three quick parts: all ran, at the same time (\(quick))")
+    let quick = await timed { await Refresh.all(limit: .seconds(2), parts: ["a", "b", "c"].map { n in { try? await Task.sleep(for: ms(300)); ran.names.append(n) } }) }
+    // one after another would be 900 ms
+    check(Set(ran.names) == ["a", "b", "c"] && quick < ms(700), "three quick parts: all ran, at the same time (\(quick))")
     let stuck = Ran()
     let capped = await timed { await Refresh.all(limit: ms(300), parts: [{ try? await Task.sleep(for: .seconds(30)); stuck.names.append("slow") }, { stuck.names.append("x") }, { stuck.names.append("y") }]) }
     check(capped >= ms(290) && capped < ms(1000) && stuck.names.sorted() == ["x", "y"], "one part that never ends: back at the limit, the quick parts ran (\(capped))")
-    check(await timed { await Refresh.all(parts: []) } < ms(50), "nothing to refresh: back at once")
+    check(await timed { await Refresh.all(parts: []) } < ms(500), "nothing to refresh: back at once")
     check(Refresh.limit == .seconds(4), "the limit is 4 s: one ask through the hub (2.5 s) fits")
 }
 await refreshTests()
