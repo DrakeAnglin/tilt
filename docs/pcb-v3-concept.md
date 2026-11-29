@@ -75,18 +75,33 @@ board, as on v2.2.
     540 mA.
   - **Panels:** with no load they are above 6.1 V, so the switch is off, the chip sees about 1.6 V less and
     starts. Charging pulls one to four panels under 6.1 V; the switch closes, and the chip holds them near 4.3 V
-    and takes what current they give. Five or six panels in full sun can stay above 6.1 V. They then charge
-    through the diodes: an estimated 0.35 to 0.5 A, with up to about 1 W of heat in the three diodes.
+    and takes what current they give. Five or six panels in full sun stay above 6.1 V. They then charge
+    through the diodes: simulated at 0.37 A for six panels, with 0.96 W of heat in the three diodes.
   - **Cell full:** the panels rest at their open voltage. The board draws about 2 mA from them.
-- **A wrong charger does no harm, and does not charge.** With 9 to 24 V in the jack the switch stays off, the chip
-  sees more than 6.5 V and stays off (it survives 30 V). The heat is about 0.05 W at 12 V and 0.2 W at 24 V, in
-  resistors. A plug wired backwards (center negative) is blocked by the AO4805's other transistor.
+- **A wrong charger: safe at 12 to 24 V, not yet at 9 V.** Simulated (below): with 12 or 24 V in the jack the chip
+  sees more than 6.5 V and stays off (it survives 30 V), with 0.04 to 0.16 W of heat in resistors. A plug wired
+  backwards (center negative) is blocked by the AO4805's other transistor: no current at 5, 12 or 24 V.
+  **With 9 V the circuit as drawn does charge, through the three diodes, and they make about 1.5 W of heat.** That
+  is a defect found by the simulation; the input circuit is being reworked for it before any board is ordered.
 - **The amps on a charger's label do not matter.** The board takes about 0.55 A. A weaker charger charges slower:
   the chip backs off when its input sags to 4.3 V.
 - **A long, thin charger cable** can lose 0.1 to 0.2 V. The chip then lowers its current earlier near the end of a
   charge. The cell still fills.
-- **This input circuit is on paper only.** It is worked out from the parts' datasheets; it has not been simulated
-  or built. It is the fourth bench test ([open items](#open-items-before-the-layout)).
+- **Simulated, not yet built.** `hardware/pcb/sim_v3_input.py` runs this circuit in the ngspice that ships with
+  KiCad: 15 cases (a 5 V charger at 4.75, 5.00 and 5.25 V; one to six panels; a cold panel; weak light; 9, 12 and
+  24 V; a backwards plug at 5, 12 and 24 V), each at three corners of the parts' tolerances. 39 of 45 runs meet
+  their requirement. What it shows:
+  - **5 V charger:** 0.54 A at every corner, with the chip at 4.6 to 5.1 V and 0.02 W of heat.
+  - **One to four panels in full sun:** the chip takes all they give (0.13 to 0.53 A) with the switch on and no
+    heat to speak of. Weak light (a tenth of full sun): still charging.
+  - **Six panels in full sun:** only 0.37 A, less than four panels give, with 0.96 W in the diodes. Cold (7.9 V
+    open): 0.54 A with 1.46 W. More panels than four gain nothing in full sun with this circuit.
+  - **9 V charger:** charges at 0.54 A with 1.46 W of heat. A defect.
+  - One of the 45 runs did not finish (six cold panels, typical parts): the simulator could not step through the
+    switch-over. To be looked at with the rework.
+  The chips are modeled from their datasheet numbers, not from makers' SPICE models, so this proves the circuit's
+  logic and margins, not the real parts' curves. The bench test ([open items](#open-items-before-the-layout))
+  stays, as the check of the simulation, not in place of it.
 - **Charging ends** when the current falls to about 50 mA. If the board itself draws more than that for hours
   with a charger in, charging never ends and the 10-hour timer stops it. The firmware keeps its plugged-in average
   under about 40 mA.
