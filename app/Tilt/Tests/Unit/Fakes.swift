@@ -56,10 +56,10 @@ enum Fixture {
     }
     static func decode<T: Decodable>(_ type: T.Type, _ json: String) -> T { try! JSONDecoder().decode(T.self, from: Data(json.utf8)) }
 
-    /// Lay `view` out in a window as tall as `height`, so SwiftUI runs its body (and the rows a list shows), let its
+    /// Lay `view` out in a window `width` wide and `height` tall, so SwiftUI runs its body (and the rows a list shows), let its
     /// tasks run for `settle` seconds, then take it down again.
-    static func render(_ view: some View, height: CGFloat = 2600, settle: TimeInterval = 0.5) async {
-        let (window, host) = show(view, height: height)
+    static func render(_ view: some View, width: CGFloat = 400, height: CGFloat = 2600, settle: TimeInterval = 0.5) async {
+        let (window, host) = show(view, width: width, height: height)
         try? await Task.sleep(for: .seconds(settle))
         host.view.layoutIfNeeded()
         try? await Task.sleep(for: .milliseconds(100))
@@ -68,17 +68,17 @@ enum Fixture {
     }
     /// The same, at once: the screen's tasks (`.task`, `.onAppear` work) do not get to run.
     static func renderNow(_ view: some View, height: CGFloat = 2600) {
-        let (window, host) = show(view, height: height)
+        let (window, host) = show(view, width: 400, height: height)
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         host.view.layoutIfNeeded()
         window.isHidden = true
         window.rootViewController = nil
     }
-    private static func show(_ view: some View, height: CGFloat) -> (UIWindow, UIViewController) {
+    private static func show(_ view: some View, width: CGFloat, height: CGFloat) -> (UIWindow, UIViewController) {
         let host = UIHostingController(rootView: view)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
         let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 0, width: 400, height: height)
+        window.frame = CGRect(x: 0, y: 0, width: width, height: height)
         window.rootViewController = host
         window.isHidden = false
         host.view.setNeedsLayout(); host.view.layoutIfNeeded()
