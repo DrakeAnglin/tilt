@@ -344,6 +344,10 @@ inline StallVerdict stallCheck(uint32_t elapsed, uint32_t grace, uint32_t sinceR
   if (elapsed <= grace || sinceRef < stallMs) return STALL_WAIT;
   return fabsf(angDiff(ang, ref)) < minDeg ? STALL_YES : STALL_MOVED;
 }
+// The gear play is taken up: the rod has turned. avg is a quarter-second average Angle, ref the run's first average taken
+// with the motor running (not the reading from before it started: the Angle reads high while the motor runs). Either
+// way counts: a motor wired the other way round turns the rod with its gears just as engaged.
+inline bool playTakenUp(float avg, float ref, float minDeg) { return fabsf(angDiff(avg, ref)) >= minDeg; }
 
 // ---- this controller's own Apple Home setup code (home_code.h keeps it in flash; made once, never changed)
 const uint32_t HOME_CODE_MAGIC = 0x48430001;

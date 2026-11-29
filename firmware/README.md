@@ -14,7 +14,7 @@ ESP32-C6, ESP-IDF v5.5 + esp-matter. One controller drives up to 3 blinds.
   connected. The rule is `main/hub_search.h`; a status push the hub does not answer slows down the same way.
 - **Per port:** IN1 / IN2 to the DRV8833 in the tilter, EN wakes the driver and the angle sensor, angle = AS5600 PWM
   output read by a capture timer (`main/pwmin.h`).
-- **Motion** (`main/motion.h`, `main/tilter.h`): soft start, slows near the target, stops on a stall, blinds can move at
+- **Motion** (`main/motion.h`, `main/tilter.h`): soft start, stops early by what each blind coasts, stops on a stall, blinds can move at
   the same time, and can follow a blind that is turned by hand.
 - **Battery** (`main/power.h`): sleeps between check-ins with the hub; Battery level, Low and Critical battery, and the 3.35 V Motor
   cut-off (`main/config.h`). Schedules run from the controller.
