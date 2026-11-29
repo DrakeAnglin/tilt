@@ -71,8 +71,8 @@ struct RootView: View {
     private var pending: [JoinAsk] { model.controllers.flatMap { c in c.requests.map { JoinAsk(controller: c, phone: $0) } } }
     /// Show the next request that has not been answered or swiped away.
     private func showNext() {
-        if let j = join { if pending.contains(where: { $0.id == j.id }) { return }; join = nil }
-        if !splash, !needName { join = pending.first { !later.contains($0.id) }; if let j = join { later.insert(j.id) } }
+        let next = JoinAsk.next(showing: join, pending: pending, shown: &later, ready: !splash && !needName)
+        if next?.id != join?.id { join = next }
     }
     @State private var wizardDemo = Launch.current.wizardDemo
 
@@ -106,6 +106,14 @@ struct RootView: View {
 struct JoinAsk: Identifiable {
     let controller: Controller, phone: PhoneKey
     var id: String { phone.cid }
+    /// The request to show: the one on screen while it is still open, else (once nothing is in front: `ready`) the
+    /// first one not shown yet, which is then noted in `shown` (answered or swiped away, it does not come back).
+    static func next(showing: JoinAsk?, pending: [JoinAsk], shown: inout Set<String>, ready: Bool) -> JoinAsk? {
+        if let j = showing, pending.contains(where: { $0.id == j.id }) { return j }
+        guard ready, let j = pending.first(where: { !shown.contains($0.id) }) else { return nil }
+        shown.insert(j.id)
+        return j
+    }
 }
 extension Notification.Name {
     static let tiltJoinTapped = Notification.Name("tilt.join.tapped")
