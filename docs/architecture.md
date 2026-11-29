@@ -32,7 +32,7 @@ Words like Blind, Tilter, Controller, Port and Marks are defined in [CONTEXT.md]
 ```
 
 ## Why it is built this way
-- **No cloud.** The app talks to controllers directly, and Apple Home covers voice and away-from-home control
+- **No cloud.** The app talks to the Tilt Hub on the home Wi-Fi, with no server in between, and Apple Home covers voice and away-from-home control
   ([ADR 0001](adr/0001-no-cloud-local-first.md)). The one use of iCloud is for notices: join requests between phones
   and the hub's push alerts (no server of our own).
 - **Thread only, through a Tilt Hub** ([ADR 0003](adr/0003-thread-only-tilt-hub.md)). A sleeping Thread device uses

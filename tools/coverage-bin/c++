@@ -1,11 +1,16 @@
 #!/bin/sh
 # Stand-in for c++ while tools/coverage.sh runs the firmware tests: the same build with clang's source-based coverage
-# on, and a copy of each test program for llvm-cov (tools/firmware_tests.sh deletes its own when it ends).
+# on, and a copy of each test program for llvm-cov (tools/firmware_tests.sh deletes its own when it ends). For a test
+# program it also keeps clang's list of the files it compiled (-MMD -MF), with the folder it ran in on the first line:
+# tools/coverage_gate.py compiled makes an empty record from it for a compiled file with no function. One source file
+# per test program: with several, clang keeps only the last one's list (the rest then count as not covered).
 OUT=""; PREV=""
 for A in "$@"; do [ "$PREV" = -o ] && OUT=$A; PREV=$A; done
-clang++ "$@" -fprofile-instr-generate -fcoverage-mapping -O0 || exit $?
 case "$OUT" in
-  ""|*.o) ;;
-  *) [ -f "$OUT" ] && cp "$OUT" "$TILT_COVERAGE_OUT/bin/$(basename "$OUT")" ;;
+  ""|*.o) exec clang++ "$@" -fprofile-instr-generate -fcoverage-mapping -O0 ;;
 esac
+D="$TILT_COVERAGE_OUT/deps/$(basename "$OUT").$$"
+clang++ "$@" -fprofile-instr-generate -fcoverage-mapping -O0 -MMD -MF "$D.d" || exit $?
+{ pwd; cat "$D.d"; } >"$D.deps" && rm -f "$D.d"
+[ -f "$OUT" ] && cp "$OUT" "$TILT_COVERAGE_OUT/bin/$(basename "$OUT")"
 exit 0
