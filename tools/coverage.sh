@@ -18,7 +18,7 @@ mkdir -p "$OUTDIR"
 OUTDIR=$(cd "$OUTDIR" && pwd)
 W="$OUTDIR/$AREA.work"
 rm -rf "$W" "$OUTDIR/$AREA.lcov" "$OUTDIR/$AREA.log"
-mkdir -p "$W/bin" "$W/prof"
+mkdir -p "$W/bin" "$W/prof" "$W/deps"
 LOG="$OUTDIR/$AREA.log"
 
 # llvm-cov and llvm-profdata: Xcode's on a Mac, else the plain name, else the newest numbered one (llvm-cov-18).
@@ -67,6 +67,9 @@ compiled() {
   elif ! ls "$W"/prof/*.profraw >/dev/null 2>&1; then
     echo "coverage: no counts were written (did the tests start?)" >&2
   fi
+  # An empty record for each repo file a test program compiled (the c++ stand-in's lists): a file with no function
+  # has no record of its own, and is no code, not "no test compiled it".
+  python3 "$ROOT/tools/coverage_gate.py" compiled "$W/deps" >>"$OUTDIR/$AREA.lcov"
 }
 
 case "$AREA" in
