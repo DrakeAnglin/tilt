@@ -18,20 +18,26 @@ final class Discovery {
         guard browser == nil else { return }
         let b = NWBrowser(for: .bonjourWithTXTRecord(type: "_tilt._tcp", domain: nil), using: .tcp)
         b.browseResultsChangedHandler = { [weak self] results, _ in
-            var list: [FoundController] = []
-            var viaHub: Set<String> = []
-            for r in results {
-                guard case let .bonjour(txt) = r.metadata, let id = txt["id"], let ip = txt["ip"], !ip.isEmpty, ip != "0.0.0.0" else { continue }
-                let f = FoundController(id: id, name: txt["name"] ?? "Blinds", host: ip, owned: txt["owned"] == "1")
-                // Older controllers announced themselves on Wi-Fi; such an announcement can linger in the phone's
-                // cache. The hub's one wins.
-                if txt["via"] == "hub" { list.removeAll { $0.id == id }; viaHub.insert(id); list.append(f) }
-                else if !viaHub.contains(id) && !list.contains(where: { $0.id == id }) { list.append(f) }
-            }
-            Task { @MainActor in self?.found = list.sorted { $0.name < $1.name } }
+            let list = Discovery.found(results.compactMap { if case let .bonjour(txt) = $0.metadata { txt } else { nil } })
+            Task { @MainActor in self?.found = list }
         }
         b.start(queue: .main)
         browser = b
     }
     func stop() { browser?.cancel(); browser = nil }
+
+    /// The controllers in what Bonjour found (each announcement's TXT record), by name.
+    nonisolated static func found(_ announcements: [NWTXTRecord]) -> [FoundController] {
+        var list: [FoundController] = []
+        var viaHub: Set<String> = []
+        for txt in announcements {
+            guard let id = txt["id"], let ip = txt["ip"], !ip.isEmpty, ip != "0.0.0.0" else { continue }
+            let f = FoundController(id: id, name: txt["name"] ?? "Blinds", host: ip, owned: txt["owned"] == "1")
+            // Older controllers announced themselves on Wi-Fi; such an announcement can linger in the phone's
+            // cache. The hub's one wins.
+            if txt["via"] == "hub" { list.removeAll { $0.id == id }; viaHub.insert(id); list.append(f) }
+            else if !viaHub.contains(id) && !list.contains(where: { $0.id == id }) { list.append(f) }
+        }
+        return list.sorted { $0.name < $1.name }
+    }
 }

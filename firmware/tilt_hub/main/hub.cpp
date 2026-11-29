@@ -95,16 +95,17 @@ using namespace chip::app::Clusters;
 // The parts, in order: each one uses what the ones before it hold (firmware/tilt_hub/README.md, "Code").
 #include "wire.h"                                // keptName, jq: names as the controller keeps them
 #include "hub_store.h"                           // what it keeps about each controller
+#include "hub_pair.h"                            // the hub's people
+#include "hub_alerts.h"                          // push alerts to the owners (and cloud.h: through iCloud)
 #include "hub_matter.h"                          // Apple Home (Matter)
 #include "hub_chip_matter.h"                     // and the Matter SDK's calls for it
 #include "hub_ctrl.h"                            // the link to the controllers
-#include "hub_alerts.h"                          // push alerts to the owners
 #include "hub_care.h"                            // backups, the care task, new controllers
 #include "hub_update.h"                          // firmware updates
-#include "hub_pair.h"                            // the hub's people
 #include "hub_api.h"                             // what the app asks the hub
 static void cloudTask(void *) { for (uint32_t w = 5000;; w = cloudPass()) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(w)); }
 static void moveTask(void *) { for (;;) movePass(portMAX_DELAY); }
+static void udpTask(void *) { for (;;) udpPass(); }
 
 // ---- Thread: the hub's own network, made once and kept
 static void threadBegin() {
@@ -244,11 +245,7 @@ extern "C" void app_main() {
   }
   pendMx = xSemaphoreCreateMutex();
   for (auto &p : pend) p.sem = xSemaphoreCreateBinary();
-  for (auto &k : ctrls) {
-    k.mx = xSemaphoreCreateMutex(); k.pct = -1; k.chg = -1; k.src = -1; k.sep = -1; k.own = -1;
-    for (auto &b : k.b) b.tilt = b.tgt = INT32_MIN;
-    for (int t = 0; t < PORTS; t++) { k.tileLift[t] = k.tileOp[t] = -1; k.tileLabel[t][0] = 0; }
-  }
+  for (auto &k : ctrls) { k.mx = xSemaphoreCreateMutex(); notHeardYet(k); }
   moves = xQueueCreate(8, sizeof(Move));
   loadCtrls();
   memosLoad();

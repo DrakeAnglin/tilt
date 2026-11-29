@@ -34,7 +34,7 @@ A mock-up from the [fit study](#fit-study-the-board-in-the-box): the real board 
 | One blind | same long board | cut the end section off: 21 mm shorter |
 | Charger or solar | cannot tell | one sense line on the jack: a steady 5 V is a charger |
 | Soldering | about 45 through-hole parts + a crimped harness | about 87 parts for three ports (about 59 for one). All have wire legs except six chips that are not made that way ([decision 1](#1-hand-soldered-with-ordinary-through-hole-parts)) |
-| Box | 157.4 × 51.8 × 23.0 mm | 125.6 × 51.8 × 23.0 mm, or 105.0 mm long for one blind. Same width and height; the rod groove is where it was, measured from the rail |
+| Box | 157.4 × 51.8 × 23.0 mm | 125.6 × 51.8 × 23.0 mm, or 105.0 mm long for one blind. Same width and height; the rod groove is where the v2.2 box has it flat on the rail's floor, measured from the rail (on pads v3 keeps 1.8 mm under the rod's corners, v2.2 does not) |
 | Cost per board, 3 ports, no ESP or cell | about $21 | about $16–18 |
 
 ## Decisions and why
@@ -364,8 +364,9 @@ It is not a print file yet.
   a kit capacitor 3.1 × 7.2 mm.
 - **No cut-outs for the board.** The board's corners are rounded 2 mm to follow the box. The tray has no pockets.
 - **The box stands on its four foam pads** (2 mm, already in the parts list), so the lift cords pass under it. The
-  rod groove is 2 mm deeper into the box than on v2.2, so it is where it was, measured from the rail: 1.8 mm under
-  the corners of the square rod as it turns.
+  rod groove is 2 mm deeper into the box than on v2.2, so it is where the v2.2 box has it flat on the rail's floor,
+  measured from the rail: 1.8 mm under the corners of the square rod as it turns. On its pads the v3 box keeps that
+  1.8 mm; the v2.2 box on its pads does not.
 - **Tray and lid meet at the top of the jacks.** Each jack sits in a slot open to the tray's rim, and the lid's rim
   closes it. The lid has no thin fingers.
 - **Putting the board in needs no tilt:** lower it flat, 1.7 mm toward end B, then slide it home so the DC jack

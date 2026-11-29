@@ -104,12 +104,15 @@ enum HomeSetup {
 @MainActor
 final class AppleHomes: NSObject, HMHomeManagerDelegate {
     static let shared = AppleHomes()
-    private var manager: HMHomeManager?
+    private var manager: (any HomeManaging)?
     private var loaded = false                    // Apple Home answered (with its homes, or with no access)
+    /// Makes the home manager: Apple Home's own in the app, a fake in the tests.
+    private let make: () -> any HomeManaging
+    init(make: @escaping () -> any HomeManaging = { HMHomeManager() }) { self.make = make }
 
     func start() {
         guard manager == nil else { return }
-        let m = HMHomeManager()
+        let m = make()
         m.delegate = self
         manager = m
     }
@@ -121,14 +124,28 @@ final class AppleHomes: NSObject, HMHomeManagerDelegate {
     /// The Matter node IDs of every accessory in every home. Nil: not started, no Home access, or no answer yet.
     var nodeIDs: Set<UInt64>? {
         guard let m = manager, loaded, m.authorizationStatus.contains(.authorized) else { return nil }
-        return Set(m.homes.flatMap(\.accessories).compactMap(\.matterNodeID))
+        return Set(m.matterNodeIDs)
     }
     nonisolated func homeManagerDidUpdateHomes(_ manager: HMHomeManager) {
-        Task { @MainActor in self.loaded = true }
+        Task { @MainActor in self.homesUpdated() }
     }
-    /// The person answered the Home access question (or had before): with no access there are no homes to wait for.
     nonisolated func homeManager(_ manager: HMHomeManager, didUpdate status: HMHomeManagerAuthorizationStatus) {
-        Task { @MainActor in if status.contains(.determined) && !status.contains(.authorized) { self.loaded = true } }
+        Task { @MainActor in self.accessChanged(status) }
     }
+    /// Apple Home listed its homes.
+    func homesUpdated() { loaded = true }
+    /// The person answered the Home access question (or had before): with no access there are no homes to wait for.
+    func accessChanged(_ status: HMHomeManagerAuthorizationStatus) { if status.contains(.determined) && !status.contains(.authorized) { loaded = true } }
+}
+
+/// What AppleHomes reads of Apple Home.
+protocol HomeManaging: AnyObject {
+    var delegate: (any HMHomeManagerDelegate)? { get set }
+    var authorizationStatus: HMHomeManagerAuthorizationStatus { get }
+    /// The Matter node IDs of every accessory in every home.
+    var matterNodeIDs: [UInt64] { get }
+}
+extension HMHomeManager: HomeManaging {
+    var matterNodeIDs: [UInt64] { homes.flatMap(\.accessories).compactMap(\.matterNodeID) }
 }
 #endif

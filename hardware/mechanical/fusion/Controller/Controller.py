@@ -16,7 +16,9 @@ Layout, end A (ports) to end B (USB-C):
 
   python3 hardware/mechanical/fusion/fusion.py exec tools/fusion_controller.py --timeout 1800
 
-Coordinates (mm): X along the rail from end A's outer face, Y across (-Y room side), Z up from the rail floor.
+Coordinates (mm): X along the rail from end A's outer face, Y across (-Y room side), Z up from the box's underside.
+That is the rail's floor only with no pads: the box stands on four 2 mm foam pads (C['pad_*'], not drawn), so in the
+rail everything is 2 mm higher than its Z here. facts() gives the rod's room over the groove both ways.
 The box's middle, and so the rod and the rail's middle, is at Y = C['groove_y'] (-1.5), not Y 0.
 The PCB's KiCad coordinates (x across, y down from the jack edge) map to X = y + pcb_x, Y = x + pcb_y.
 """
@@ -47,10 +49,11 @@ C = dict(
     # keeps the wall 1.7 thick behind the bottom bevel. Checked by Controller/tilt_in.py
     bevel_bot=2.6, bevel_top=3.0, bevel_fill=1.8,
     # rod groove: a circle, r 5, centered between the box's sides (C['groove_y']), its center 0.37 above the rod's axis:
-    # the 4 mm square rod's corners (sweep r 2.83) clear it by 1.8 at the bottom (room for stick-on feet under the box)
+    # the 4 mm square rod's corners (sweep r 2.83) clear it by 1.8 at the bottom with the box flat on the rail's floor;
+    # on its 2 mm pads that is -0.2 if the pads did not squash (the foam gives: a box on its pads turned freely, #36)
     # and ~2.2 each side at the axis, more than the box's play in the rail (1.85 a side), so the rod can't rub its sides.
     # The channel under it is 1.1 thick: its underside is 0.2 above the ESP's nearer row of pin tips (what stops the
-    # groove going deeper) and 0.45 above the folded fuse F2
+    # groove going deeper: it was already deepened from 0.5 to 1.8 for the pads) and 0.45 above the folded fuse F2
     groove_r=5.0, groove_floor=FIT.ROD_Z - FIT.ROD_CORNER_R - 1.8, groove_t=1.1,
     # PCB: 2.4 mm above the full 1.2 floor (room for the RJ12 tails and the XH headers' tails), board 1.52 (as exported)
     pcb_gap=2.4, pcb_t=1.52, pcb_x=1.8, pcb_y=-25.0, pcb_len=125.0, pcb_bar=47.0, pcb_body=27.0,
@@ -93,6 +96,10 @@ C = dict(
     solar=(-20.4, 6.0, 4.7),
     c6_pads={'VIN': 5.715, 'VU': 8.255, 'G': 15.875, 'BAT': 18.415, '3V': 20.955, 'EN': 23.495}, c6_pad_y=2.54,
     c6_jst=(13.97, 14.1, 8.0, 6.0, 6.5), c6_term=(24.77, 9.525, 7.0, 7.8, 8.4),   # (x, y, along x, along y, height)
+    # four stick-on foam pads under the floor (hardware/BOM.md, docs/controller-box.md): dia 10, 2 thick, their centers
+    # this far in from the box's ends and sides. Not drawn: Z here is up from the box's underside, which is the rail's
+    # floor only with no pads; facts() gives the numbers with the box on them. Same names and values as ControllerV3.py
+    pad_d=10.0, pad_t=2.0, pad_in=(10.0, 10.5),
 )
 c = C
 C['iw_lo'] = c['room_out'] + c['wall']                  # room-side inner face
@@ -145,6 +152,21 @@ def E(x, y):
 
 HOLES = [K(*h) for h in c['holes']]
 SCREWS = [(x, y, c['screw_l']) for x, y in HOLES]   # (x, y, length): one size, M3 x 10
+
+
+def pads():
+    """Centers (X, Y) of the four foam pads under the floor."""
+    ex, ey = c['pad_in']
+    return [(x, y) for x in (C['a0'] + ex, L - ex) for y in (c['room_out'] + ey, C['out_hi'] - ey)]
+
+
+def facts():
+    """The rod's room over the groove's floor (mm; under 0 = they would touch), worked out without Fusion.
+    rod_corners_to_groove: the box on its pads, taken as hard (the same meaning as ControllerV3.facts);
+    rod_corners_to_groove_no_pads: the box flat on the rail's floor."""
+    flat = FIT.ROD_Z - FIT.ROD_CORNER_R - c['groove_floor']
+    return {'rod_corners_to_groove': round(flat - c['pad_t'], 2),
+            'rod_corners_to_groove_no_pads': round(flat, 2)}
 
 
 def build(bx, cyl, cone, uni, cut, rbox, obox):
@@ -491,3 +513,6 @@ if __name__ == '__main__':
     print('cell Y %.1f..%.1f; charger X %.1f..%.1f Y %.1f..%.1f, board top Z %.2f' % (C['bat_y'] - c['bat_d'] / 2, C['bat_y'] + c['bat_d'] / 2,
           C['c6_x0'], C['c6_x1'], C['c6_y0'], C['c6_y1'], C['c6_zt']))
     print('screws (from below):', ', '.join('(%.1f, %.1f) M3x%.0f' % (x, y, l) for x, y, l in SCREWS))
+    f = facts()
+    print('rod corners over the groove floor: %.2f with no pads, %.2f on %.0f mm pads (taken as hard)' % (
+        f['rod_corners_to_groove_no_pads'], f['rod_corners_to_groove'], c['pad_t']))

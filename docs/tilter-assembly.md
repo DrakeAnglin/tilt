@@ -216,8 +216,12 @@ Tighten them down.
 ### D6. Foam pads
 Stick-on foam pads, 3/8 in (about 10 mm) across and 2 mm thick: 4 under the floor (one each corner), 1 on the middle of
 each long side wall. They keep the tilter off the metal rail, so the rail does not pick up the motor's buzz. Use
-soft foam pads, not hard rubber: hard rubber passes the vibration on. If the rod binds once the tilter is in,
-leave the side pads off.
+soft foam pads, not hard rubber: hard rubber passes the vibration on.
+
+By the CAD, in the rail with no pads, the tilter has 2.0 mm of room each side, 0.2 mm under its floor and 0.3 mm
+under the rail's lips. So the side pads fit, but the floor pads fit only squashed, and they lift the tilter's rod
+bore. If the tilter will not go in under the lips or the rod binds, use thinner pads under the floor or leave those
+off first, then the side ones.
 
 📷 **Photo D6:** coming soon: where the pads go.
 
@@ -228,7 +232,7 @@ leave the side pads off.
 2. Set it up in the Tilt app ([build guide, step 8](build-guide.md#8-set-up-in-the-tilt-app)). Keep it on the
    bench for this.
 3. Then into the rail, and push the rod through. Turn the wand a little if it stops. If the rod binds, use thinner
-   pads or leave the side ones off.
+   pads under the floor or leave those off first, then the side ones (step D6).
 
 ![the finished tilter](photos/tilter/done-tilter.jpg)
 

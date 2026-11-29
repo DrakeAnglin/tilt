@@ -20,6 +20,9 @@
 //   mutexes        know if they are held; a give with no take or a second take is a fault. duringTake(m, fn, skip):
 //                  fn runs once inside a later take of m, before it is taken, after `skip` takes are let by (what
 //                  another task did while this one waited for the lock)
+//   semaphores     a binary one (xSemaphoreCreateBinary) is given or not. A take with a wait that finds it not given
+//                  first runs duringWait's fn (what the other tasks do meanwhile: it may give it), then, still not
+//                  given, moves the clock by the wait and fails. A wait for ever that is never given is a fault
 //   random bytes   by default a counted stream (never the same bytes twice, also across restarts); queueRandom puts
 //                  the exact bytes the next esp_fill_random calls give (a test vector's), then the stream goes on
 //   the MAC        setMac: what esp_read_mac gives (a restart puts back the default 02:00:00:00:00:01)
@@ -55,6 +58,7 @@
 namespace host {
 
 struct Mutex { bool held = false; };
+struct Binary { bool given = false; };                 // a binary semaphore (freertos/semphr.h)
 struct PmLock { int held = 0, acquires = 0, releases = 0; };   // a stay-awake lock (esp_pm.h)
 // The two firmware slots (esp_ota_ops.h): the running one, and whether the other holds a firmware to go back to.
 enum SlotState { SLOT_UNREADABLE = -1, SLOT_KEPT = 2, SLOT_ON_TRIAL = 1, SLOT_GONE_BACK = 3 };
@@ -92,6 +96,8 @@ struct Board {
   bool ledcTimer = false;
   int resetReason = 1;                                 // ESP_RST_POWERON
   std::deque<Mutex> mutexes;
+  std::deque<Binary> binaries;
+  std::function<void()> waitHook;                      // runs inside a take that would wait (duringWait)
   std::deque<Task> tasks;                              // the tasks made since the start (xTaskCreate)
   std::deque<PmLock> pmLocks;
   bool usb = false;                                    // a computer on the USB port
@@ -212,6 +218,8 @@ inline void restart() {
   b.pendingDuty.clear();
   b.ledcTimer = false;
   b.mutexes.clear();
+  b.binaries.clear();
+  b.waitHook = nullptr;
   b.tasks.clear();
   b.pmLocks.clear();
   b.usb = false;
@@ -240,6 +248,17 @@ inline void beforeTake(void *m) {                      // from xSemaphoreTake (f
   b.takeHook = nullptr;                                // once: fn may take the same mutex
   b.takeMutex = nullptr;
   fn();
+}
+
+// ---- binary semaphores (freertos/semphr.h)
+inline Binary *binaryOf(void *m) { for (auto &x : board().binaries) if (&x == m) return &x; return nullptr; }
+inline void duringWait(std::function<void()> fn) { board().waitHook = fn; }
+inline bool binaryTake(Binary &x, uint32_t waitMs, bool forEver) {
+  if (!x.given && (waitMs || forEver) && board().waitHook) { std::function<void()> fn = board().waitHook; fn(); }
+  if (x.given) { x.given = false; return true; }
+  if (forEver) { fault("xSemaphoreTake for ever on a semaphore no task gives: the task would wait for ever"); return false; }
+  advanceMs(waitMs);
+  return false;
 }
 
 // ---- stay awake, USB

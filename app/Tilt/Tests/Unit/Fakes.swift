@@ -42,7 +42,7 @@ enum Fixture {
     static func controller(_ transport: Recorder = Recorder(), id: String = "c1", name: String = "Room", owner: Bool = true,
                            host: String = "10.0.0.9", read: Bool = true) async -> Controller {
         let rec = ControllerRecord(id: id, name: name, host: host, cid: "0000000000000001", owner: owner)
-        let c = Controller(record: rec, key: SymmetricKey(size: .bits256), client: ControllerClient(transport: transport))
+        let c = Controller(record: rec, client: ControllerClient(transport: transport))
         if read { c.state = try? await c.client.state() }
         return c
     }
