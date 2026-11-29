@@ -1,0 +1,14 @@
+Tilt opens, closes and tilts your window blinds from your iPhone and iPad, from Apple Home and Alexa, and with Siri.
+
+Tilt works with the Tilt kit: a printed tilter that fits inside the headrail of ordinary horizontal blinds, a small battery-powered controller for up to three blinds, and a plugged-in Tilt Hub that links them to your home. The wand still works by hand. No controller yet? Try the built-in demo room to see how it works.
+
+- Open, close or set any tilt, for one blind or every blind at once
+- Move gently over minutes instead of all at once
+- Schedules that open or close the blinds when it gets light or dark, read from the controller's solar panel
+- Schedules run on the controller itself, so they work even when your phone is away
+- Time, sunrise and sunset automations in Apple Home or Alexa
+- Scenes for the moments you use most
+- Apple Home, Alexa, Siri, a Home Screen widget and Control Center buttons
+- Share with the people you live with, as an Owner or a Guest
+
+Private by design: no account, no cloud server of our own, no tracking. Your iPhone talks to your Tilt Hub over your home Wi-Fi, and the hub talks to your controllers over Thread.
