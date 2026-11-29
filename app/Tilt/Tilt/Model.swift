@@ -233,7 +233,7 @@ final class AppModel {
     /// Pull to refresh, the same on every page: every controller (the waiting ones too), the Tilt Hub and the Scenes.
     func refresh() async {
         let cs = controllers
-        await Refresh.all(parts: (cs + waiting).map { c in { await c.refresh() } } + [{ await HubWatch.shared.refresh() }, { await SceneStore.shared.load(cs) }])
+        await Refresh.all(parts: (cs + waiting).map { c in { await c.refresh() } } + [{ await self.hub.refresh() }, { await SceneStore.shared.load(cs) }])
     }
 
     /// Ask the controller at `host` (through the Tilt Hub) to let this phone join. A new one, with no owner yet, takes
