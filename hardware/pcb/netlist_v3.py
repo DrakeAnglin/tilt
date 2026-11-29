@@ -84,26 +84,32 @@ _add('BT2', 'Keystone 590 (cell -)', 'BAT-', {1: 'GND'}, note='middle leg clippe
 _add('SW1', 'Reset (C&K PTS645VL39-2 LFS)', 'BTN', {1: 'REG_EN', 2: 'GND'}, note='holds the regulator off')
 
 # ------------------------------------------------------------------------------------------------ one jack: the input
-# AO4805 (datasheet p. 1): 1 S2, 2 G2, 3 S1, 4 G1, 5-6 D1, 7-8 D2. FET 1 is the backwards-plug guard (drain to the
-# jack, so its body diode passes a right-way plug and blocks a wrong-way one); FET 2 shorts the three series diodes
-# while the jack is under about 6.1 V.
-_add('Q4', 'AO4805', 'SOIC8', {1: 'VPROT', 2: 'BYP_G', 3: 'VPROT', 4: 'GUARD_G', 5: 'DCIN', 6: 'DCIN', 7: 'CHG_IN', 8: 'CHG_IN'},
+# Simulated in sim_v3_input.py. AO4805 (datasheet p. 1): 1 S2, 2 G2, 3 S1, 4 G1, 5-6 D1, 7-8 D2.
+#   FET 1 is the backwards-plug guard: drain to the jack, so its body diode passes a right-way plug and blocks a
+#     wrong-way one.
+#   FET 2 is the pass FET: fully on for a 5 V charger; it holds the charger's side at 5.9 V when the jack is higher
+#     (solar panels); it is off above 8.3 V at the jack (a wrong charger).
+# Two TL431s share one cathode node: U3 watches the charger's side (5.9 V), U4 the jack's side (8.3 V). Either one
+# pulls the 2N3906 on, which lifts the pass FET's gate. The gate moves slowly (1 uF to its source, 2.2 k up, 100 k
+# down): the FET starts off and comes on over about a tenth of a second, and the loop is steady.
+_add('Q4', 'AO4805', 'SOIC8', {1: 'VPROT', 2: 'PASS_G', 3: 'VPROT', 4: 'GUARD_G', 5: 'DCIN', 6: 'DCIN', 7: 'CHG_IN', 8: 'CHG_IN'},
      'Q4 input switches AO4805')
-_add('R1', '100k', 'R', {1: 'GUARD_G', 2: 'GND'}, 'R guard gate 100k', 'guard on for a right-way plug')
+_add('R1', '100k', 'R', {1: 'GUARD_G', 2: 'GND'}, 'R guard gate', 'guard on for a right-way plug')
 _add('D1', '12V zener (BZX79-C12)', 'ZV', {1: 'VPROT', 2: 'GUARD_G'}, 'Z guard gate 12V', 'keeps the gate inside its limit at 24 V; pad 1 = cathode')
-_add('D2', '1N4001', 'DV', {1: 'DIN_A', 2: 'VPROT'}, 'D in 1 1N4001', 'pad 1 = cathode (band, up)')
-_add('D3', '1N4001', 'DV', {1: 'DIN_B', 2: 'DIN_A'}, 'D in 2 1N4001')
-_add('D4', '1N4001', 'DV', {1: 'CHG_IN', 2: 'DIN_B'}, 'D in 3 1N4001')
 # TL431 in TO-92 (flat side toward you, legs down, left to right): reference, anode, cathode
-_add('U3', 'TL431B (TO-92)', 'TO92', {1: 'TRIP', 2: 'GND', 3: 'TL_K'}, 'U3 TL431', '1 reference, 2 anode, 3 cathode')
-_add('R2', '14.3k 1%', 'R', {1: 'VPROT', 2: 'TRIP'}, 'R trip 14.3k', 'trips at 6.1 V at the jack')
-_add('R3', '10.0k 1%', 'R', {1: 'TRIP', 2: 'GND'}, 'R trip 10.0k')
-_add('Q5', '2N3906', 'TO92', {1: 'VPROT', 2: 'Q5_B', 3: 'BYP_G'}, 'Q5 2N3906', '1 emitter, 2 base, 3 collector')
-_add('R4', '2.2k', 'R', {1: 'VPROT', 2: 'Q5_B'}, 'R drive 2.2k')
-_add('R5', '4.7k', 'R', {1: 'Q5_B', 2: 'TL_K'}, 'R drive 4.7k')
-_add('R6', '100k', 'R', {1: 'BYP_G', 2: 'GND'}, 'R bypass gate 100k', 'bypass on unless the comparator lifts it')
-_add('R7', '1M', 'R', {1: 'BYP_G', 2: 'TRIP'}, 'R hold 1M', 'a little hysteresis')
-_add('R8', '10k', 'R', {1: 'CHG_IN', 2: 'GND'}, 'R bleed 10k', 'lets the charger side fall when the plug is pulled')
+_add('U3', 'TL431B (TO-92)', 'TO92', {1: 'HOLD', 2: 'GND', 3: 'TL_K'}, 'U3 TL431 (hold 5.9 V)', '1 reference, 2 anode, 3 cathode')
+_add('R2', '41.2k 1%', 'R', {1: 'CHG_IN', 2: 'HOLD'}, 'R hold a', 'the charger side is held at 2.495 x (1 + 41.2 / 30.1) = 5.91 V')
+_add('R3', '30.1k 1%', 'R', {1: 'HOLD', 2: 'GND'}, 'R hold b')
+_add('U4', 'TL431B (TO-92)', 'TO92', {1: 'CUT', 2: 'GND', 3: 'TL_K'}, 'U4 TL431 (off above 8.3 V)', '1 reference, 2 anode, 3 cathode')
+_add('R4', '69.8k 1%', 'R', {1: 'VPROT', 2: 'CUT'}, 'R cut a', 'off above 2.495 x (1 + 69.8 / 30.1) = 8.28 V at the jack')
+_add('R5', '30.1k 1%', 'R', {1: 'CUT', 2: 'GND'}, 'R cut b')
+_add('Q5', '2N3906', 'TO92', {1: 'VPROT', 2: 'Q5_B', 3: 'Q5_C'}, 'Q5 2N3906', '1 emitter, 2 base, 3 collector')
+_add('R6', '680', 'R', {1: 'VPROT', 2: 'Q5_B'}, 'R drive a', 'the TL431s work at about 1 mA')
+_add('R7', '2.2k', 'R', {1: 'Q5_B', 2: 'TL_K'}, 'R drive b')
+_add('R8', '2.2k', 'R', {1: 'Q5_C', 2: 'PASS_G'}, 'R gate slow', 'gate toward off: 2 ms')
+_add('R18', '100k', 'R', {1: 'PASS_G', 2: 'GND'}, 'R pass gate', 'gate toward on: 0.1 s; at 24 V it leaves the gate 0.5 V from off')
+_add('C9', '1uF', 'C', {1: 'PASS_G', 2: 'VPROT'}, 'C gate slow 1u', 'the slow gate')
+_add('R19', '100k', 'R', {1: 'CHG_IN', 2: 'GND'}, 'R bleed', 'the charger side falls to zero in the dark, which resets the chip\'s timer')
 
 # ------------------------------------------------------------------------------------------------ charging
 _add('U1', 'BQ21040DBV', 'SOT23-6', {1: 'TS', 2: 'VBAT', 3: 'CHG', 4: 'ISET', 5: 'GND', 6: 'CHG_IN'}, 'U1 charger BQ21040')

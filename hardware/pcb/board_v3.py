@@ -190,7 +190,7 @@ def silk(board):
 
 # track widths (mm). The battery line's trunk and the motors' ground return are laid first, wide, on an empty board;
 # the branches to the small parts are thin enough to leave their pads cleanly. 0.4 mm carries the charger's 0.55 A
-WIDTH = {'VBAT': 0.4, 'CELL+': 0.8, 'GND': 0.3, 'DCIN': 0.4, 'VPROT': 0.4, 'DIN_A': 0.4, 'DIN_B': 0.4, 'CHG_IN': 0.4,
+WIDTH = {'VBAT': 0.4, 'CELL+': 0.8, 'GND': 0.3, 'DCIN': 0.4, 'VPROT': 0.4, 'CHG_IN': 0.4,
          '+3V3': 0.4, '+3V3_T': 0.4, 'VBAT_T': 0.6, 'P1_VBAT': 0.5, 'P2_VBAT': 0.5, 'P3_VBAT': 0.5}
 FIRST = {'VBAT': ([('F4', '1'), ('D6', '1'), ('C5', '1'), ('F1', '1'), ('W1', '1')], 0.6),
          'VBAT_T': ([('W1', '2'), ('F2', '1'), ('F3', '1')], 0.6),
@@ -201,7 +201,7 @@ TRIES = 3
 
 def base_order():
     jack_side = ['P%d_%s' % (k, sig) for k in (1, 2, 3) for sig in ('IN1', 'IN2', 'EN', 'ANG')]
-    power = ['CELL+', 'VBAT', 'VBAT_T', '+3V3_T', 'P1_VBAT', 'P2_VBAT', 'P3_VBAT', 'DCIN', 'VPROT', 'DIN_A', 'DIN_B', 'CHG_IN', '+3V3']
+    power = ['CELL+', 'VBAT', 'VBAT_T', '+3V3_T', 'P1_VBAT', 'P2_VBAT', 'P3_VBAT', 'DCIN', 'VPROT', 'CHG_IN', '+3V3']
     # GND is not in the list: its trunk is laid first, and every other GND pad is joined by the two ground fills
     # (a through-hole pad touches both), with a short track to a via for the few surface-mount ones
     return jack_side + power + sorted(n for n in N.nets() if n not in power and n not in jack_side and n != 'GND')
