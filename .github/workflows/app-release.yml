@@ -1,0 +1,131 @@
+name: App release
+
+# Run by hand (Actions, App release, Run workflow): it tests the app, builds it, uploads it to App Store Connect and
+# sends it to Apple's review, set to release by itself once approved. Nothing releases on a merge or on a timer.
+# How it works: docs/developer/app-store.md, "Releasing the app".
+# A pull request that changes the release path builds and signs "to run locally": no key, nothing uploaded.
+on:
+  workflow_dispatch:
+    inputs:
+      ignore_bench_check:
+        description: Release even though a merged app change still has bench-check
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/app-release.yml
+      - tools/app_release.py
+      - tools/app_listing.py
+      - tools/app_archive.sh
+      - tools/app_tests.sh
+      - app/Tilt/**
+
+concurrency:
+  # One release at a time. Dry runs have their own group, so they never replace a release that is waiting.
+  group: app-release-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # The App Store Connect key lives in the "app-store" environment, allowed for the main branch only.
+    environment: app-store
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install cryptography==46.0.3
+      - name: Can it release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          IGNORE_BENCH: ${{ inputs.ignore_bench_check }}
+        run: |
+          if [ -z "$ASC_KEY_P8" ]; then
+            echo "::error::No App Store Connect key yet (docs/developer/app-store.md, Set up once)."
+            exit 1
+          fi
+          export ASC_KEY_PATH="$RUNNER_TEMP/asc.p8"
+          (umask 077; printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_PATH")
+          if [ "$IGNORE_BENCH" = true ]; then set -- --ignore-bench-check; else set --; fi
+          python3 tools/app_release.py plan "$@" > plan.txt
+          cat plan.txt >> "$GITHUB_OUTPUT"
+          # Asked for by hand, so "not now" is a failed run that says why.
+          if grep -q '^release=false' plan.txt; then echo "::error::$(sed -n 's/^reason=//p' plan.txt)"; exit 1; fi
+
+  release:
+    needs: plan
+    # !cancelled(): a pull request skips "plan" but still does the dry run, and "Cancel workflow" still stops it.
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.plan.outputs.release == 'true') }}
+    runs-on: xcode-27      # Xcode 27: what the app is written with; macos-26 cannot compile it
+    timeout-minutes: 120
+    environment: ${{ github.event_name != 'pull_request' && 'app-store' || '' }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version || '0.0.1' }}
+      BUILD: ${{ needs.plan.outputs.build || '1' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install cryptography==46.0.3
+      - name: Newest released Xcode
+        # Apple takes App Store builds from released Xcode only, never a beta.
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_[0-9]*.app | grep -viE 'beta|candidate' | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+      - name: App tests          # on a pull request too: they must pass on this runner, or nothing ever ships
+        run: tools/app_tests.sh
+      - name: Build, sign and upload
+        env:
+          ASC_KEY_ID: ${{ github.event_name != 'pull_request' && secrets.ASC_KEY_ID || '' }}
+          ASC_ISSUER_ID: ${{ github.event_name != 'pull_request' && secrets.ASC_ISSUER_ID || '' }}
+          ASC_KEY_P8: ${{ github.event_name != 'pull_request' && secrets.ASC_KEY_P8 || '' }}
+        run: |
+          if [ -n "$ASC_KEY_P8" ]; then
+            export ASC_KEY_PATH="$RUNNER_TEMP/asc.p8"
+            (umask 077; printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_PATH")
+          fi
+          tools/app_archive.sh "$VERSION" "$BUILD" "$RUNNER_TEMP/app"
+      - name: Send to Apple's review
+        if: github.event_name != 'pull_request'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_PATH: ${{ runner.temp }}/asc.p8
+        run: python3 tools/app_release.py submit --version "$VERSION" --build "$BUILD"
+
+  # Its own job, so that only this one may write to the repo.
+  tag:
+    needs: [plan, release]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag what was released
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          # -f: a version sent again (after a rejection) moves its tag to the newer commit.
+          git tag -f "app-v$VERSION"
+          git push -f origin "app-v$VERSION"

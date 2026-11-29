@@ -84,7 +84,7 @@ enum HomeSetup {
     static func add(qr: String, code: String, name: String?) async -> String? {
         guard let r = request(qr: qr, code: code, name: name) else { return badCode }
         do {
-            _ = try await HMAccessorySetupManager().performAccessorySetup(using: r)
+            try await setUp(r)
             return nil
         } catch {
             if wasClosed(error) { return nil }
@@ -92,6 +92,9 @@ enum HomeSetup {
             return notOpened
         }
     }
+
+    /// Opens Apple's add screen and waits until the person is done with it: Apple Home's own in the app, a fake in the tests.
+    nonisolated(unsafe) static var setUp: (HMAccessorySetupRequest) async throws -> Void = { _ = try await HMAccessorySetupManager().performAccessorySetup(using: $0) }
 
     /// The person closed Apple's add screen: nothing more to show.
     static func wasClosed(_ error: Error) -> Bool { (error as? HMError)?.code == .operationCancelled }

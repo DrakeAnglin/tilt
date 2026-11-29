@@ -221,7 +221,7 @@ SOT23 = (3.6, 4.4, 1.3)       # SOT-23, SOT-23-5 and -6 with their legs' pads (t
 PR02 = (4.2, 17.2, 3.9)       # Vishay PR02 2 W: body dia 3.9 x 10 (12 over its caps), legs 15 apart
 SOIC8 = (5.4, 7.6, 1.8)        # SOIC-8 with its legs' pads
 TO92 = (4.9, 5.6, 6.0)        # TO-92, legs in a line
-DO201 = (5.8, 16.5, 5.3)      # 1N5822 lying: body dia 5.3 x 9.5, legs 12.7 apart, dia 3.2 pads
+DV = (3.3, 5.6, 9.0)          # a 1N5819 standing
 
 
 def _p(name, bx0, by0, size=RV, along='y', shape='stand'):
@@ -301,7 +301,13 @@ def comps(c=None):
     # --- the battery line: backwards-cell diode along the cell's edge; then the header for a cell with a lead, the
     # charge light, the fuse and the 470 uF (the tall ones clear of a cable in the ESP's own USB)
     cl, ct_, ch = c['fuse_cell']
-    out += [_p('D backwards cell 1N5822', 20.9, e1 + 7.0, DO201, shape='axial'),
+    # the cell guard, at the cell's edge: three AO3401A one above the other, the 2N3904 that works their gates, then
+    # its three resistors, the wake resistor and the battery line's small clamp diode
+    out += [_p('Q%d cell guard AO3401A' % (6 + k), 21.6, e1 + 7.0 + 3.8 * k, SOT23, 'x', 'chip') for k in range(3)]
+    out += [_p('Q9 cell guard 2N3904', 21.0, e1 + 18.5, TO92, 'x', 'box')]
+    out += [_p(nm, 15.2, e1 + 31.0 + ROW * k, along='x') for k, nm in enumerate(
+        ('R cell guard pull-up', 'R cell guard base', 'R cell guard base to ground', 'R cell wake'))]
+    out += [_p('D battery line clamp 1N5819', 15.2, e1 + 31.0 + ROW * 4, DV, 'x', 'stand'),
             ('Temperature sensor NTC', 24.5, 26.6, e1 + 23.7, e1 + 28.3, 6.0, 'box'),  # its bead is bent over to touch the cell
             ('JST-XH header', 0.6, 9.1, e1 + 18.2, e1 + 25.1, 7.0, 'box'),             # its plug stands 10 high
             _p('Charge light', 9.4, e1 + 18.2, LED3, 'x', 'box'), _p('R bleed', 9.4, e1 + 23.0, along='x'),

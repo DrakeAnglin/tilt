@@ -775,6 +775,11 @@ for k in hubKinds + ["hub-offline"] {
 }
 check(AlertWords.title(kind: "stall", room: "Den", detail: "Left") == "Den: Left got stuck", "a stall names the blind")
 check(AlertWords.body(kind: "batt-low", room: "Den", detail: "15").hasPrefix("The battery is at 15%."), "the battery alert gives the percent")
+let pushed = AlertWords.push(["kind": "stall", "name": "Den", "detail": "Left"])
+check(pushed?.title == "Den: Left got stuck" && pushed?.body == AlertWords.body(kind: "stall", room: "Den", detail: "Left"), "a push's words from the Alert record's fields")
+let pushedBare = AlertWords.push(["kind": "silent"])
+check(pushedBare?.title == AlertWords.title(kind: "silent", room: "", detail: ""), "a push with only a kind")
+check(AlertWords.push(nil) == nil && AlertWords.push(["name": "Den"]) == nil, "no fields or no kind: iOS shows the push as it came")
 let rules = (try? String(contentsOfFile: "../../firmware/tilt_hub/main/alert_rules.h", encoding: .utf8)) ?? ""
 check(rules.contains("ALERT_LOW_PCT = \(ControllerState.Battery.lowPercent),") && rules.contains("ALERT_CRIT_PCT = \(ControllerState.Battery.criticalPercent),"), "the hub's battery lines are the app's (alert_rules.h)")
 let hubSrc = rules + ["hub_alerts.h", "hub_api.h"].map { (try? String(contentsOfFile: "../../firmware/tilt_hub/main/\($0)", encoding: .utf8)) ?? "" }.joined()
@@ -1183,6 +1188,31 @@ check(demoRecord.onHub == false && ControllerRecord(id: "a", name: "a", host: "1
 check(blind(mov: 0, q: 0, last: "blocked: no turn").stuck && !blind(mov: 1, last: "blocked: no turn").stuck && !blind(q: 1, last: "blocked: no turn").stuck && !blind(last: "reached open").stuck, "stuck: the last move was blocked, and it is not moving or waiting its turn")
 let wordsState = ControllerState(v: "2.3.0", name: "Den", batt: batt0, closeUp: 1, sync: 0, mv: -1, hk: nil, asks: nil, hkey: nil, me: nil, gentle: nil, topic: nil, b: [blindAt(100), blindAt(96)])
 check(TiltActions.words(wordsState) == "Closed", "the widget's line for a room")
+
+// ---- the widget (Shared/WidgetRooms.swift): each room's line, and when it looks again
+let wDemoState = try await ControllerClient(transport: Demo()).state()
+let wTilts = wDemoState.b.compactMap(\.tilt)
+let wEntry = await WidgetRooms.load([(demoRecord, ControllerClient(transport: Demo())), (keylessRecord, ControllerClient(transport: DeadHub()))],
+                                    now: Date(timeIntervalSince1970: 5))
+check(wEntry.paired && wEntry.date == Date(timeIntervalSince1970: 5), "the widget: paired, at the time asked")
+check(wEntry.rooms.map(\.name) == ["Living Room (Demo)", "Office"], "the widget: one line per controller, in order")
+check(wEntry.rooms[0].status == TiltActions.words(wDemoState) && abs(wEntry.rooms[0].closed - wTilts.map(abs).reduce(0, +) / Double(wTilts.count) / 100) < 1e-9,
+      "the widget: a room's words, and how closed it is (the average tilt)")
+check(wEntry.rooms[1] == RoomLine(name: "Office", status: "Not reachable", closed: 0), "the widget: a room that does not answer, under its saved name")
+check(!wEntry.moving && wEntry.refresh == 900, "the widget: nothing moving, it looks again in 15 minutes")
+let wNone = await WidgetRooms.load([])
+check(!wNone.paired && wNone.rooms.isEmpty, "the widget: no controller, so it asks to open Tilt")
+let wUnready = BlindState(name: "B", hid: 0, pres: 1, seen: 1, cal: 0, tilt: 80, tgt: nil, mov: 0, q: 0, fav: 0, ang: nil, last: "")
+let wLine = WidgetRooms.line(ControllerState(v: "2.3.0", name: "Den", batt: batt0, closeUp: 1, sync: 0, mv: -1, hk: nil, asks: nil, hkey: nil, me: nil, gentle: nil, topic: nil,
+                                             b: [blindAt(-100), blindAt(50), wUnready]))
+check(wLine.name == "Den" && wLine.closed == 0.75, "the widget: closed down counts as closed up, and a blind not set up is left out")
+check(WidgetRooms.line(ControllerState(v: "2.3.0", name: "Den", batt: batt0, closeUp: 1, sync: 0, mv: -1, hk: nil, asks: nil, hkey: nil, me: nil, gentle: nil, topic: nil, b: [wUnready])).closed == 0,
+      "the widget: no blind ready, open")
+let wMoving = TiltEntry(date: .now, rooms: [RoomLine(name: "A", status: "Open", closed: 0), RoomLine(name: "B", status: "Moving", closed: 0), RoomLine(name: "C", status: "Open", closed: 0)], paired: true)
+check(wMoving.moving && wMoving.refresh == 20, "the widget: a blind moving, it looks again in 20 seconds")
+check(wMoving.shown(small: true).map(\.name) == ["A"] && wMoving.shown(small: false).map(\.name) == ["A", "B"], "the widget: one room on the small one, two on the medium one")
+let wSample = TiltEntry.placeholder(at: Date(timeIntervalSince1970: 9))
+check(wSample.paired && wSample.date == Date(timeIntervalSince1970: 9) && wSample.rooms == [RoomLine(name: "Living Room", status: "Open", closed: 0)], "the widget gallery's sample")
 
 // ---- the rest of the controller commands (Shared/Client.swift), against a scripted controller
 let clog = Recorder()

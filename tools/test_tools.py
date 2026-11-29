@@ -3,14 +3,19 @@
   python3 -m unittest tools/test_tools.py
 The blinds_client tests need the 'cryptography' package (the ESP-IDF python has it); they are skipped without it.
 """
+import contextlib
+import io
+import json
 import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '../hardware/pcb'))
+import app_release  # noqa: E402
 import app_listing  # noqa: E402
 import bambu  # noqa: E402
 import bambu_project  # noqa: E402
@@ -29,6 +34,179 @@ try:
     import blinds_client
 except ImportError:
     blinds_client = None
+
+
+class FakeStore:
+    """App Store Connect as app_release sees it: versions and builds in, the writes recorded."""
+    def __init__(self, versions=(('1.0', 'READY_FOR_SALE'),), builds=(4,), states=('VALID',), review=(), items=()):
+        self.versions = [{'id': 'v%d' % i, 'attributes': {'versionString': v, 'appVersionState': s}}
+                         for i, (v, s) in enumerate(versions)]
+        self.builds, self.states, self.review, self.items = builds, list(states), list(review), list(items)
+        self.writes = []
+
+    def __call__(self, method, path, query=None, body=None):
+        if method != 'GET':
+            self.writes.append((method, path, body))
+            return {'data': {'id': 'new'}}
+        if path == '/v1/apps':
+            return {'data': [{'id': 'other', 'attributes': {'bundleId': 'app.tilt.blinds.x'}},
+                             {'id': 'app', 'attributes': {'bundleId': 'app.tilt.blinds'}}]}
+        if path.endswith('/appStoreVersions'):
+            return {'data': self.versions}
+        if path == '/v1/builds' and 'filter[version]' in query:
+            state = self.states.pop(0)
+            return {'data': [] if state is None else [{'id': 'b', 'attributes': {'processingState': state}}]}
+        if path == '/v1/builds':
+            return {'data': [{'attributes': {'version': str(b)}} for b in self.builds]}
+        if path.endswith('/appStoreVersionLocalizations'):
+            return {'data': [{'id': 'en'}]}
+        if path == '/v1/reviewSubmissions':
+            return {'data': self.review}
+        return {'data': self.items}
+
+
+def fake_shell(tags='', changed='app/Tilt/Tilt/TiltApp.swift', held=()):
+    def sh(*command):
+        if command[:2] == ('git', 'tag'):
+            return tags
+        if command[:2] == ('git', 'diff'):
+            return changed
+        return json.dumps([{'number': n, 'files': [{'path': p}]} for n, p in held])
+    return sh
+
+
+class AppRelease(unittest.TestCase):
+    def test_plan_releases_one_patch_up_with_the_next_build(self):
+        got = app_release.plan(FakeStore(builds=(3, 4)), fake_shell(), '1.0')
+        self.assertEqual((got['release'], got['version'], got['build']), (True, '1.0.1', 5))
+
+    def test_a_higher_version_in_the_project_wins_and_an_open_version_is_reused(self):
+        self.assertEqual(app_release.plan(FakeStore(), fake_shell(), '1.1')['version'], '1.1')
+        store = FakeStore(versions=(('1.0', 'READY_FOR_SALE'), ('1.2', 'PREPARE_FOR_SUBMISSION')))
+        self.assertEqual(app_release.plan(store, fake_shell(), '1.0')['version'], '1.2')
+
+    def test_plan_waits(self):
+        def reason(store=None, sh=None):
+            got = app_release.plan(store or FakeStore(), sh or fake_shell(), '1.0')
+            self.assertFalse(got['release'])
+            return got['reason']
+        self.assertIn('not changed', reason(sh=fake_shell(tags='app-v1.0.1\n', changed='app/Tilt/Tests/main.swift')))
+        held = reason(sh=fake_shell(held=[(7, 'app/Tilt/Shared/Api.swift'), (8, 'firmware/x.h')]))
+        self.assertIn('#7', held)
+        self.assertNotIn('#8', held)
+        sh = fake_shell(held=[(7, 'app/Tilt/Shared/Api.swift')])
+        self.assertTrue(app_release.plan(FakeStore(), sh, '1.0', bench=False)['release'])
+        self.assertIn('with Apple', reason(FakeStore(versions=(('1.0', 'WAITING_FOR_REVIEW'),))))
+        self.assertIn('rejected', reason(FakeStore(versions=(('1.0', 'REJECTED'),))))
+        self.assertIn('by hand', reason(FakeStore(versions=(('1.0', 'PREPARE_FOR_SUBMISSION'),))))
+
+    def test_an_app_change_since_the_tag_releases_and_a_firmware_bench_check_does_not_hold(self):
+        sh = fake_shell(tags='app-v1.0.1\n', held=[(8, 'firmware/x.h')])
+        self.assertTrue(app_release.plan(FakeStore(), sh, '1.0')['release'])
+
+    def test_in_app(self):
+        self.assertTrue(app_release.in_app('app/Tilt/Info.plist'))
+        for path in ('app/Tilt/whats-new.txt', 'app/Tilt/Info.plist.bak', 'app/README.md'):
+            self.assertFalse(app_release.in_app(path))
+
+    def test_the_project_and_the_release_notes_are_readable(self):
+        self.assertRegex(app_release.code_version(), r'^\d+\.\d+')
+        self.assertTrue(app_release.release_notes())
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'app/Tilt'))
+            open(os.path.join(d, 'app/Tilt/whats-new.txt'), 'w').close()
+            with self.assertRaises(SystemExit):
+                app_release.release_notes(d)
+
+    def test_wait_for_build(self):
+        slept = []
+        store = FakeStore(states=(None, 'PROCESSING', 'VALID'))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(app_release.wait_for_build(store, 'app', '1.0.1', 5, slept.append), 'b')
+            self.assertEqual(len(slept), 2)
+            with self.assertRaises(SystemExit):
+                app_release.wait_for_build(FakeStore(states=('INVALID',)), 'app', '1.0.1', 5, slept.append)
+            with self.assertRaises(SystemExit):
+                app_release.wait_for_build(FakeStore(states=('PROCESSING',)), 'app', '1.0.1', 5, slept.append, 1)
+
+    def test_submit_makes_the_version_and_sends_it_to_release_after_approval(self):
+        store = FakeStore()
+        app_release.submit(store, 'app', '1.0.1', 'b', {'whatsNew': 'New things.'})
+        self.assertEqual([(m, p) for m, p, _ in store.writes], [
+            ('POST', '/v1/appStoreVersions'), ('PATCH', '/v1/appStoreVersions/new/relationships/build'),
+            ('PATCH', '/v1/appStoreVersionLocalizations/en'), ('POST', '/v1/reviewSubmissions'),
+            ('POST', '/v1/reviewSubmissionItems'), ('PATCH', '/v1/reviewSubmissions/new')])
+        self.assertEqual(store.writes[0][2]['data']['attributes']['releaseType'], 'AFTER_APPROVAL')
+        self.assertTrue(store.writes[-1][2]['data']['attributes']['submitted'])
+
+    def test_submit_picks_up_where_a_stopped_run_left_off(self):
+        store = FakeStore(versions=(('1.0', 'READY_FOR_SALE'), ('1.0.1', 'READY_FOR_REVIEW')),
+                          review=[{'id': 'r'}], items=[{'id': 'i'}])
+        self.assertEqual(app_release.plan(store, fake_shell(), '1.0')['version'], '1.0.1')
+        app_release.submit(store, 'app', '1.0.1', 'b', {'whatsNew': 'New things.'})
+        paths = [p for _, p, _ in store.writes]
+        self.assertEqual(paths[:2], ['/v1/reviewSubmissionItems/i', '/v1/appStoreVersions/v1'])
+        self.assertNotIn('/v1/appStoreVersions', paths)
+        self.assertNotIn('/v1/reviewSubmissions', paths)
+        self.assertIn('/v1/reviewSubmissionItems', paths)
+        self.assertEqual(paths[-1], '/v1/reviewSubmissions/r')
+
+    def test_main(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            app_release.main(['plan', '--ignore-bench-check'], FakeStore(), fake_shell())
+            store = FakeStore()
+            app_release.main(['submit', '--version', '1.0.1', '--build', '5'], store)
+        sent = next(b['data']['attributes'] for _, p, b in store.writes if 'Localizations' in p)
+        self.assertEqual(sorted(sent), ['description', 'keywords', 'promotionalText', 'whatsNew'])
+        self.assertIn('release=true\n', out.getvalue())
+        self.assertIn('is with Apple', out.getvalue())
+
+    def test_main_holds_for_bench_check_unless_told_to_ignore_it(self):
+        sh = fake_shell(held=[(7, 'app/Tilt/Shared/Api.swift')])
+        for argv, said in ((['plan'], 'release=false'), (['plan', '--ignore-bench-check'], 'release=true')):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                app_release.main(argv, FakeStore(), sh)
+            self.assertIn(said, out.getvalue())
+
+    def test_no_such_app_and_a_real_command(self):
+        with self.assertRaises(SystemExit):
+            app_release.app_id(lambda *a: {'data': []})
+        self.assertIn('whats-new', app_release.run('git', 'rev-parse', '--show-prefix') + 'whats-new')
+
+    @unittest.skipUnless(blinds_client, 'needs cryptography')
+    def test_call_signs_a_token_apple_can_check(self):
+        import base64
+        import urllib.error
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec, utils
+        key = ec.generate_private_key(ec.SECP256R1())
+        seen = []
+
+        def urlopen(request, timeout):
+            seen.append(request)
+            if request.full_url.endswith('/v1/no'):
+                raise urllib.error.HTTPError(request.full_url, 403, 'no', {}, io.BytesIO(b'not allowed'))
+            return io.BytesIO(b'' if request.method == 'PATCH' else b'{"data": 1}')
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'k.p8')
+            with open(path, 'wb') as f:
+                f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                          serialization.NoEncryption()))
+            env = {'ASC_KEY_ID': 'KID', 'ASC_ISSUER_ID': 'ISS', 'ASC_KEY_PATH': path}
+            with mock.patch.dict(os.environ, env), mock.patch.object(app_release.urllib.request, 'urlopen', urlopen):
+                self.assertEqual(app_release.call('GET', '/v1/apps', {'limit': 1}), {'data': 1})
+                self.assertEqual(app_release.call('PATCH', '/v1/x', body={'a': 1}), {})
+                with self.assertRaisesRegex(SystemExit, 'not allowed'):
+                    app_release.call('GET', '/v1/no')
+        head, body, signature = seen[0].headers['Authorization'].split()[1].split('.')
+        raw = base64.urlsafe_b64decode(signature + '==')
+        key.public_key().verify(utils.encode_dss_signature(int.from_bytes(raw[:32], 'big'),
+                                                           int.from_bytes(raw[32:], 'big')),
+                                (head + '.' + body).encode(), ec.ECDSA(hashes.SHA256()))
+        self.assertEqual(json.loads(base64.urlsafe_b64decode(body + '=='))['aud'], 'appstoreconnect-v1')
 
 
 class ReleaseFirmware(unittest.TestCase):

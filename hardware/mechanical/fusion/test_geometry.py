@@ -252,8 +252,8 @@ class ControllerV3Fit(unittest.TestCase):
         self.assertGreater(len(V3.comps(V3.params(3))), len(V3.comps(V3.params(1))))   # ports 2 and 3 left off
         names = [p[0] for p in V3.comps(V3.params(3))]
         self.assertEqual(len(names), len(set(names)))
-        self.assertEqual(len(names), 81)                                   # none dropped for want of a slot
-        self.assertEqual(len(V3.comps(V3.params(1))), 53)
+        self.assertEqual(len(names), 89)                                   # none dropped for want of a slot
+        self.assertEqual(len(V3.comps(V3.params(1))), 61)
         for must in ('R EN pull-up', 'C EN', 'Charge light'):
             self.assertIn(must, names)
         for must in ('U1 charger BQ21040', 'U2 regulator RT9080', 'R DC sense a', 'C DC sense 100n', 'F cell fuse MF-RG400', 'C 470uF',
@@ -261,11 +261,12 @@ class ControllerV3Fit(unittest.TestCase):
             self.assertIn(must, names)
 
     def test_small_parts_are_through_hole(self):
-        """Resistors and capacitors are the ordinary kind with legs. Only the six chips that are not made with long
-        legs are surface-mount."""
+        """Resistors and capacitors are the ordinary kind with legs. Only the nine chips that are not made with
+        long legs are surface-mount."""
         cs = V3.comps(V3.params(3))
         chips = sorted(p[0] for p in cs if p[6] == 'chip')
         self.assertEqual(chips, ['P1 switch AO3401A', 'P2 switch AO3401A', 'P3 switch AO3401A', 'Q4 input switches AO4805',
+                                 'Q6 cell guard AO3401A', 'Q7 cell guard AO3401A', 'Q8 cell guard AO3401A',
                                  'U1 charger BQ21040', 'U2 regulator RT9080'])
         for p in cs:
             nm = p[0].split(' ', 1)[1] if p[0][:1] == 'P' and p[0][1:2].isdigit() else p[0]
@@ -413,7 +414,14 @@ class ControllerV3Board(unittest.TestCase):
         self.assertEqual(NET.BY_REF['C9']['pads'], {'1': 'PASS_G', '2': 'VPROT'})
         self.assertNotIn('VBUS', nets)                                                 # no USB-C on the board
         # the cell's line is fused and guarded; a port's battery + only through its own fuse
-        self.assertEqual(NET.BY_REF['F4']['pads'], {'1': 'VBAT', '2': 'CELL+'})
+        # the cell's line: fuse, then the guard's three FETs (drains to the cell), on only while the cell's terminal is positive
+        self.assertEqual(NET.BY_REF['F4']['pads'], {'1': 'CELL_F', '2': 'CELL+'})
+        for q in ('Q6', 'Q7', 'Q8'):
+            self.assertEqual(NET.BY_REF[q]['pads'], {'1': 'GUARD2_G', '2': 'VBAT', '3': 'CELL_F'})
+        self.assertEqual(NET.BY_REF['Q9']['pads'], {'1': 'GND', '2': 'Q9_B', '3': 'GUARD2_G'})
+        self.assertEqual(NET.BY_REF['R50']['pads'], {'1': 'VBAT', '2': 'GUARD2_G'})     # off by default
+        self.assertEqual(NET.BY_REF['R51']['pads'], {'1': 'CELL_F', '2': 'Q9_B'})        # the cell's side turns it on, never the charger's
+        self.assertNotIn(('Q9', '2'), nets['VBAT'])
         self.assertEqual(sorted(nets['CELL+']), [('BT1', '1'), ('F4', '2'), ('J5', '2')])
         # the end section's battery and 3.3 V lines come only through the two wire links: left out, the sawn edge is dead
         self.assertEqual(NET.BY_REF['W1']['pads'], {'1': 'VBAT', '2': 'VBAT_T'})
@@ -423,13 +431,13 @@ class ControllerV3Board(unittest.TestCase):
         self.assertEqual(tab_refs, {'Q2', 'Q3', 'R32', 'R42', 'C20', 'C30'})
         for net in ('VBAT', '+3V3'):
             self.assertFalse([r for r, _ in nets[net] if NET.BY_REF[r]['study'] and NET.BY_REF[r]['study'].startswith(('P2 ', 'P3 '))])
-        self.assertEqual(NET.BY_REF['D6']['pads'], {'1': 'VBAT', '2': 'GND'})
+        self.assertEqual((NET.BY_REF['D6']['value'], NET.BY_REF['D6']['pads']), ('1N5819', {'1': 'VBAT', '2': 'GND'}))
         for k in (1, 2, 3):
             self.assertEqual(sorted(nets['P%d_VBAT' % k]), sorted([('F%d' % k, '2'), (NET.PORT[k]['jack'], '1')]))
 
     def test_small_parts_are_through_hole_footprints(self):
         smd = sorted(p['ref'] for p in NET.PARTS if NET.FP[p['fp']].split(':')[0] in ('Package_TO_SOT_SMD', 'Package_SO'))
-        self.assertEqual(smd, ['Q1', 'Q2', 'Q3', 'Q4', 'U1', 'U2'])        # the six chips not made with long legs
+        self.assertEqual(smd, ['Q1', 'Q2', 'Q3', 'Q4', 'Q6', 'Q7', 'Q8', 'U1', 'U2'])    # the chips not made with long legs
         for p in NET.PARTS:
             if p['ref'][0] in 'RC':
                 self.assertIn('_THT:', NET.FP[p['fp']], p['ref'])

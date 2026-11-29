@@ -112,7 +112,7 @@ enum AddDevice {
 }
 
 /// After Ask to Join: the request went out, the code to compare with the owner's phone, and what happens next.
-private struct RequestSent: View {
+struct RequestSent: View {
     let name: String
     let progress: JoinProgress
     let done: () -> Void

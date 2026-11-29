@@ -3,38 +3,19 @@ import AppIntents
 import SwiftUI
 import WidgetKit
 
-struct RoomLine: Hashable { let name: String; let status: String; let closed: Double }
-struct TiltEntry: TimelineEntry {
-    let date: Date
-    let rooms: [RoomLine]
-    let paired: Bool
-    var moving: Bool { rooms.contains { $0.status == "Moving" } }
-}
+/// What each entry says is Shared/WidgetRooms.swift: this is WidgetKit's side of it.
+extension TiltEntry: TimelineEntry {}
 
 struct TiltProvider: TimelineProvider {
-    func placeholder(in context: Context) -> TiltEntry { TiltEntry(date: .now, rooms: [RoomLine(name: "Living Room", status: "Open", closed: 0)], paired: true) }
+    func placeholder(in context: Context) -> TiltEntry { .placeholder() }
     func getSnapshot(in context: Context, completion: @escaping (TiltEntry) -> Void) {
-        if context.isPreview { completion(placeholder(in: context)) } else { Task { completion(await load()) } }
+        if context.isPreview { completion(.placeholder()) } else { Task { completion(await WidgetRooms.load()) } }
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<TiltEntry>) -> Void) {
         Task {
-            let e = await load()
-            completion(Timeline(entries: [e], policy: .after(.now + (e.moving ? 20 : 900))))     // look again soon while a blind is moving
+            let e = await WidgetRooms.load()
+            completion(Timeline(entries: [e], policy: .after(.now + e.refresh)))
         }
-    }
-    private func load() async -> TiltEntry {
-        let links = TiltActions.clients()
-        var rooms: [RoomLine] = []
-        for (rec, client) in links {
-            if let s = try? await client.state() {
-                let tilts = s.b.filter(\.ready).compactMap(\.tilt)
-                let closed = tilts.isEmpty ? 0 : tilts.map { abs($0) }.reduce(0, +) / Double(tilts.count) / 100
-                rooms.append(RoomLine(name: s.name, status: TiltActions.words(s), closed: closed))
-            } else {
-                rooms.append(RoomLine(name: rec.name, status: "Not reachable", closed: 0))
-            }
-        }
-        return TiltEntry(date: .now, rooms: rooms, paired: !links.isEmpty)
     }
 }
 
@@ -59,7 +40,7 @@ struct TiltWidgetView: View {
                 Text("Open Tilt to add your blinds").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                 Spacer()
             } else {
-                ForEach(entry.rooms.prefix(family == .systemSmall ? 1 : 2), id: \.self) { r in
+                ForEach(entry.shown(small: family == .systemSmall), id: \.self) { r in
                     HStack(spacing: 10) {
                         MiniBlind(closed: r.closed)
                         VStack(alignment: .leading, spacing: 1) {

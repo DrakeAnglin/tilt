@@ -12,7 +12,10 @@ struct FoundController: Identifiable, Equatable {
 @MainActor @Observable
 final class Discovery {
     var found: [FoundController] = []
-    private var browser: NWBrowser?
+    /// Bonjour's browser while it runs (the tests hand it results).
+    private(set) var browser: NWBrowser?
+    /// Starts the browser looking: on the Wi-Fi in the app; a test does not start it and hands it results itself.
+    @ObservationIgnored var startBrowser: (NWBrowser) -> Void = { $0.start(queue: .main) }
 
     func start() {
         guard browser == nil else { return }
@@ -21,7 +24,7 @@ final class Discovery {
             let list = Discovery.found(results.compactMap { if case let .bonjour(txt) = $0.metadata { txt } else { nil } })
             Task { @MainActor in self?.found = list }
         }
-        b.start(queue: .main)
+        startBrowser(b)
         browser = b
     }
     func stop() { browser?.cancel(); browser = nil }
