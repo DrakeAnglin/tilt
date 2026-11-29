@@ -3,10 +3,9 @@ and the box, before the board is drawn in KiCad. Not a print file yet: the board
 body for every part at a place that can be routed), not a KiCad export.
 
 Layout, end A to end B:
-  * End A wall: port 1's RJ12 jack on the room side, the reset button in the middle, and the DC jack (a 5 V charger
-    or the solar panels: one jack for both) on the back wall's side, in front of the cell and well to the side of
-    the rod. The jacks hang over the board's edge and stop 0.1 inside the wall's outer face: flush, never proud. The
-    button is all inside, behind a pin hole. Between the DC jack and the button are the one-jack input parts.
+  * End A wall, from the room side: corner post, port 1's RJ12 jack, the DC jack (a 5 V charger or the solar
+    panels: one jack for both), the reset button behind a pin hole, corner post. The jacks hang over the board's
+    edge and stop 0.1 inside the wall's outer face: flush, never proud.
   * The 18650 lies in the board's notch along the back wall, on two tray saddles, between a Keystone 596 button
     contact (+, fixed) and a Keystone 590 leaf contact (-, sprung) that stand on the board at the notch's ends.
     The cell sets the board's length.
@@ -14,15 +13,18 @@ Layout, end A to end B:
     fuses, the 470 uF and the battery header.
   * The resistors and small capacitors are ordinary through-hole parts, at the size of KiCad's footprints for them;
     the resistors stand on end.
-  * Ports 2 and 3 are on an end section joined by a 10 mm neck, one jack each side of the rod's groove; their jacks
-    come through end wall B. PORTS = 1 builds the short box for a board with the end section sawn off.
+  * Ports 2 and 3 are whole on an end section joined by a 19 mm neck: jacks, fuses, switches and small parts. Two
+    wire links on the main board feed it, so a sawn edge has no live copper. Their jacks come through end wall B. PORTS = 1 builds the short box for a board with the end section sawn off.
   * The box stands on four 2 mm foam pads (the blind's lift cords run under it), so its floor is 2 mm above the
     rail's. The rod's groove is where the v2.2 box has it, measured from the rail: same center, floor height, radius.
 
-The tray's walls stop at the top of the jacks; each jack sits in a slot that is open upward and the lid's rim closes
-it. Putting the board in needs no tilt: it is lowered flat, 1.5 mm toward end B (the jacks there stand out through
-their slots meanwhile), then slid home so the DC jack enters its window in end wall A. The
-screws then hold it there. The Fusion driver walks that path backwards as a check, with 0.15 mm to spare.
+Two printed parts. The housing is the main one: the top with the rod's groove and all four walls. The board goes
+into it parts-first, so it carries everything that takes load: the four corner posts with the screws' inserts, the
+upper half of the cell's cradle, and solid plastic behind both cell contacts. The floor tray is shallow: the floor, a
+rim up to the jacks' sills with a tongue the housing sits over, a boss under each screw, the lower half of the
+cradle. Every jack's opening is a notch in the housing's wall that the tray's rim closes, so nothing slides. Four
+M3 screws come up through the tray's corners, under the foam pads. (In the code the housing is the 'Lid' group and
+the floor tray the 'Tray' group.)
 
 The contacts are made for a cell that rests on the board. Here the cell hangs through the board, so each contact's
 center leg (on the plate's line, right under the cell's end) is clipped off and the notch starts just behind the
