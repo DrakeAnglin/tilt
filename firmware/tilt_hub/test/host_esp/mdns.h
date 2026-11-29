@@ -1,5 +1,6 @@
 // Stand-in for ESP-IDF's mdns.h on the host board: the services the hub announces on Bonjour, kept by name with their
-// port and text record (hub_board.h: services). A text set for a service not added yet fails, as mDNS's does.
+// port and text record (hub_board.h: services). A text set for a service not added yet fails, as mDNS's does; a
+// removal is kept by name (removed) and fails for one not added.
 // Tests only.
 #pragma once
 #include <cstddef>
@@ -32,4 +33,9 @@ inline esp_err_t mdns_service_txt_set_for_host(const char *instance, const char 
   it->second.txt = hostMdnsTxt(txt, n);
   it->second.sets++;
   return ESP_OK;
+}
+inline esp_err_t mdns_service_remove_for_host(const char *instance, const char *type, const char *proto, const char *) {
+  std::string name = hostMdnsName(instance, type, proto);
+  hubhost::hubBoard().removed.push_back(name);
+  return hubhost::hubBoard().services.erase(name) ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
