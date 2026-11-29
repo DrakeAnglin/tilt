@@ -319,8 +319,8 @@ Numbers are from the datasheet named, read 2026-11-27. "Stock" parts are already
 | Diodes, 470 µF, JST-XH header, sockets | 1N5819 and the rest | stock | as v2.2 |
 | Resistors, capacitors, lights | from the kits | | |
 
-To buy new for v3: the charger, regulator, three transistors, the input switches and comparator, cell contacts, the two
-kinds of fuse, the diodes, the 2 W resistors, DC jack, button, sensor, and a 5 V charger or a USB-to-barrel cable. The resistors and capacitors are kit parts, but for the 1 % ones (14.3 k, 10.0 k, 237 k) and the 10 and 22 µF ceramics. DigiKey's live stock was not checked. The 6.2 V zeners on hand are not used.
+To buy new for v3: the charger, regulator, three transistors, the input's AO4805, two TL431s and 2N3906, cell contacts, the two
+kinds of fuse, the 1N5822 and the 12 V zener, the 2 W resistors, DC jack, button, sensor, and a 5 V charger or a USB-to-barrel cable. The resistors and capacitors are kit parts, but for the 1 % ones (41.2 k, 69.8 k, two 30.1 k, 237 k) and the 10 and 22 µF ceramics. DigiKey's live stock was not checked. The 6.2 V zeners on hand are not used.
 
 ## Cost
 

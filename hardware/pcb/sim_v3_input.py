@@ -5,7 +5,8 @@ and a backwards plug, at the parts' tolerance corners.
   python3 hardware/pcb/sim_v3_input.py            # the table
   python3 hardware/pcb/sim_v3_input.py --check    # exit 1 if any case misses its requirement
 
-The circuit is the netlist's (netlist_v3.py): AO4805 guard and bypass FETs, three 1N4001, TL431 + 2N3906 comparator.
+The circuit is the netlist's (netlist_v3.py): the AO4805's guard FET and pass FET, two TL431s on one node (one holds
+the charger's side at 5.9 V, one turns the pass FET off above 8.3 V at the jack), a 2N3906, and a slow gate.
 What is modeled from datasheet numbers, not from a maker's SPICE model:
   * AO4805: a level-1 P-FET set to 29 mohm at 4.5 V of gate drive, threshold -1.3 / -1.9 / -2.5 V, with its body diode
   * TL431: turns on over about 50 mV round its reference voltage (2.495 V, +-0.5 %) and cannot pull its cathode under about 2 V
