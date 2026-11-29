@@ -1,7 +1,7 @@
 // The Tilt Hub's slow housekeeping: settings backups of each controller, the care round (careFirst once, then
-// carePass every few seconds: hub.cpp careTask runs them), and new controllers nearby on Bluetooth. Part of hub.cpp. OpenThread and the
-// Bluetooth scan are behind two small seams (ThreadChip, BleChip): the chip's calls are in hub_chip_thread.h and
-// hub_chip_ble.h, the tests' fakes in test/hub_board_test.cpp. Every decision is here.
+// carePass every few seconds: hub.cpp careTask runs them), and new controllers nearby on Bluetooth. Part of hub.cpp.
+// OpenThread and the Bluetooth scan are behind two small seams (ThreadChip, BleChip): the chip's calls are in
+// hub_chip_thread.h and hub_chip_ble.h, the tests' fakes in test/hub_board_test.cpp. Every decision is here.
 #pragma once
 #include <cctype>
 #include <cerrno>
