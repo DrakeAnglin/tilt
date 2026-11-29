@@ -131,8 +131,19 @@ _add('R16', '1M', 'R', {1: 'VDIV', 2: 'GND'}, 'R cell sense 1M b', 'cell divider
 _add('C4', '100nF', 'C', {1: 'VDIV', 2: 'GND'}, 'C cell sense 100n')
 
 # ------------------------------------------------------------------------------------------------ battery line, 3.3 V
-_add('F4', 'Bourns MF-RG400 (4 A)', 'FUSE4A', {1: 'VBAT', 2: 'CELL+'}, 'F cell fuse MF-RG400')
-_add('D6', '1N5822', 'DO201', {1: 'VBAT', 2: 'GND'}, 'D backwards cell 1N5822', 'pad 1 = cathode (band)')
+_add('F4', 'Bourns MF-RG400 (4 A)', 'FUSE4A', {1: 'CELL_F', 2: 'CELL+'}, 'F cell fuse MF-RG400')
+# The cell guard (simulated in sim_v3_rest.py): three AO3401A side by side in the cell's + line, drains to the cell.
+# Their gates are pulled up to the board's side (off) and pulled down by a 2N3904 that is on only while the cell's
+# terminal is positive. A cell put in backwards, with or without a charger plugged in, stays cut off.
+_add('Q6', 'AO3401A', 'SOT23', {1: 'GUARD2_G', 2: 'VBAT', 3: 'CELL_F'}, 'Q6 cell guard AO3401A', '1 gate, 2 source, 3 drain')
+_add('Q7', 'AO3401A', 'SOT23', {1: 'GUARD2_G', 2: 'VBAT', 3: 'CELL_F'}, 'Q7 cell guard AO3401A')
+_add('Q8', 'AO3401A', 'SOT23', {1: 'GUARD2_G', 2: 'VBAT', 3: 'CELL_F'}, 'Q8 cell guard AO3401A')
+_add('Q9', '2N3904', 'TO92', {1: 'GND', 2: 'Q9_B', 3: 'GUARD2_G'}, 'Q9 cell guard 2N3904', '1 emitter, 2 base, 3 collector')
+_add('R50', '1M', 'R', {1: 'VBAT', 2: 'GUARD2_G'}, 'R cell guard pull-up', 'off unless the 2N3904 pulls the gates down')
+_add('R51', '1M', 'R', {1: 'CELL_F', 2: 'Q9_B'}, 'R cell guard base', 'on only while the cell\'s terminal is positive')
+_add('R52', '1M', 'R', {1: 'Q9_B', 2: 'GND'}, 'R cell guard base to ground')
+_add('R53', '4.7k', 'R', {1: 'VBAT', 2: 'CELL_F'}, 'R cell wake', 'lets a charger wake a cell whose own protection has opened')
+_add('D6', '1N5819', 'DV', {1: 'VBAT', 2: 'GND'}, 'D battery line clamp 1N5819', 'catches the 1 mA the wake resistor passes from a backwards cell; pad 1 = cathode (band, up)')
 _add('C5', '470uF 10V', 'CP8', {1: 'VBAT', 2: 'GND'}, 'C 470uF', 'pad 1 = +')
 _add('U2', 'RT9080-33GJ5', 'SOT23-5', {1: 'VBAT', 2: 'GND', 3: 'REG_EN', 4: '', 5: '+3V3'}, 'U2 regulator RT9080')
 _add('C6', '10uF ceramic', 'CB', {1: 'VBAT', 2: 'GND'}, 'C 10u (regulator in)')

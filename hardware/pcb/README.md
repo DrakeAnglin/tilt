@@ -109,7 +109,7 @@ Design proposal: [docs/pcb-v3-concept.md](../../docs/pcb-v3-concept.md). Nothing
   panels, weak light, wrong chargers and a backwards plug, at the parts' tolerance corners. 60 of 60 runs pass. (Its
   first version found two faults in the circuit, which was reworked for them.)
 - [sim_v3_rest.py](sim_v3_rest.py) simulates the rest: the sensor's power switch, the reset button, the sense
-  dividers and a cell put in backwards. All pass but the backwards cell, which is an open fault
-  ([#327](https://github.com/DrakeAnglin/tilt/issues/327)).
+  dividers and the cell guard (a cell the right way, backwards, backwards with a charger in, and one whose own
+  protection has opened). All pass.
 - [board_v3.py](board_v3.py) places and routes. **The copper is not finished:** the tries so far left 16 to 20 of about
   250 connections open, so no board file is checked in.

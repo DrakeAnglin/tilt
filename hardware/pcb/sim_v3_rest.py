@@ -5,8 +5,8 @@ backwards. Each check names its requirement; --check exits 1 if one is missed.
   python3 hardware/pcb/sim_v3_rest.py [--check]
 
 Modeled from datasheet numbers, not makers' SPICE models: AO3401A as a level-1 P-FET (85 mohm at 2.5 V of drive,
-threshold -0.5 / -0.9 / -1.3 V), the tilter's sensor as 6.5 mA and 1 uF behind 0.64 ohm of cord per wire, the 1N5822
-as a Schottky with 30 mohm, a protected cell as 4.2 V behind 60 mohm, the fuse as 40 mohm.
+threshold -0.5 / -0.9 / -1.3 V), the tilter's sensor as 6.5 mA and 1 uF behind 0.64 ohm of cord per wire, the
+2N3904 from its usual model, a protected cell as its voltage behind 60 mohm, the fuse as 40 mohm.
 """
 import ctypes
 import math
@@ -56,13 +56,39 @@ def reset_button(vbat=3.7):
     return spice(deck, {'held': 'find v(en) at=9m', 't_on': 'when v(en)=1.2 rise=1', 'end': 'find v(en) at=399m'})
 
 
-def backwards_cell():
-    """A cell put in the wrong way round, as the board is drawn: a 4 A fuse and a 1N5822 across the board's side of
-    it. What the board's battery line sees, and the current, before the fuse or the cell's own protection opens
-    (the first 20 ms)."""
-    deck = ['backwards cell', 'Vcell 0 cp 4.2', 'Rcell cp cplus 0.06', 'Rfuse cplus vbat 0.04', 'D6 0 vbat DSCH', 'Rload vbat 0 10k', 'C470 vbat 0 470u',
-            '.model DSCH D(IS=2e-6 RS=0.03 N=1.05)', '.tran 100u 20m uic', '.end']
-    return spice(deck, {'vbat': 'min v(vbat) from=1m to=20m', 'i': 'max i(Vcell) from=1m to=20m'})
+N_GUARD = 3            # AO3401A side by side in the cell's + line
+
+
+def cell_guard(case, vcell=3.7, amps=3.0, vth=-0.9, charger=False):
+    """The cell's + line as drawn: fuse, then three AO3401A side by side (drains to the cell, sources to the board).
+    Their gates are pulled up to the board's side through 1 M (off) and pulled down by a 2N3904 that is on only while
+    the cell's terminal is positive (1 M from the terminal to its base, 1 M base to ground). So a charger on the
+    board's side cannot turn them on against a backwards cell. A 4.7 k resistor past the FETs lets a charger wake a
+    cell whose own protection has opened; a 1N5819 across the board's side catches what that resistor passes from a
+    backwards cell.
+      case: 'right' (the board draws `amps` from 6 ms), 'backwards', 'late' (charger in, no cell, then a backwards
+      cell at 10 ms), 'asleep' (a cell at 2.4 V whose protection has opened: it can take charge, not give it)."""
+    if case == 'right':
+        cell = ['Vcell cp 0 %g' % vcell, 'Rcell cp cplus 0.06']
+    elif case == 'backwards':
+        cell = ['Vcell 0 cp %g' % vcell, 'Rcell cp cplus 0.06']
+    elif case == 'late':
+        cell = ['Vcell 0 cp %g' % vcell, 'Rcell cp cx 0.06', 'Sin cx cplus ctl 0 SW', 'Vctl ctl 0 PWL(0 0 10m 0 10.01m 1)', 'Rfloat cplus 0 100Meg']
+    else:
+        cell = ['Vcell cp 0 2.4', 'Rcell cp cx 0.06', 'Dprot cplus cx DP', 'Rfloat cplus 0 100Meg']
+    deck = ['cell guard'] + cell + ['Rfuse cplus cf 0.04']
+    deck += ['M%d cf g vbat vbat PM' % k for k in range(N_GUARD)]
+    deck += ['Db cf vbat DB', 'Cg g vbat 3n', 'Rpu vbat g 1Meg', 'Q9 g b 0 QN', 'Rb cf b 1Meg', 'Rbe b 0 1Meg', 'Rwake vbat cf 4.7k',
+             'D6 0 vbat DS', 'C470 vbat 0 470u', 'Rload vbat 0 100k',
+             'Iload vbat 0 PWL(0 0 5m 0 6m %g)' % (amps if case == 'right' else 0)]
+    if charger or case in ('late', 'asleep'):
+        deck += ['Bchg 0 vbat I = 0.54 * 0.5 * (1 + tanh(20 * (4.2 - V(vbat)))) * (0.03 + 0.97 * 0.5 * (1 + tanh(20 * (V(vbat) - 0.8))))']
+    deck += ['.model PM PMOS(LEVEL=1 VTO=%g KP=%g LAMBDA=0.01)' % (vth, 1 / (0.085 * (2.5 + vth))),
+             '.model DB D(IS=1e-11 RS=0.02 N=1.1)', '.model DP D(IS=1e-9 RS=0.05 N=1.2)', '.model DS D(IS=1e-6 RS=0.05 N=1.05)',
+             '.model QN NPN(IS=6.7f BF=200 VAF=74 RB=10)', '.model SW SW(RON=0.01 ROFF=1e9 VT=0.5)',
+             '.options reltol=2e-3 method=gear', '.tran 20u 200m uic', '.end']
+    return spice(deck, {'vbat': 'find v(vbat) at=199m', 'low': 'min v(vbat) from=0 to=199m', 'i': 'find i(Vcell) at=199m',
+                        'ipk': 'min i(Vcell) from=0 to=199m', 'ipk2': 'max i(Vcell) from=0 to=199m', 'g': 'find v(g) at=199m', 'cf': 'find v(cf) at=199m'})
 
 
 def dividers():
@@ -108,10 +134,27 @@ def main():
             want(v < 50, '%s: %.0f (through 1 M: harmless)' % (k, v))
         else:
             want(v <= 3.3, '%s: pin at %.2f V' % (k, v))
-    print('Cell put in backwards (fuse and 1N5822, as drawn)')
-    r = backwards_cell()
-    want(r.get('vbat', -9) > -0.3, 'battery line pulled to %.2f V (the chips are rated -0.3 V), %.0f A until the fuse or the cell\'s own protection opens'
-         % (r.get('vbat', -9), abs(r.get('i', 0))))
+    print('Cell guard (%d x AO3401A in the cell\'s + line, on only while the cell\'s terminal is positive)' % N_GUARD)
+    for vc, vth in ((3.0, -1.3), (3.35, -1.3), (3.7, -0.9), (4.2, -0.5)):
+        for amps in (2.0, 3.0):
+            r = cell_guard('right', vc, amps, vth)
+            drop = vc - amps * 0.10 - r.get('vbat', 0)
+            want(0 <= drop < 0.10, 'cell %.2f V, %.0f A drawn, threshold %.1f V: the guard costs %.0f mV' % (vc, amps, vth, drop * 1000))
+    for chg in (False, True):
+        for vth in (-0.5, -1.3):
+            r = cell_guard('backwards', 4.2, vth=vth, charger=chg)
+            want(r.get('low', -9) > -0.3 and abs(r.get('i', 9)) < 0.003,
+                 'cell in backwards%s, threshold %.1f V: battery line no lower than %.2f V, %.1f mA through the cell'
+                 % (', charger plugged in' if chg else '', vth, r.get('low', -9), abs(r.get('i', 9)) * 1000))
+    for vth in (-0.5, -1.3):
+        r = cell_guard('late', 4.2, vth=vth)
+        want(r.get('low', -9) > -0.3 and abs(r.get('i', 9)) < 0.003,
+             'charger in, then a cell pushed in backwards, threshold %.1f V: battery line no lower than %.2f V, %.1f mA after it settles'
+             % (vth, r.get('low', -9), abs(r.get('i', 9)) * 1000))
+        r = cell_guard('asleep', vth=vth)
+        want(r.get('g', 9) < 0.5 and r.get('i', 0) > 0.3, 'a cell whose protection has opened, charger in, threshold %.1f V: the guard comes on (gate %.2f V) and it charges at %.2f A'
+             % (vth, r.get('g', 9), r.get('i', 0)))
+    print('   the guard adds %.0f uA to the board\'s idle drain at 3.7 V' % ((3.7 / 1e6 + (3.7 - 0.6) / 1e6) * 1e6))
     print('%d checks missed' % len(bad))
     return 1 if bad and '--check' in sys.argv else 0
 
