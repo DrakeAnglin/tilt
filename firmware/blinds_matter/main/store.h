@@ -50,17 +50,18 @@ Settings cfg;
 // The drive has play: after a change of direction the motor turns for a while before the rod, and the sensor on it,
 // moves at all. So a stall is only called after a long quiet time. The play was 6 to 8.5 s on the old 88:1 train; on
 // today's 20:1 tilter with the 150 RPM N20 it is 0.3 to 1.7 s (dining room jogs, 2026-11-25), and a 300 RPM motor
-// takes it up in about half that. The grace keeps a wide margin over that (a slow speed setting or a low battery
-// stretches it), so it suits 100 to 300 RPM motors as it is.
+// takes it up in about half that. The grace is the longest the play may take, with a wide margin (a slow speed setting
+// or a low battery stretches it), so it suits 100 to 300 RPM motors as it is. It ends early once the rod turns
+// (tilter.h, PLAY_OVER_DEG), so a wide grace costs time only on a rod that never starts turning.
 struct Tune {
   uint16_t magic;
-  uint16_t graceMs;            // after a change of direction: no stall check for this long (gear play being taken up)
+  uint16_t graceMs;            // after a change of direction: no stall check for at most this long (until the rod turns)
   uint16_t stallMs;            // after that: the angle must change within this time ...
   uint16_t stallDeg10;         // ... by this much (tenths of a degree)
   uint16_t moveMaxS;           // no move lasts longer (seconds)
 };
 const uint16_t TUNE_MAGIC = 0x7403;
-Tune tune = {TUNE_MAGIC, 8000, 2500, 10, 180};    // grace about twice the expected play; a saved tune (app) wins
+Tune tune = {TUNE_MAGIC, 8000, 2500, 10, 180};    // a saved tune (app) wins
 uint8_t leadMax10 = 80;         // the most a blind may learn to stop early, tenths of a degree (TiltSettings::leadMax). Own NVS key ("lmax"), so a saved tune keeps working.
 uint8_t syncMode = 1;           // 1: blinds follow each other: moving one (app, Home, or its wand by hand) sends them all to the same tilt. Own NVS key.
 uint8_t parMode = 1;            // 1: blinds that have to move all move at the same time; 0: one after another. Own NVS key.

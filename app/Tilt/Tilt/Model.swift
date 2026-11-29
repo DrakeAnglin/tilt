@@ -40,10 +40,18 @@ final class Controller: Identifiable {
     nonisolated var id: String { _id }
     private let _id: String
 
-    init(record: ControllerRecord, key: SymmetricKey) {
+    /// The Tilt Hub this phone is on (its own key on a controller is let in, and left out of the People list).
+    let hub: HubWatch
+
+    convenience init(record: ControllerRecord, key: SymmetricKey, hub: HubWatch? = nil) {
+        self.init(record: record, client: .make(record: record, key: key), hub: hub)
+    }
+    /// With a client of its own (a test's fake controller).
+    init(record: ControllerRecord, client: ControllerClient, hub: HubWatch? = nil) {
         self.record = record
         _id = record.id
-        client = .make(record: record, key: key)
+        self.client = client
+        self.hub = hub ?? .shared
         lastSeen = UserDefaults.standard.object(forKey: Prefs.lastSeen(record.id)) as? Date
     }
 
@@ -84,7 +92,7 @@ final class Controller: Identifiable {
         case .loadRequests: await loadRequests()
         case .admitHub:
             // May run alongside a setup's own admitHub: harmless, a request already let in is not let in again.
-            if let hub = try? HubWatch.shared.client() { _ = await hub.admitHub(on: client, controllerId: id) }
+            if let h = try? hub.client() { _ = await h.admitHub(on: client, controllerId: id) }
         case .batteryNotice(let name, let reading): BatteryAlerts.check(id: id, name: name, reading: reading)
         }
     }
@@ -102,8 +110,8 @@ final class Controller: Identifiable {
         asked = asks.count
         // The Tilt Hub asks to join each of its controllers (to move the blinds for Apple Home). The hub tells this
         // app which request is its own (by its key, not its name): an owner lets exactly that one in, unseen.
-        if record.onHub, !asks.isEmpty, let hub = try? HubWatch.shared.client() {
-            let hubCid = record.owner ? await hub.admitHub(on: client, controllerId: id).hubCid : await hub.hubCid(for: id)
+        if record.onHub, !asks.isEmpty, let h = try? hub.client() {
+            let hubCid = record.owner ? await h.admitHub(on: client, controllerId: id).hubCid : await h.hubCid(for: id)
             if let hubCid { asks.removeAll { $0.cid == hubCid } }
         }
         requests = asks
@@ -111,7 +119,7 @@ final class Controller: Identifiable {
     /// The people on this controller as the person sees them (People.shown: the hub's own key left out, this phone
     /// first). Notes when this phone's role changed (an owner made it a Guest, or the other way round).
     func people() async throws -> [PhoneKey] {
-        let hubCid = record.onHub ? await HubWatch.shared.hubCid(for: id) : nil
+        let hubCid = record.onHub ? await hub.hubCid(for: id) : nil
         let list = People.shown(try await client.people(), hubCid: hubCid)
         if let me = list.first(where: { $0.me == 1 }), (me.owner == 1) != record.owner { record.owner = me.owner == 1; changed?() }
         return list
@@ -174,23 +182,30 @@ final class AppModel {
         guard !n.isEmpty else { return }
         AppModel.myName = n
         for c in controllers { Task { try? await c.client.rename(cid: c.record.cid, to: n) } }
-        let hub = HubWatch.shared
         if hub.status == .connected, let h = try? hub.client() { Task { try? await h.rename(to: n) } }   // an old hub says no: ignored
     }
 
-    init() {
+    /// The Tilt Hub, how a controller is asked over HTTP (hello and Pairing), and the client for a saved controller.
+    /// The real ones by default; a test gives fakes.
+    private let hub: HubWatch
+    private let send: Secure.Send
+    private let makeClient: (ControllerRecord, SymmetricKey) -> ControllerClient
+
+    init(hub: HubWatch? = nil, send: @escaping Secure.Send = Secure.send,
+         client: @escaping (ControllerRecord, SymmetricKey) -> ControllerClient = { ControllerClient.make(record: $0, key: $1) }) {
+        self.hub = hub ?? .shared; self.send = send; makeClient = client
         let saved = (UserDefaults.standard.data(forKey: defaultsKey)).flatMap { try? JSONDecoder().decode([ControllerRecord].self, from: $0) } ?? []
-        for r in saved { if let k = Keychain.load(r.id) { keep(Controller(record: r, key: SymmetricKey(data: k))) } }
+        for r in saved { if let k = Keychain.load(r.id) { keep(Controller(record: r, client: makeClient(r, SymmetricKey(data: k)), hub: self.hub)) } }
         TiltActions.publish(controllers.map(\.record))
         // The rooms the Tilt Hub gives this phone (HubRoomKeeper), and those that go when the hub forgets it.
-        HubWatch.shared.rooms.attach(adopt: { [weak self] in self?.adopt($0, host: $1, paired: $2) }, drop: { [weak self] in self?.controllers.filter { $0.record.viaHub == true }.forEach { self?.remove($0) } })
+        self.hub.rooms.attach(adopt: { [weak self] in self?.adopt($0, host: $1, paired: $2) }, drop: { [weak self] in self?.controllers.filter { $0.record.viaHub == true }.forEach { self?.remove($0) } })
     }
     private func keep(_ c: Controller) {
         if c.record.waiting == true { waiting.append(c) } else { controllers.append(c) }
         c.changed = { [weak self, weak c] in
             guard let self, let c else { return }
             // A room the hub no longer lists for this phone (unticked) goes quietly.
-            if c.removed { self.notice = HubWatch.shared.rooms.dropsQuietly(c.record) ? nil : TiltWords.roomGone(c.record.name); self.remove(c); return }
+            if c.removed { self.notice = self.hub.rooms.dropsQuietly(c.record) ? nil : TiltWords.roomGone(c.record.name); self.remove(c); return }
             if c.record.waiting != true, let i = self.waiting.firstIndex(where: { $0.id == c.id }) { self.waiting.remove(at: i); self.controllers.append(c) }
             self.save()
         }
@@ -213,9 +228,9 @@ final class AppModel {
     /// Ask the controller at `host` (through the Tilt Hub) to let this phone join. A new one, with no owner yet, takes
     /// its first owner over Bluetooth only (BluetoothSetup), so it is not added from here.
     func add(host: String) async throws {
-        let h = try await Secure.hello(host)
+        let h = try await Secure.hello(host, via: send)
         guard h.owned == 1 else { throw TiltError("This controller has no owner yet: add it over Bluetooth instead.") }
-        adopt(h, host: host, paired: try await Secure.pair(host: host, phoneName: AppModel.myName, how: .ask))
+        adopt(h, host: host, paired: try await Secure.pair(host: host, phoneName: AppModel.myName, how: .ask, via: send))
     }
     /// Add the demo room: a pretend controller for trying the app without one.
     func addDemo() {
@@ -223,7 +238,7 @@ final class AppModel {
         let key = Data(repeating: 7, count: 32)                 // never sent anywhere: the demo answers inside the app
         let rec = ControllerRecord(id: Demo.id, name: "Living Room (Demo)", host: Demo.host, cid: "demo", owner: true)
         Keychain.save(Demo.id, key)
-        let c = Controller(record: rec, key: SymmetricKey(data: key))
+        let c = Controller(record: rec, client: makeClient(rec, SymmetricKey(data: key)), hub: hub)
         keep(c)
         save()
         c.start()
@@ -236,8 +251,8 @@ final class AppModel {
     }
     /// No owner is left to approve: start getting in by turning a blind's wand. Returns the blind to turn.
     func recover(host: String) async throws -> String {
-        let h = try await Secure.hello(host)
-        let p = try await Secure.pair(host: host, phoneName: AppModel.myName, how: .recover)
+        let h = try await Secure.hello(host, via: send)
+        let p = try await Secure.pair(host: host, phoneName: AppModel.myName, how: .recover, via: send)
         adopt(h, host: host, paired: p)
         return p.blindName
     }
@@ -247,7 +262,7 @@ final class AppModel {
         let rec = ControllerRecord(adopting: h, host: host, paired: p)
         if p.waiting { Task { await Cloud.postJoin(topic: p.topic, cid: rec.cid, who: AppModel.myName, room: h.name) } }
         Keychain.save(h.id, p.key.withUnsafeBytes { Data($0) })
-        let c = Controller(record: rec, key: p.key)
+        let c = Controller(record: rec, client: makeClient(rec, p.key), hub: hub)
         keep(c)
         save()
         c.start()

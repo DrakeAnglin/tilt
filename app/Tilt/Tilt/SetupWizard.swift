@@ -8,13 +8,14 @@ struct SetupWizard: View {
     let controller: Controller
     let index: Int
     let name: String
-    @State private var setup = BlindSetup()           // the rules: Shared/BlindSetup.swift
-    private var step: Int { setup.step }
-    @State private var wiring: String?            // what the first move found out about the motor's wiring
-    @State private var checking = false
-    @State private var problem: String?
-    @State private var busy = false
+    @State private var run: SetupWizardModel          // the steps; the rules are Shared/BlindSetup.swift
+    private var step: Int { run.setup.step }
     @State private var steady = false
+
+    init(controller: Controller, index: Int, name: String) {
+        self.controller = controller; self.index = index; self.name = name
+        _run = State(initialValue: SetupWizardModel(client: controller.client, index: index))
+    }
 
     private let steps: [(mark: BlindSetup.Mark, title: String, detail: String, save: String, tilt: Double)] = [
         (.up, "Close the slats up", "Turn the wand until the slats are shut tight, with the room-side edge pointing up.", "Save Closed Up", 100),
@@ -24,6 +25,7 @@ struct SetupWizard: View {
 
     var body: some View {
         let blind = controller.state?.b[safe: index]
+        let busy = run.busy, problem = run.problem, checking = run.checking, wiring = run.wiring
         NavigationStack {
             VStack(spacing: 0) {
                 if step < 3 {
@@ -43,7 +45,7 @@ struct SetupWizard: View {
                     Spacer(minLength: 12)
                     // One button says it all: it saves once the blind holds still, and says why it can't before that.
                     let absent = blind?.pres == 0
-                    Button { mark(s.mark) } label: {
+                    Button { Task { await run.mark(s.mark) } } label: {
                         HStack {
                             if busy { SlatLoader(size: 18).tint(Palette.onAccent) }
                             Text(busy ? "Saving…" : absent ? "No Blind on This Port" : steady ? s.save : "Turning…").font(.headline)
@@ -53,7 +55,7 @@ struct SetupWizard: View {
                     .buttonStyle(.glassProminent).controlSize(.large).disabled(busy || absent || !steady)
                     .animation(.default, value: steady)
                     .sensoryFeedback(.success, trigger: step)
-                    Button("Back") { setup.back(); problem = nil }.padding(.top, 10).opacity(step > 0 ? 1 : 0).disabled(step == 0)
+                    Button("Back") { run.back() }.padding(.top, 10).opacity(step > 0 ? 1 : 0).disabled(step == 0)
                 } else {
                     Spacer()
                     Image(systemName: "checkmark.circle.fill").font(.system(size: 64)).foregroundStyle(Palette.good)
@@ -77,7 +79,7 @@ struct SetupWizard: View {
                     Text(blind.map(TiltWords.status) ?? "").font(.subheadline).foregroundStyle(.secondary).padding(.top, 12)
                     Spacer()
                     Button { dismiss() } label: { Text("Done").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6) }.buttonStyle(.glassProminent).controlSize(.large)
-                    Button("Redo Setup") { setup.restart(); problem = nil; wiring = nil }.padding(.top, 10)
+                    Button("Redo Setup") { run.restart() }.padding(.top, 10)
                 }
             }
             .padding(.horizontal, 24).padding(.vertical, 16)
@@ -93,10 +95,10 @@ struct SetupWizard: View {
                     try? await Task.sleep(for: .milliseconds(900))
                 }
             }
-            .onChange(of: blind?.ang) { _, a in setup.reading(angle: a, at: .now) }
+            .onChange(of: blind?.ang) { _, a in run.setup.reading(angle: a, at: .now) }
             .task {                                                  // "holding still" once the reading has not moved for a moment
                 while !Task.isCancelled {
-                    steady = setup.steady(at: .now)
+                    steady = run.setup.steady(at: .now)
                     try? await Task.sleep(for: .milliseconds(300))
                 }
             }
@@ -104,44 +106,60 @@ struct SetupWizard: View {
         .interactiveDismissDisabled()
     }
 
+}
+
+/// The setup steps, apart from the screen: save each mark, and after the third check the motor's wiring.
+@MainActor @Observable
+final class SetupWizardModel {
+    var setup = BlindSetup()
+    var wiring: String?            // what the first move found out about the motor's wiring
+    var checking = false
+    var problem: String?
+    var busy = false
+    private let client: ControllerClient
+    private let index: Int
+    /// How often the wiring check reads the blind (a test makes it short).
+    @ObservationIgnored var pollEvery = Duration.milliseconds(700)
+    init(client: ControllerClient, index: Int) { self.client = client; self.index = index }
+
+    func back() { setup.back(); problem = nil }
+    func restart() { setup.restart(); problem = nil; wiring = nil }
+
+    func mark(_ which: BlindSetup.Mark) async {
+        busy = true; problem = nil
+        defer { busy = false }
+        do {
+            let answer = try await client.mark(blind: index, which.rawValue)
+            switch setup.marked(answer) {
+            case .failed(let reason): problem = reason
+            case .restart(let reason):                      // the three marks do not make sense together: start over
+                _ = try? await client.mark(blind: index, "clear")
+                problem = reason
+            case .next(let step): if step == 3 { Task { await checkWiring() } }
+            }
+        } catch { problem = error.localizedDescription }
+    }
+
     /// The first move after setup: to Open. The controller watches which way the angle goes; if the motor's wires are
     /// swapped it turns round and keeps that, and says so in its motor sign (-1 = swapped).
-    private func checkWiring() {
+    func checkWiring() async {
         checking = true; problem = nil; wiring = nil
-        Task {
-            defer { checking = false }
-            do {
-                try await controller.client.go(blind: index, tilt: 0)
-                let t0 = Date()
-                var check = BlindSetup.WiringCheck()
-                poll: while Date().timeIntervalSince(t0) < BlindSetup.WiringCheck.giveUpAfter {
-                    try await Task.sleep(for: .milliseconds(700))
-                    let b = try? await controller.client.state().b[safe: index]
-                    switch check.poll(b, elapsed: Date().timeIntervalSince(t0)) {
-                    case .wait: continue
-                    case .reached: break poll
-                    case .failed(let reason): problem = reason; return
-                    }
+        defer { checking = false }
+        do {
+            try await client.go(blind: index, tilt: 0)
+            let t0 = Date()
+            var check = BlindSetup.WiringCheck()
+            poll: while Date().timeIntervalSince(t0) < BlindSetup.WiringCheck.giveUpAfter {
+                try await Task.sleep(for: pollEvery)
+                let b = try? await client.state().b[safe: index]
+                switch check.poll(b, elapsed: Date().timeIntervalSince(t0)) {
+                case .wait: continue
+                case .reached: break poll
+                case .failed(let reason): problem = reason; return
                 }
-                wiring = BlindSetup.WiringCheck.words(sign: await controller.client.motorSign(blind: index))
-            } catch { problem = error.localizedDescription }
-        }
-    }
-    private func mark(_ which: BlindSetup.Mark) {
-        busy = true; problem = nil
-        Task {
-            defer { busy = false }
-            do {
-                let answer = try await controller.client.mark(blind: index, which.rawValue)
-                switch setup.marked(answer) {
-                case .failed(let reason): problem = reason
-                case .restart(let reason):                      // the three marks do not make sense together: start over
-                    _ = try? await controller.client.mark(blind: index, "clear")
-                    problem = reason
-                case .next(let step): if step == 3 { checkWiring() }
-                }
-            } catch { problem = error.localizedDescription }
-        }
+            }
+            wiring = BlindSetup.WiringCheck.words(sign: await client.motorSign(blind: index))
+        } catch { problem = error.localizedDescription }
     }
 }
 

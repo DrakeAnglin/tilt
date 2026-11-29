@@ -14,6 +14,16 @@ final class HubWatch {
     static let shared = HubWatch()
     enum Status { case none, newHub, someoneElses, waiting, connected }
 
+    /// How it reaches the hub: plain HTTP (asking a hub found on the Wi-Fi, and Pairing), the secured client for a
+    /// saved record, and Apple Home's accessories. The real ones by default; a test gives fakes.
+    private let send: Secure.Send
+    private let makeClient: (HubRecord) -> HubClient?
+    private let appleNodes: @MainActor () -> Set<UInt64>?
+    init(send: @escaping Secure.Send = Secure.send, client: @escaping (HubRecord) -> HubClient? = HubWatch.client,
+         appleNodes: @escaping @MainActor () -> Set<UInt64>? = { AppleHomes.shared.nodeIDs }) {
+        self.send = send; makeClient = client; self.appleNodes = appleNodes
+    }
+
     /// A hub seen on the Wi-Fi: its address, id and whether it has an owner.
     var found: FoundHub?
     struct FoundHub: Equatable { var host: String, id: String, owned: Bool }
@@ -68,8 +78,7 @@ final class HubWatch {
         if browser == nil {
             let b = NWBrowser(for: .bonjourWithTXTRecord(type: "_tilthub._tcp", domain: nil), using: .tcp)
             b.browseResultsChangedHandler = { [weak self] results, _ in
-                var f: FoundHub?
-                for r in results { if case let .bonjour(txt) = r.metadata, let a = txt["ip"], !a.isEmpty, a != "0.0.0.0" { f = FoundHub(host: a, id: txt["id"] ?? "", owned: txt["owned"] == "1") } }
+                let f = HubWatch.foundHub(results.compactMap { if case let .bonjour(txt) = $0.metadata { txt } else { nil } })
                 Task { @MainActor in self?.noteFound(f) }
             }
             b.start(queue: .main)
@@ -86,7 +95,13 @@ final class HubWatch {
     }
     func stop() { browser?.cancel(); browser = nil; poll?.cancel(); poll = nil; answering = nil; misses = 0; firstMiss = nil }   // ask afresh when the app comes back
 
-    private func noteFound(_ f: FoundHub?) {
+    /// The hub in what Bonjour found (each announcement's TXT record): the last one with an address.
+    nonisolated static func foundHub(_ announcements: [NWTXTRecord]) -> FoundHub? {
+        var f: FoundHub?
+        for txt in announcements { if let a = txt["ip"], !a.isEmpty, a != "0.0.0.0" { f = FoundHub(host: a, id: txt["id"] ?? "", owned: txt["owned"] == "1") } }
+        return f
+    }
+    func noteFound(_ f: FoundHub?) {
         found = f                                   // nil: the hub is gone from the Wi-Fi (unplugged, or this iPhone left home)
         guard let f else { return }
         if var r = record, r.id == f.id, r.host != f.host { r.host = f.host; save(r); conn = nil }      // the hub got a new address
@@ -94,7 +109,7 @@ final class HubWatch {
 
     func refresh() async {
         guard record != nil else {                 // not connected: is the hub that was found new, or someone's?
-            guard let h = found?.host, let (st, d) = try? await Secure.http(h, "/hub"), st == 200,
+            guard let h = found?.host, let (st, d) = try? await send(h, "/hub", nil), st == 200,
                   let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
             found?.owned = (j["owned"] as? Int) == 1
             return
@@ -109,7 +124,7 @@ final class HubWatch {
             misses = 0; answering = true; info = i; firstMiss = nil
             Task { await HubOffline.answered() }
             inHome = HomeSetup.inHome(hubSays: (i.home ?? 0) == 1, hubHomes: (i.homes ?? []).map { .init(node: $0.node, vendor: $0.vendor) },
-                                      appleNodes: AppleHomes.shared.nodeIDs)
+                                      appleNodes: appleNodes())
             newNearby = i.new.count
             if var r = record, r.request != nil { r.request = nil; save(r) }                  // the owner let this iPhone in
             if isOwner, var r = record {                                                     // the hub's push alerts: watched on every check, so a
@@ -150,7 +165,7 @@ final class HubWatch {
         guard let f = found else { throw TiltError("No Tilt Hub was found on your Wi-Fi.") }
         let digits = code.filter(\.isNumber)
         guard digits.count == 8 else { throw TiltError("The setup code has 8 digits. It is on the hub's label.") }
-        let p = try await Secure.pair(host: HubApi.base(f.host), phoneName: AppModel.myName, how: .first, salt: Data(digits.utf8))
+        let p = try await Secure.pair(host: HubApi.base(f.host), phoneName: AppModel.myName, how: .first, salt: Data(digits.utf8), via: send)
         keep(f, p)
         do { _ = try await client().info() }
         catch { forgetLocally(); throw TiltError("That setup code is not right. Check the label on the hub and try again.") }
@@ -159,7 +174,7 @@ final class HubWatch {
     /// A hub with an owner: ask to join; the owner lets this iPhone in from their Tilt app.
     func askToJoin() async throws {
         guard let f = found else { throw TiltError("No Tilt Hub was found on your Wi-Fi.") }
-        let p = try await Secure.pair(host: HubApi.base(f.host), phoneName: AppModel.myName, how: .ask)
+        let p = try await Secure.pair(host: HubApi.base(f.host), phoneName: AppModel.myName, how: .ask, via: send)
         keep(f, p)
         if !p.topic.isEmpty { await Cloud.postJoin(topic: p.topic, cid: p.cid.hex, who: AppModel.myName, room: "Tilt Hub") }
     }
@@ -206,11 +221,11 @@ final class HubWatch {
     /// The client for the connected hub (a waiting request too: it can only take itself back).
     func client() throws -> HubClient {
         if let conn { return conn }
-        guard let r = record, let c = Self.client(r) else { throw TiltError("This iPhone is not connected to the Tilt Hub.") }
+        guard let r = record, let c = makeClient(r) else { throw TiltError("This iPhone is not connected to the Tilt Hub.") }
         conn = c
         return c
     }
-    nonisolated private static func client(_ r: HubRecord) -> HubClient? {
+    nonisolated static func client(_ r: HubRecord) -> HubClient? {
         guard let k = Keychain.load("hub-" + r.id), let cid = Data(hex: r.cid) else { return nil }
         return HubClient.make(host: r.host, cid: cid, key: SymmetricKey(data: k))
     }

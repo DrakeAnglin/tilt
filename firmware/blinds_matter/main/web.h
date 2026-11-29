@@ -19,7 +19,7 @@
 #include "ota.h"                                 // Trial
 #include "people.h"
 
-#define FW_VERSION "2.3.0-dev37"
+#define FW_VERSION "2.3.0-dev38"
 int homesPaired();                       // app_main.cpp
 static temperature_sensor_handle_t tsens = nullptr;
 
