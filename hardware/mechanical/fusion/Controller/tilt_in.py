@@ -128,13 +128,22 @@ def min_spread(pieces, **grid):
     return hi
 
 
-def section(bevels=True):
-    """The box's outline [(y, z)], centered in the rail. bevels False = the old square box (for comparison)."""
+def section(bevels=True, pads=True):
+    """The box's outline [(y, z)], centered in the rail, and with pads its four foam pads under it (taken as hard, as
+    ControllerV3.tilt_pieces does), the box one pad up. bevels False = the old square box (for comparison)."""
     h, top = (C['out_hi'] - C['room_out']) / 2, C['top']
     bot, tb = (C['bevel_bot'], C['bevel_top']) if bevels else (0.9, 0.9)       # 0.9: the old 1.5 mm rounds, about
-    return [hull([(-h + bot, 0), (h - bot, 0), (h, bot), (h, top - tb), (h - tb, top), (-h + tb, top), (-h, top - tb), (-h, bot)])]
+    z0 = C['pad_t'] if pads else 0.0
+    pcs = [hull([(y, z + z0) for y, z in
+                 [(-h + bot, 0), (h - bot, 0), (h, bot), (h, top - tb), (h - tb, top), (-h + tb, top), (-h, top - tb), (-h, bot)]])]
+    if pads:
+        r, m = C['pad_d'] / 2, C['groove_y']
+        for y in sorted(set(p[1] for p in M.pads())):
+            pcs.append([(y - m - r, 0.0), (y - m + r, 0.0), (y - m + r, z0 + 0.1), (y - m - r, z0 + 0.1)])
+    return pcs
 
 
 if __name__ == '__main__':
-    print('square box: rail walls must spread %.1f mm' % min_spread(section(False)))
-    print('this box:   rail walls must spread %.1f mm' % min_spread(section(True)))
+    print('square box: rail walls must spread %.1f mm' % min_spread(section(False, pads=False)))
+    print('this box:   rail walls must spread %.1f mm with no pads' % min_spread(section(True, pads=False)))
+    print('            rail walls must spread %.1f mm on its pads' % min_spread(section(True)))

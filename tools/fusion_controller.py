@@ -73,7 +73,9 @@ def rbox(x0, x1, y0, y1, z0, z1, r):
 
 groups = M.build(bx, cyl, cone, uni, cut, rbox, obox)
 L = C['L']
-rh, rt, gy = C['rail_w'] / 2, C['rail_wall'], C['groove_y']      # the rail, centered on the box (and its groove)
+# the rail and the rod, centered on the box (and its groove), drawn round the box with no pads: on its 2 mm foam pads
+# the box sits 2 mm higher in the rail. M.facts() gives the rod's room both ways; the bodies stay as they are
+rh, rt, gy = C['rail_w'] / 2, C['rail_wall'], C['groove_y']
 groups['Rail'] = [('Rail floor', bx(-20, L + 20, gy - rh - rt, gy + rh + rt, -rt, 0)),
                   ('Rail wall room', bx(-20, L + 20, gy - rh - rt, gy - rh, -rt, C['rail_h'])),
                   ('Rail wall back', bx(-20, L + 20, gy + rh, gy + rh + rt, -rt, C['rail_h'])),
@@ -475,4 +477,4 @@ failures = (['interference: %d pairs' % len(hits)] if hits else []) + (['pokes o
 result = {'ok': not failures, 'failures': failures, 'pokes out of the box': pokes or 'none', 'box': 'L %.1f x W %.1f x H %.1f' % (C['box_l'], C['out_hi'] - C['room_out'], C['top']), 'notes': notes,
           'pcb board bbox (mm)': [round(v * 10, 2) for v in (bb0.minPoint.x, bb0.maxPoint.x, bb0.minPoint.y, bb0.maxPoint.y, bb0.minPoint.z, bb0.maxPoint.z)] if bb0 else None,
           'step bodies': len(step_bodies), 'interference': hits or 'none', 'room above (mm, first contact with lid)': gaps,
-          'wire lengths (mm)': C.get('wire_lengths'), 'fillets': fil, 'engraving': eng, 'exported': files, 'renders': [r for r in res if r]}
+          'wire lengths (mm)': C.get('wire_lengths'), 'in the rail on its pads': M.facts(), 'fillets': fil, 'engraving': eng, 'exported': files, 'renders': [r for r in res if r]}
