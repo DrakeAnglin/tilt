@@ -95,10 +95,11 @@ One compiled file: `main/hub.cpp` includes the parts below once, in this order (
 hold). The pure rules beside them are tested on the Mac (`test/`). The hub's own code is tested on the Mac too, on
 the stand-in board (`test/hub_board_test.cpp`, `test/host_esp`, with a fake iCloud in place of the TLS connection, a
 fake Matter, Thread and Bluetooth behind their seams, fake controllers on a stand-in UDP socket and the update files of
-`test/files`): `hub_store.h`, `hub_pair.h`, `cloud.h`, `hub_alerts.h`, `hub_matter.h`, `hub_ctrl.h`, `hub_care.h` and
-`hub_update.h` so far, each including what it uses by its SDK name, in the order the test program includes them too.
+`test/files`): every part below but the chip's own calls, each including what it uses by its SDK name, in the order
+the test program includes them too. What no test runs (`coverage-exclude.txt`): `hub.cpp`, `lights.h` and the
+`hub_chip_*.h` files, chip calls only.
 
-- `hub.cpp`: the includes, Thread start, the status light, factory reset, `app_main`.
+- `hub.cpp`: the includes, the task loops, Thread's start, the erase at a factory reset, `app_main` (the start order).
 - `hub_store.h`: what the hub keeps about each controller, in memory and in flash.
 - `hub_pair.h`: the hub's people: keys, setup code, the hub's id, pairing (on `hub_people.h`; the key exchange is the controller's `tilt_pair.h`).
 - `hub_alerts.h`: when the hub tells Owners (on `alert_rules.h`), and `cloud.h`, which it includes: push alerts
@@ -115,8 +116,11 @@ fake Matter, Thread and Bluetooth behind their seams, fake controllers on a stan
   `BleChip`), and nothing else: no test runs them.
 - `hub_update.h`: firmware for a controller through the hub, and the hub's own (on `hub_file.h`). The update task
   sends one file with `otaRun()`.
-- `hub_api.h`: what the app asks the hub: the relay to a controller, the hub's commands, the HTTP handlers.
-- `lights.h`: the color light.
+- `hub_status.h`: what the status light shows (one tenth of a second is `statusPass()`) and the count of the BOOT
+  button's hold (`bootPass()`); their loops are in `hub.cpp`.
+- `hub_api.h`: what the app asks the hub: the relay to a controller, the hub's commands, the HTTP handlers and their
+  routes.
+- `lights.h`: the color light, through the RMT pulse hardware: no test runs it.
 
 ### The hub's HTTP API
 
