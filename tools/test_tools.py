@@ -11,6 +11,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '../hardware/pcb'))
+import app_listing  # noqa: E402
 import bambu  # noqa: E402
 import bambu_project  # noqa: E402
 import check_docs  # noqa: E402
@@ -2316,6 +2317,72 @@ class CoverageGate(unittest.TestCase):
         self.assertEqual(cov.get(6), 0, cov)
         self.assertEqual(cov.get(9), 0, cov)
 
+    def test_an_empty_record_puts_the_file_in_with_no_lines(self):
+        self.assertEqual(self.G.parse_lcov('SF:tools/c.py\nend_of_record\n'), {'tools/c.py': {}})
+
+    def test_an_empty_record_never_removes_lines(self):
+        full, empty = lcov('tools/c.py', {1: 1, 2: 0}), 'SF:tools/c.py\nend_of_record\n'
+        self.assertEqual(self.G.parse_lcov(full + empty), {'tools/c.py': {1: 1, 2: 0}})
+        self.assertEqual(self.G.parse_lcov(empty + full), {'tools/c.py': {1: 1, 2: 0}})
+
+    def test_a_compiled_file_with_no_function_is_no_code(self):
+        path = 'firmware/blinds_matter/main/key.h'
+        text = '#pragma once\n#include <stdint.h>\nstatic const uint8_t KEY[3] = {\n  1, 2, 3,\n};\n'
+        cov = self.G.parse_lcov('SF:%s\nend_of_record\n' % path)
+        r = self.G.measure('controller', {path: text}, cov, self.G.diff_lines(added(path, 1, 5)), floor=100)
+        self.assertTrue(r['ok'], r)
+        self.assertEqual(r['files'], [(path, 0, 0)])
+        self.assertEqual((r['changed_total'], r['uncovered']), (0, []))
+
+    def test_the_compiler_list_gives_the_repo_files_it_read(self):
+        root = os.path.realpath(tempfile.mkdtemp())
+        text = ('prog: \\\n  /usr/include/stdio.h \\\n  ../main/my\\ key.h t.cpp \\\n'
+                '  %s/main/config.h\n' % root)
+        got = self.G.compiled_files(text, os.path.join(root, 'test'), root)
+        self.assertEqual(got, [os.path.join(root, 'main/config.h'), os.path.join(root, 'main/my key.h'),
+                               os.path.join(root, 'test/t.cpp')])
+
+    def test_a_compiled_data_only_header_gets_an_empty_record(self):
+        # Clang's coverage writes no record for a file with no function; the c++ stand-in's list of what each test
+        # program read gives it an empty one, so it counts as no code, and a file nothing includes stays uncovered.
+        import shutil, subprocess
+        llvm_cov = shutil.which('llvm-cov') or (subprocess.run(['xcrun', '-f', 'llvm-cov'], capture_output=True).returncode == 0
+                                                if shutil.which('xcrun') else None) or __import__('glob').glob('/usr/bin/llvm-cov-*')
+        if not shutil.which('clang++') or not llvm_cov:
+            self.skipTest('needs clang++ and llvm-cov (CI has both)')
+        # Inside the repo: the gate makes empty records only for the repo's own files.
+        with tempfile.TemporaryDirectory(dir=HERE, prefix='.coverage-run-') as tmp:
+            tmp = os.path.realpath(tmp)
+            rel = os.path.relpath(tmp, os.path.realpath(self.G.ROOT))
+            files = {'data.h': '#pragma once\nstatic const int TABLE[3] = {\n  1, 2, 3,\n};\n',
+                     'fx.h': '#pragma once\ninline int unused(int x) {\n  return x * 2;\n}\n',
+                     'third.h': '#pragma once\nstatic const int NONE = 1;\n',
+                     'one.cpp': 'int one() { return 1; }\n',
+                     't.cpp': '#include <cstdio>\n#include "data.h"\n#include "fx.h"\n'
+                              'int main() { std::printf("%d passed, 0 failed\\n", TABLE[0]); }\n'}
+            for name, text in files.items():
+                with open(os.path.join(tmp, name), 'w') as f:
+                    f.write(text)
+            script = os.path.join(tmp, 'tests.sh')
+            with open(script, 'w') as f:
+                f.write('#!/bin/sh\nset -e\ncd "%s"\nOUT=$(mktemp -d)\n'
+                        "printf '#include <cstdio>\\n' | c++ -x c++ -fsyntax-only -\n"
+                        'c++ -std=c++17 -c -o "$OUT/one.o" one.cpp\n'
+                        'c++ -std=c++17 -o "$OUT/t" t.cpp\n"$OUT/t"\nrm -rf "$OUT"\n' % tmp)
+            os.chmod(script, 0o755)
+            out = os.path.join(tmp, 'out')
+            r = subprocess.run([os.path.join(HERE, 'coverage.sh'), 'firmware', out], capture_output=True, text=True,
+                               env=dict(os.environ, TILT_COVERAGE_TESTS=script))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            lists = os.listdir(os.path.join(out, 'firmware.work', 'deps'))
+            self.assertEqual(len(lists), 1, lists)
+            self.assertTrue(lists[0].startswith('t.'), lists)
+            with open(os.path.join(out, 'firmware.lcov')) as f:
+                cov = self.G.parse_lcov(f.read())
+        self.assertEqual(cov[rel + '/data.h'], {})
+        self.assertEqual(cov[rel + '/fx.h'].get(3), 0, cov[rel + '/fx.h'])
+        self.assertNotIn(rel + '/third.h', cov)
+
     def llvm_tools(self):
         """-> (clang++, llvm-profdata command) or a skip: what the fake xcodebuild needs to build with coverage."""
         import glob, shutil, subprocess
@@ -2949,6 +3016,60 @@ class CoverageGateEdges(unittest.TestCase):
     def test_the_gate_as_a_script(self):
         r = run_script('coverage_gate.py', 'readme', '--check')
         self.assertEqual((r.returncode, r.stdout), (0, 'README coverage table: up to date\n'))
+
+
+class AppListingTest(unittest.TestCase):
+    """The App Store listing text in app/Tilt/listing/ (issue #307)."""
+    LIMITS = {'description.txt': 4000, 'promotional-text.txt': 170, 'keywords.txt': 100}
+
+    def folder(self, **texts):
+        root = tempfile.mkdtemp()
+        self.addCleanup(__import__('shutil').rmtree, root)
+        os.makedirs(os.path.join(root, 'app/Tilt/listing'))
+        files = {'description.txt': 'Tilt opens your blinds.', 'promotional-text.txt': 'Open your blinds.',
+                 'keywords.txt': 'blinds,tilt'}
+        files.update({k.replace('_', '-') + '.txt': v for k, v in texts.items()})
+        for name, text in files.items():
+            if text is not None:
+                with open(os.path.join(root, 'app/Tilt/listing', name), 'w') as f:
+                    f.write(text)
+        return root
+
+    def stops(self, root, *words):
+        with self.assertRaises(SystemExit) as e:
+            app_listing.texts(root)
+        for w in words:
+            self.assertIn(w, str(e.exception.code))
+
+    def test_the_real_texts_can_be_sent(self):
+        t = app_listing.texts(os.path.join(HERE, '..'))
+        self.assertEqual(sorted(t), ['description', 'keywords', 'promotionalText'])
+        for key, limit in [('description', 4000), ('promotionalText', 170), ('keywords', 100)]:
+            self.assertTrue(0 < len(t[key]) <= limit, key)
+        for fix in ['Guest', 'Tilt Hub', 'light or dark']:
+            self.assertIn(fix, t['description'])
+
+    def test_texts_are_read_and_stripped(self):
+        t = app_listing.texts(self.folder(description='  Tilt opens your blinds.\n\n'))
+        self.assertEqual(t, {'description': 'Tilt opens your blinds.', 'promotionalText': 'Open your blinds.',
+                             'keywords': 'blinds,tilt'})
+
+    def test_an_old_word_stops_it(self):
+        for old in ['as an Owner or a User', 'Follow sunrise and sunset', 'talks to it directly', 'set any angle']:
+            word = next(w for w, _ in app_listing.OLD_WORDS if w.lower() in old.lower())
+            self.stops(self.folder(description='Tilt. ' + old + '.'), 'description.txt', word)
+
+    def test_a_missing_or_empty_file_stops_it(self):
+        for name in self.LIMITS:
+            key = name[:-4].replace('-', '_')
+            self.stops(self.folder(**{key: None}), name, 'missing')
+            self.stops(self.folder(**{key: ' \n'}), name, 'empty')
+
+    def test_one_character_over_the_limit_stops_it(self):
+        for name, limit in self.LIMITS.items():
+            key = name[:-4].replace('-', '_')
+            app_listing.texts(self.folder(**{key: 'x' * limit}))
+            self.stops(self.folder(**{key: 'x' * (limit + 1)}), name, str(limit))
 
 
 if __name__ == '__main__':
