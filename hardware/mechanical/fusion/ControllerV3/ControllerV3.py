@@ -97,7 +97,6 @@ def params(ports=PORTS):
         # four screws, one in each corner, under the foam pads: M3 from below through the floor tray and the board
         # into an insert in a post that is part of the housing's corner. (bx from the side, by from the end)
         boss_d=7.0, post_d=7.0, screw_l=10.0, post_in=(3.3, 3.6), end_post=7.2,
-        rib_t=2.4, rib_w=8.0,         # the housing's rib behind each cell contact
         # fuses standing, through-hole (Bourns says not to hand-solder its surface-mount ones). Per port a Bourns
         # MF-R110 (1.1 A, 30 V): 3.0 thick, 8.9 wide, 14.0 high at most. For the cell a Bourns MF-RG400 (4 A, 16 V,
         # 2.8 A at 60 C): 9.9 wide, 3.0 thick, 12.8 high at most
@@ -593,13 +592,25 @@ def build(bx, cyl, cone, uni, cut, rbox, obox, c=None):
     lid = uni(lid, cut(bx(ta, tb, c['cradle_lid_y0'], ihi + 0.01, bc + 1.5, zl + 0.01),
                        cyl((ta - 1, by, bc), (tb + 1, by, bc), rc),
                        bx(ta - 1, tb + 1, c['cradle_lid_y0'] - 1, ylt, bc - 1, bc + lhz)))
-    # a rib from the ceiling behind each contact's plate, 0.2 off it: a knock on the cell pushes the plate onto the
-    # rib, not onto its two solder joints
+    # Behind each contact's plate the housing is solid: one mass with the ceiling, the back wall, the corner post and
+    # the end wall. It starts 0.2 off the plate and just over the contact's base, is as wide as the plate and runs
+    # on to the back wall. A knock on the cell pushes the plate onto this, not onto its two solder joints.
+    #   end A: over the base down to 2 mm above the board; from there to the end wall it clears the reset button
+    #   end B: down to 2 mm above the board all the way to the end wall (one port) or 7 mm past the base (three)
+    y_lo = by - c['ct_w'] / 2
     for k, cxh in enumerate(c['ct_x']):
         s = 1 if k == 0 else -1                                             # the cell is on this side of the plate
         xa = cxh - s * (c['ct_t'] / 2 + 0.2)
-        xb = xa - s * c['rib_t']
-        lid = uni(lid, bx(min(xa, xb), max(xa, xb), by - c['rib_w'] / 2, by + c['rib_w'] / 2, zt + 2.0, zl + 0.01))
+        xb = xa - s * c['ct_base']
+        lid = uni(lid, bx(min(xa, xb), max(xa, xb), y_lo, ihi + 0.01, zt + 2.0, zl + 0.01))
+        if k == 0:
+            lid = uni(lid, bx(ia - 0.01, xb + 0.01, y_lo, ihi + 0.01, zt + c['btn'][3] + 0.8, zl + 0.01))
+        else:
+            xe_ = in_b + 0.01 if c['ports'] == 1 else xb + c['end_post']
+            lid = uni(lid, bx(xb - 0.01, xe_, y_lo, ihi + 0.01, zt + 2.0, zl + 0.01))
+        for px, py in HOLES:                                                # and a bar along the back wall to the corner post
+            if py > gy and abs(px - xb) < 12.0:
+                lid = uni(lid, bx(min(px, xb), max(px, xb), by + c['ct_w'] / 2 + 0.3, ihi + 0.01, zt + 2.0, zl + 0.01))
     lid = cut(lid, groove(0, -1, L + 1))
     lid = beveled(lid)
     out['Lid'] = [('Housing', lid)]
