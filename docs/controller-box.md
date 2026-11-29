@@ -37,7 +37,7 @@ Solder the PCB first: [PCB build guide](pcb-build.md). The charger harness and b
 6. Solar lead (if used): plug first through the opening in end wall B (6 × 4.7 mm, the plug fits through), along
    the floor on the room side, into J8.
 7. Lid on. Turn the box over and drive the 3 M3 × 10 screws up through the floor, snug only.
-8. **Feet.** With the box still upside down, wipe the floor clean and stick on **4 foam pads**, one in each
+8. **Pads.** With the box still upside down, wipe the floor clean and stick on **4 foam pads**, one in each
    corner, about 10 mm in from the ends and the sides. Keep them off the three screw heads. The pads lift the box off
    the rail floor. **Leave the middle of the floor clear from end to end:** the blind's lift cord runs down the middle
    of the rail, under the box.
@@ -46,11 +46,12 @@ The top has no screw heads and the heads underneath sit flush.
 
 **Into the rail:** lift the tilt rod a little. Tilt the box, put one long edge in under a lip of the rail,
 then push the other side down. The bevels guide it past the lips. No prying: in the CAD the rail's walls give
-0.2 mm (the old square box with its side bumpers needed 3.6 mm). Check it with
+about 0.4 mm with the box on its pads (the old square box with its side bumpers needed 3.6 mm). Check it with
 `python3 hardware/mechanical/fusion/Controller/tilt_in.py`.
 
 **Check in the rail:** the box must not pinch the lift cord, and the tilt rod must still turn freely in the lid's
-groove. The groove leaves 1.8 mm under the rod's corners in the CAD, and the feet lift the box by their own height.
-If the rod rubs, use thinner pads. The box has about 1.85 mm of play each side in a 55.5 mm rail; the groove is wide
+groove. In the CAD the groove leaves 1.8 mm under the rod's corners with no pads, so on hard 2 mm pads it would
+touch by 0.2 mm. The foam gives, and a fitted box turns the rod freely. If the rod rubs, use 1 mm pads. Never leave
+the pads off: the box would pinch the lift cord. The box has about 1.85 mm of play each side in a 55.5 mm rail; the groove is wide
 enough that the rod can't touch its sides wherever the box sits. In a wider rail, stick a foam pad on each side wall
 if the box wanders.

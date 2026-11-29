@@ -23,26 +23,24 @@ struct HubView: View {
                     Section {
                         LabeledContent("Status", value: hub.statusWord)
                         LabeledContent("Address", value: i.ip)
-                        if i.wifi != 0 { LabeledContent("Wi-Fi signal", value: Self.signal(i.wifi)) }
+                        if i.wifi != 0 { LabeledContent("Wi-Fi signal", value: HubPage.signal(i.wifi)) }
                         LabeledContent("Thread channel", value: "\(i.ch)")
                         HubFirmwareRow(fw: i.fw, owner: hub.isOwner)
-                        LabeledContent("Running for", value: Self.span(i.up))
+                        LabeledContent("Running for", value: HubPage.span(i.up))
                     } header: { Text("Tilt Hub") }
                     Section {
                         IntegrationRow(icon: "homekit", tint: .orange, name: "Apple Home",
                                        detail: hub.inHome ? "Home app, Siri and Control Center" : "Add the hub once: every blind shows up",
                                        added: hub.inHome, busy: opening, canAdd: hub.isOwner) { openHome() }
-                            .contextMenu { if hub.isOwner && !hub.inHome { Button("Show the Code Instead", systemImage: "number") { openHome(showCode: true) } } }
+                            .contextMenu { if page.homeCodeInstead { Button("Show the Code Instead", systemImage: "number") { openHome(showCode: true) } } }
                         IntegrationRow(icon: "mic.fill", tint: alexaTint, name: "Alexa",
                                        detail: hub.inAlexa ? "Say \u{201C}Alexa, open\u{201D} and a blind\u{2019}s name" : "Open and close the blinds with your Echo",
                                        added: hub.inAlexa, busy: askingAlexa, canAdd: hub.isOwner) { addAlexa() }
-                            .contextMenu { if hub.isOwner && hub.inAlexa { Button("Add to Another Alexa Home", systemImage: "plus") { addAlexa() } } }
+                            .contextMenu { if page.anotherAlexaHome { Button("Add to Another Alexa Home", systemImage: "plus") { addAlexa() } } }
                     } header: { Text("Integrations") } footer: {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(hub.isOwner && !(hub.inHome && hub.inAlexa)
-                                 ? "Use one or both: they work side by side. To take the hub out of one, remove it in that app."
-                                 : "To take the hub out of one, remove it in that app.")
-                            if hub.isOwner && !hub.inHome { Button("Show the Apple Home code instead") { openHome(showCode: true) }.font(.footnote).disabled(opening) }
+                            Text(page.integrationsFooter)
+                            if page.homeCodeInstead { Button("Show the Apple Home code instead") { openHome(showCode: true) }.font(.footnote).disabled(opening) }
                         }
                     }
                     Section {
@@ -61,14 +59,14 @@ struct HubView: View {
                     Section {
                         ForEach(people) { p in
                             VStack(alignment: .leading, spacing: 6) {
-                                LabeledContent(p.name + (p.me == 1 ? " (this iPhone)" : ""), value: p.wait == 1 ? "Asks to join" : p.owner == 1 ? "Owner" : "Guest")
-                                if p.wait == 1, hub.isOwner {
+                                LabeledContent(p.name + (p.me == 1 ? " (this iPhone)" : ""), value: HubPage.role(p))
+                                if page.letsIn(p) {
                                     Text("Their iPhone shows the code \(p.code ?? ""). Let them in if it matches.").font(.footnote).foregroundStyle(.secondary)
                                     HubAskButtons(person: p)
                                 }
                             }
                             .swipeActions {
-                                if hub.isOwner && p.me == 0 && p.wait != 1 {
+                                if page.canManage(p) {
                                     Button("Remove") { removing = p }.tint(Palette.danger)
                                     Button(TiltWords.changeRole) { letting = p }.tint(Palette.accent)
                                 }
@@ -101,14 +99,14 @@ struct HubView: View {
                         Button("Remove Tilt Hub", role: .destructive) { confirmLeave = true }
                             .disabled(hub.everyone == nil)          // the choices depend on who else is in
                             .confirmationDialog("Remove the Tilt Hub?", isPresented: $confirmLeave, titleVisibility: .visible) {
-                                if soleOwner {
+                                if page.soleOwner {
                                     Button("Remove and Reset the Tilt Hub's People", role: .destructive) { act { try await hub.resetPeople(); dismiss() } }
                                     Button("Remove from This iPhone Only", role: .destructive) { hub.forgetHere(); dismiss() }
                                 } else {
                                     Button("Leave the Tilt Hub", role: .destructive) { act { try await hub.leave(); dismiss() } }
                                 }
                             } message: {
-                                Text(soleOwner ? "You are the hub's only owner. Reset its people: it forgets every phone and the next one to connect becomes its owner (its controllers, blinds and Apple Home stay). Or remove it from this iPhone only: the hub still counts you as its owner, and nobody can get in without resetting it."
+                                Text(page.soleOwner ? "You are the hub's only owner. Reset its people: it forgets every phone and the next one to connect becomes its owner (its controllers, blinds and Apple Home stay). Or remove it from this iPhone only: the hub still counts you as its owner, and nobody can get in without resetting it."
                                                : "The hub forgets this iPhone. Its other people keep it. You can ask to join again.")
                             }
                     }
@@ -131,9 +129,9 @@ struct HubView: View {
         .sheet(item: $alexa, onDismiss: { Task { await load() } }) { AlexaSheet(info: $0).presentationDetents([.large]) }
         .onDisappear { homeTask?.cancel() }
     }
-    /// This iPhone is the hub's only owner (leaving would leave the hub with nobody to let people in).
-    private var soleOwner: Bool { hub.isOwner && !people.contains { $0.me == 0 && $0.owner == 1 && $0.wait != 1 } }
-    private var people: [PhoneKey] { hub.everyone ?? [] }
+    /// Who may do what on this page: HubPage, below.
+    private var page: HubPage { HubPage(hub: hub) }
+    private var people: [PhoneKey] { page.people }
     /// Also looks in Apple Home itself, so "Added" is right even after the hub was removed in the Home app (iOS asks
     /// for Home access the first time).
     private func load() async { AppleHomes.shared.start(); await AppleHomes.shared.ready(); await hub.refresh() }
@@ -148,10 +146,7 @@ struct HubView: View {
         homeTask = Task {
             defer { opening = false }
             do {
-                home = try await HomeSetup.start(name: "Tilt Hub", showCode: showCode) {
-                    let h = try await hub.client().homeCode()
-                    return .init(code: h.code, qr: h.qr, hub: true, inHome: hub.inHome)
-                }
+                home = try await HomeSetup.start(name: "Tilt Hub", showCode: showCode) { try await HubPage.homeCode(hub.client(), inHome: hub.inHome) }
                 if home == nil { await load() }
             } catch { if !Task.isCancelled { problem = error.localizedDescription } }   // the page was closed: nothing to say
         }
@@ -163,13 +158,60 @@ struct HubView: View {
         Task {
             defer { askingAlexa = false }
             do {
-                let s = try await hub.client().shareCode()
-                alexa = AlexaCode(code: s.code, mins: s.mins, first: s.first)
+                alexa = try await HubPage.alexaCode(hub.client())
             } catch { problem = error.localizedDescription }
         }
     }
+}
+
+/// The Tilt Hub page's rules, apart from its layout: an Owner lets people in, removes them, changes their role and
+/// adds the hub to Apple Home and Alexa; a Guest only looks.
+@MainActor
+struct HubPage {
+    let isOwner: Bool, inHome: Bool, inAlexa: Bool
+    /// Everyone on the hub, this iPhone and requests to join included.
+    let people: [PhoneKey]
+    init(isOwner: Bool, inHome: Bool, inAlexa: Bool, people: [PhoneKey]) {
+        self.isOwner = isOwner; self.inHome = inHome; self.inAlexa = inAlexa; self.people = people
+    }
+    init(hub: HubWatch) { self.init(isOwner: hub.isOwner, inHome: hub.inHome, inAlexa: hub.inAlexa, people: hub.everyone ?? []) }
+
+    /// This iPhone is the hub's only owner (leaving would leave the hub with nobody to let people in).
+    var soleOwner: Bool { isOwner && !people.contains { $0.me == 0 && $0.owner == 1 && $0.wait != 1 } }
+    /// A request to join with Let In and Decline under it (owners).
+    func letsIn(_ p: PhoneKey) -> Bool { p.wait == 1 && isOwner }
+    /// Remove and Change Role on someone already in, not this iPhone (owners).
+    func canManage(_ p: PhoneKey) -> Bool { isOwner && p.me == 0 && p.wait != 1 }
+    /// "Show the Apple Home code instead" (owners, while the hub is not in Apple Home).
+    var homeCodeInstead: Bool { isOwner && !inHome }
+    /// "Add to Another Alexa Home" (owners, once the hub is in one).
+    var anotherAlexaHome: Bool { isOwner && inAlexa }
+    var integrationsFooter: String {
+        isOwner && !(inHome && inAlexa) ? "Use one or both: they work side by side. To take the hub out of one, remove it in that app."
+                                        : "To take the hub out of one, remove it in that app."
+    }
+    static func role(_ p: PhoneKey) -> String { p.wait == 1 ? "Asks to join" : p.owner == 1 ? "Owner" : "Guest" }
     static func signal(_ dbm: Int) -> String { "\(dbm) dBm (\(dbm > -60 ? "strong" : dbm > -75 ? "good" : dbm > -85 ? "weak" : "very weak"))" }
     static func span(_ s: Int) -> String { s < 3600 ? "\(s / 60) min" : s < 86400 ? "\(s / 3600) h" : "\(s / 86400) d" }
+    /// The hub's Apple Home code, for Apple's add screen or the code sheet.
+    static func homeCode(_ hub: HubClient, inHome: Bool) async throws -> HomeSetup.Code {
+        let h = try await hub.homeCode()
+        return .init(code: h.code, qr: h.qr, hub: true, inHome: inHome)
+    }
+    /// A one-time code for one more Alexa home.
+    static func alexaCode(_ hub: HubClient) async throws -> AlexaCode {
+        let s = try await hub.shareCode()
+        return AlexaCode(code: s.code, mins: s.mins, first: s.first)
+    }
+    /// The line under Update Tilt Hub while it runs; nil once it is done.
+    static func words(_ s: FirmwareInstaller.HubStep) -> String? {
+        switch s {
+        case .downloading: "Downloading…"
+        case .sending: "Sending it to the Tilt Hub…"
+        case .restarting: "The Tilt Hub is restarting…"
+        case .done: nil
+        }
+    }
 }
 
 /// What the hub's status light means (the hub's statusTask in firmware/tilt_hub/main/hub.cpp: keep them the same).
@@ -209,7 +251,7 @@ private struct MemberRow: View {
             parts.append("Battery \(m.pct)%")
             if let s = TiltWords.powerSource(charging: m.chg == 1, src: m.src) { parts.append(s) }
         }
-        if m.seenS >= 0 { parts.append(m.seenS < 90 ? "checked in just now" : "checked in \(HubView.span(m.seenS)) ago") }
+        if m.seenS >= 0 { parts.append(m.seenS < 90 ? "checked in just now" : "checked in \(HubPage.span(m.seenS)) ago") }
         if m.signal == nil { parts.append("not on the hub's network") }
         return parts.joined(separator: " · ")
     }
@@ -224,7 +266,7 @@ private struct HubFirmwareRow: View {
     @State private var problem: String?
     private var updates: FirmwareUpdates { .shared }
     var body: some View {
-        let next = updates.hub.flatMap { Api.version(fw).lexicographicallyPrecedes(Api.version($0.version)) ? $0 : nil }
+        let next = updates.hubUpdate(from: fw)
         HStack {
             Text("Firmware").lineLimit(1)
             Spacer(minLength: 8)
@@ -250,12 +292,7 @@ private struct HubFirmwareRow: View {
             do {
                 guard let host = hub.record?.host else { throw TiltError("This iPhone is not connected to the Tilt Hub.") }
                 for try await s in try FirmwareUpdates.installer().updateHub(to: r, hubHost: host) {
-                    switch s {
-                    case .downloading: busy = "Downloading…"
-                    case .sending: busy = "Sending it to the Tilt Hub…"
-                    case .restarting: busy = "The Tilt Hub is restarting…"
-                    case .done: await hub.restarted()
-                    }
+                    if let w = HubPage.words(s) { busy = w } else { await hub.restarted() }
                 }
             } catch { problem = error.localizedDescription }
         }

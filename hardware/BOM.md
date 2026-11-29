@@ -76,10 +76,12 @@ If a faster motor overshoots (the log shows "turn-backs"), raise the stop-early 
 | M1.6 × 4 socket screw (holds the N20 to the motor shell) | 2 | in the M1.6 kit ([Buy once](#buy-once)) | [B0DK9TQVT4](https://www.amazon.com/dp/B0DK9TQVT4) |
 | Ø2 × 6 mm stainless dowel pin (4 planet axles, 1 worm top pin) | 5 | pack of 50 | [HARFINGTON 2 × 6 mm](https://www.amazon.com/s?k=HARFINGTON+50pcs+Dowel+Pins+M2+2mm+x+6mm+304+Stainless+Steel) |
 | PTFE grease, Super Lube 21030 | a little | tube ([Buy once](#buy-once)) | [B000XBH9HI](https://www.amazon.com/dp/B000XBH9HI) |
-| Stick-on **foam** pad, 3/8 in (about 10 mm) across and 2 mm thick (the same set as the box's feet) | 6 (4 under, 1 on each side) | 504-piece set ([Buy once](#buy-once)) | [B0HKVXW9MW](https://www.amazon.com/dp/B0HKVXW9MW) |
+| Stick-on **foam** pad, 3/8 in (about 10 mm) across and 2 mm thick (the same set as the box's pads) | 6 (4 under, 1 on each side) | 504-piece set ([Buy once](#buy-once)) | [B0HKVXW9MW](https://www.amazon.com/dp/B0HKVXW9MW) |
 
 The foam pads keep the tilter off the metal rail, so the rail does not pick up the motor's buzz. Use soft foam
 pads, not hard rubber: hard rubber passes the vibration on. Where they go: [tilter assembly, step D6](../docs/tilter-assembly.md#d6-foam-pads).
+By the CAD the side pads fit (2.0 mm room each side), but the floor pads fit only squashed (0.2 mm under the floor,
+0.3 mm under the rail's lips).
 
 ### Cord to the controller
 | Part | Per tilter | Sold as | Link |
@@ -138,7 +140,8 @@ References match the [PCB build guide](../docs/pcb-build.md).
 
 The pads lift the box off the rail floor so it does not pinch the blind's lift cord, which runs down the middle of the
 rail: one pad in each corner, none in the middle. Where they go:
-[controller box, step 8](../docs/controller-box.md#assembly).
+[controller box, step 8](../docs/controller-box.md#assembly). Use 2 mm pads or thinner, never thicker: the box's
+groove for the tilt rod has no more room.
 
 ## One Tilt Hub
 Every home needs one. One hub serves every controller, and it stays plugged in: any 5 V USB plug in the house works

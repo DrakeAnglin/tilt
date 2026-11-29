@@ -31,10 +31,10 @@ A mock-up from the [fit study](#fit-study-the-board-in-the-box): the real board 
 | Solar | 2-pin plug inside the box | the same DC jack, at the end wall |
 | 3.3 V for the ESP and the sensors | sags to about 3.0 V (sensors drop out, [#139](https://github.com/DrakeAnglin/tilt/issues/139)) | its own regulator: 3.3 V down to about a 3.5 V cell |
 | Reset | unplug the cell | a button behind a pin hole in the end wall |
-| One blind | same long board | cut the end section off: 21 mm shorter |
+| One blind | same long board | cut the end section off: 34 mm shorter, and nothing on the board is left empty |
 | Charger or solar | cannot tell | one sense line on the jack: a steady 5 V is a charger |
-| Soldering | about 45 through-hole parts + a crimped harness | about 87 parts for three ports (about 59 for one). All have wire legs except six chips that are not made that way ([decision 1](#1-hand-soldered-with-ordinary-through-hole-parts)) |
-| Box | 157.4 × 51.8 × 23.0 mm | 125.6 × 51.8 × 23.0 mm, or 105.0 mm long for one blind. Same width and height; the rod groove is where it was, measured from the rail |
+| Soldering | about 45 through-hole parts + a crimped harness | about 90 parts for three ports (about 60 for one). All have wire legs except six chips that are not made that way ([decision 1](#1-hand-soldered-with-ordinary-through-hole-parts)) |
+| Box | 157.4 × 51.8 × 23.0 mm | 137.8 × 51.8 × 23.0 mm, or 104.1 mm long for one blind. Same width and height; the rod groove is where the v2.2 box has it flat on the rail's floor, measured from the rail (on pads v3 keeps 1.8 mm under the rod's corners, v2.2 does not) |
 | Cost per board, 3 ports, no ESP or cell | about $21 | about $16–18 |
 
 ## Decisions and why
@@ -48,7 +48,7 @@ the 6.8 Ω resistors, the 470 µF and the sockets.
 - **Six parts are surface-mount**, because they are not made with long legs: the charger (6 legs), the regulator
   (5 legs), the three sensor switches (3 legs each) and the input switches (8 legs, 1.27 mm apart, the easiest of
   the six). A fine tip, flux and tweezers. Their legs are 0.95 mm apart.
-- **What it costs in size:** the box is 105.0 mm for one blind and 125.6 mm for three. With 0805 chips and USB-C
+- **What it costs in size:** the box is 104.1 mm for one blind and 137.8 mm for three. With 0805 chips and USB-C
   (rev 5) it was 96.4 and 114.5 mm. v2.2 is 157.4 mm.
 - **Order:** the parts between the ESP's two sockets go on first and are tested before the sockets are soldered.
 - **Fuses are through-hole too:** Bourns says not to hand-solder its surface-mount resettable fuses.
@@ -67,26 +67,33 @@ board, as on v2.2.
   charger, 1 A or more** (a 5 V adapter with that plug, or a USB-to-barrel cable on any phone charger), or one to
   six 6 V panels. The parts list will name the charger.
 - **Why that needs a few extra parts:** the chip switches off above 6.5 V, and a panel in sun with no load sits at
-  about 7 V. Three plain diodes in series (1N4001) bring a panel under 6.5 V. A 5 V charger through those diodes
-  would arrive too low, so a switch shorts the diodes whenever the jack is under about 6.1 V. The switch is a
-  transistor (half of an AO4805); a TL431 and a 2N3906 watch the jack's voltage and work it. v3 has no zener clamp:
-  it would burn the panels' whole power as heat in the box whenever the cell is full.
-  - **5 V charger:** the switch is on. The chip sees the charger's voltage less about 0.03 V and charges at
-    540 mA.
-  - **Panels:** with no load they are above 6.1 V, so the switch is off, the chip sees about 1.6 V less and
-    starts. Charging pulls one to four panels under 6.1 V; the switch closes, and the chip holds them near 4.3 V
-    and takes what current they give. Five or six panels in full sun can stay above 6.1 V. They then charge
-    through the diodes: an estimated 0.35 to 0.5 A, with up to about 1 W of heat in the three diodes.
-  - **Cell full:** the panels rest at their open voltage. The board draws about 2 mA from them.
-- **A wrong charger does no harm, and does not charge.** With 9 to 24 V in the jack the switch stays off, the chip
-  sees more than 6.5 V and stays off (it survives 30 V). The heat is about 0.05 W at 12 V and 0.2 W at 24 V, in
-  resistors. A plug wired backwards (center negative) is blocked by the AO4805's other transistor.
+  7 V or more. So between the jack and the chip is a transistor (half of an AO4805) that does three things:
+  - **5 V charger:** fully on. The chip sees the charger's voltage less 0.02 V and charges at 540 mA.
+  - **Panels:** it holds the chip's side at 5.9 V whatever the panels' voltage. One to four panels are pulled down
+    to 4.4 V by the chip, which takes all they give. Five or six in full sun give more than the chip takes; they
+    sit near 6.8 V and the transistor drops the difference (0.5 W, or 0.9 W when cold).
+  - **Above 8.3 V at the jack:** off. Nothing reaches the chip.
+  A TL431 watches the chip's side (5.9 V), a second TL431 the jack's side (8.3 V); either one turns the transistor
+  off through a 2N3906. The transistor's gate moves slowly (a 1 µF capacitor), so it starts off and comes on over
+  about a tenth of a second, and the 5.9 V is steady. v3 has no zener clamp and no series diodes.
+- **A wrong charger does no harm.** 9, 12 or 24 V: the transistor stays off, with under 0.1 W of heat. A plug wired
+  backwards (center negative) is blocked by the AO4805's other transistor: no current at 5, 12 or 24 V.
+  **One gap:** a charger of 6.5 to 8.3 V does charge, and the transistor then takes the difference as heat: 0.3 W
+  at 6.5 V, 0.8 W at 7.5 V, 1.1 W at 8 V. That is inside its rating, but warm. The cut-off cannot be lower: a cold
+  panel with no load reaches 7.9 V and must not be shut out.
 - **The amps on a charger's label do not matter.** The board takes about 0.55 A. A weaker charger charges slower:
   the chip backs off when its input sags to 4.3 V.
 - **A long, thin charger cable** can lose 0.1 to 0.2 V. The chip then lowers its current earlier near the end of a
   charge. The cell still fills.
-- **This input circuit is on paper only.** It is worked out from the parts' datasheets; it has not been simulated
-  or built. It is the fourth bench test ([open items](#open-items-before-the-layout)).
+- **Simulated, not yet built.** `hardware/pcb/sim_v3_input.py` runs this circuit in the ngspice that ships with
+  KiCad: 20 cases (a 5 V charger at 4.75, 5.00 and 5.25 V; one to six panels, warm and cold; weak and dim light;
+  6.5, 7.5, 8, 9, 12 and 24 V; a backwards plug at 5, 12 and 24 V), each at three corners of the parts'
+  tolerances. **All 60 runs meet their requirement**, and in every one the chip's input is steady (no swing).
+  The first version of this circuit (a switch across three diodes) failed two of them, which is why it changed:
+  a 9 V charger charged with 1.5 W of heat, and six panels gave less than four.
+  The chips are modeled from their datasheet numbers, not from makers' SPICE models, so this proves the circuit's
+  logic and margins, not the real parts' curves. The bench test ([open items](#open-items-before-the-layout))
+  stays, as the check of the simulation, not in place of it.
 - **Charging ends** when the current falls to about 50 mA. If the board itself draws more than that for hours
   with a charger in, charging never ends and the 10-hour timer stops it. The firmware keeps its plugged-in average
   under about 40 mA.
@@ -136,19 +143,28 @@ lies on v2.2, between a fixed contact (+) and a spring contact (−) soldered to
   parts from Keystone's catalog, stocked at DigiKey and Mouser at about $0.25 each. They are made for AA cells,
   which puts their contact 6 to 7 mm above the board: the height of this cell's center. The + contact is at end B,
   next to the cell fuse and the 470 µF, so the battery line on the board is short.
-- **The holder is the box:** a trough the whole length of the cell in the tray, and a matching one in the lid, like
-  a normal battery holder. A + and a − are sunk into the trough's floor.
+- **The holder is the box:** a trough the whole length of the cell in the housing, and a matching one in the floor
+  tray, like a normal battery holder. A + and a − are sunk into the tray's trough.
+- **Solid plastic behind both contacts.** Behind each contact's plate the housing is one mass with its ceiling, its
+  back wall, the corner post and the end wall, 0.2 mm off the plate. A knock on the cell pushes the plate onto
+  that, not onto its two solder joints.
 - **They take one length of cell: protected button-top cells of 68 to 70 mm**, the common size. The leaf is pressed
   1.3 to 3.3 mm over that range.
 - **One change to the parts:** each has three legs, and the middle one sits right under the cell's end, where the
   board has to be cut away. The middle leg is clipped off and the contact stands on its two outer legs and its base.
   On paper that holds; it is the first thing to prove with sample parts ([open items](#open-items-before-the-layout)).
-- A finger notch in the box's back wall lets the cell be lifted out.
+- The cell goes in from the floor side, through the board's cut-out, with the floor tray off. It needs no finger notch.
 - If the contacts fail their test, the fallback is the cell with a lead, as today.
 - **A cell put in backwards:** the board has a 4 A resettable fuse in the cell's + lead and a diode (1N5822) across the
   board side of it. A backwards cell is shorted through the diode, and the fuse or the cell's own protection opens.
   The chips see about −0.6 to −0.9 V for a moment instead of −4 V. That is still past their −0.3 V rating, and the
   4 A fuse is slow, so this leans on the cell's own protection and has to pass a bench test before it is trusted.
+  **Simulated (`hardware/pcb/sim_v3_rest.py`): the line goes to −1.3 V at about 29 A** until the cell's protection
+  opens. That is worse than the estimate above and is an open fault of this design
+  ([#327](https://github.com/DrakeAnglin/tilt/issues/327)). A blocking transistor in the cell's line was tried in the
+  simulator and fails two ways (it costs too much voltage at a low cell, and with a charger plugged in it turns on
+  against a backwards cell). A printed gate in front of the + contact, so a flat end cannot touch it, is the next
+  thing to try.
 - A thin printed gate in front of the + contact, which a button top passes and a flat end does not, may still be
   possible. It is tried with the sample parts, as an extra.
 - **A cell with a lead** (about 66 mm) lies in the same notch and plugs into a 2-pin JST-XH header on the same
@@ -170,18 +186,20 @@ At today's drain two cells still mean charging every week. Once the firmware sle
 no longer than 69 mm.
 
 ### 7. Ports 2 and 3 are on a cut-off section
-Port 1 is at end A with the DC jack. Ports 2 and 3 sit on a section at end B, one jack each side of
-the rod groove, joined to the board by a 10 mm neck with a printed **cut line**.
+Port 1 is at end A with the DC jack. Ports 2 and 3 sit on a section at end B, one jack each side of the rod groove,
+joined to the board by a 19 mm neck with a printed **cut line**.
 
-- **For one blind:** cut the neck with a small saw and file the edge. The board is then 99.5 mm instead of
-  120.1 mm, and goes in the short box. Leave out the parts for ports 2 and 3.
-- The end section has its own screw hole, so a cord pushed into its jacks does not lever on the neck. The copper
-  stays 0.5 mm back from the cut line.
-- **For two blinds:** keep the section, fit one jack. Same box as three.
-- The fuses, switches and 6.8 Ω resistors for ports 2 and 3 stay on the main board. Their small static capacitors
-  and series resistors are on the end section, beside their jacks. A port whose fuse is not fitted has no battery
-  power on its traces, so only dead copper ends show at the sawn edge.
-
+- **Everything ports 2 and 3 need is on that section:** their jacks, fuses, sensor switches, 6.8 Ω resistors and
+  small parts. A board with the section sawn off has no empty places.
+- **For one blind:** cut the neck with a small saw and file the edge. The board is then 100.3 mm instead of
+  134.0 mm, and goes in the short box.
+- **No live copper at the sawn edge.** The section's battery line and 3.3 V line each come through a wire link on
+  the main board (W1, W2). They are fitted only when the section is kept. What else crosses the neck is ground
+  and eight signal lines from ESP pins that a one-blind build does not use.
+- The section's end corners have their own two screws, so a cord pushed into its jacks does not lever on the neck.
+  The copper stays 0.5 mm back from the cut line.
+- **For two blinds:** keep the section, fit one port's parts. Same box as three.
+- **A factory-built board** can be ordered in either outline: with the section, or without it.
 ### 8. No power monitor chip; three sense lines instead
 | Signal | Pin | Tells the firmware |
 |---|---|---|
@@ -198,10 +216,41 @@ the rod groove, joined to the board by a 10 mm neck with a printed **cut line**.
   flashing mode with the BOOT button: unplug the charger first.
 - GPIO8 also carries one of the SuperMini's lights. Whether it still reads cleanly is part of the first bench test.
 - GPIO15 is free again (rev 5 used it to sense USB).
-### 9. No low-light harvester
-A window with no direct sun gives about 1 mA per panel, which no linear charger can use. A harvester chip costs $5–6
-and brings in about 5 mAh a day per panel. Left out.
+### 9. Solar in weak light: how many panels
+The panels are what keeps a blind running, and most windows do not put them in direct sun all day.
 
+- **Charging starts at about 1.2 mA from the panels** (simulated). The charger chip itself takes up to 1 mA and the
+  board's own parts 0.2 mA; every milliamp above that reaches the cell. Panels in parallel add their currents, and
+  the 1.2 mA is paid once, however many there are.
+- **What the board needs:** about 15 to 22 mAh a day once the firmware sleeps properly (0.5 mA idle plus the day's
+  moves). At today's measured drain (25 to 30 mA, [#6](https://github.com/DrakeAnglin/tilt/issues/6)) it is 600 to
+  700 mAh a day, which only hours of direct sun on several panels can give.
+
+| Light at the panels | One panel gives | Into the cell per day: 1 panel | 2 | 4 | 6 |
+|---|---|---|---|---|---|
+| Direct sun through the glass, 2 hours | 13 to 100 mA | 24 to 198 mAh | 50 to 398 | 100 to 798 | 155 to 1080 |
+| Bright window, no direct sun, 8 hours | 6 to 13 mA | 38 to 94 | 86 to 198 | 182 to 406 | 278 to 614 |
+| North window, clear day, 8 hours | 0.3 to 5 mA | 0 to 30 | 0 to 70 | 0 to 150 | 5 to 230 |
+| Overcast, at the window, 8 hours | 1 to 2 mA at most | 0 to 6 | 6 to 22 | 22 to 54 | 38 to 86 |
+
+These are estimates: the light levels are published figures for windows (they differ a lot between sources), and
+a panel's current is taken as following the light. Six panels in direct sun are held to the chip's 540 mA.
+
+- **What to fit, once the firmware sleeps:** one panel where it gets an hour or more of direct sun or sits in a
+  bright window; two for margin. Four at a north window. Six at a north window in a dull climate, and expect to
+  top up by cable in the darkest months.
+- **Measure, do not guess:** hold a multimeter set to milliamps across one panel at the window at midday. Take
+  1.2 mA off the total for all panels, multiply by the hours of that light, and compare with the 15 to 22 mAh.
+- **The panel must also hold 4.4 V.** A 6 V panel (12 cells) does down to roughly 1 to 2 % of full sun. Below
+  that it gives nothing, whatever its current. This is an estimate from published cell data, not measured.
+- **What the board does to keep the power coming:** it takes only 0.2 mA for itself; a 100 kΩ resistor lets the
+  chip's input fall to zero in the dark, which resets the chip's safety timer every night (in weak light the timer
+  runs for 20 hours); in weak light the cell is held near 4.1 V, not 4.2 V, because the chip calls the charge done
+  under 54 mA.
+- **Not known:** at power-up the chip runs a short test at 100 mA. Whether it gets through that on a few
+  milliamps is not in its datasheet. It is part of the charger bench test.
+- **A harvester chip** would start from a tenth of a milliamp and is the real answer for a dim window. It costs
+  $5 to $6 and comes only in a leadless package, so it is not on this board.
 ### 10. No capacitor for the tilter on this board
 A capacitor only helps a motor driver if it sits next to the driver, and the driver is at the other end of the cord.
 The controller carries the reservoir for motor starts: the 470 µF on battery +.
@@ -209,15 +258,15 @@ The controller carries the reservoir for motor starts: the 470 µF on battery +.
 ## The circuit
 
 ```
-DC jack ── guard ──┬── switch (on under 6.1 V) ──┬─► IN  BQ21040  OUT ── BAT ──┬── 1 M / 1 M ─► GPIO3
- (5 V charger      │                             │        │   │                ├── 4 A fuse ── cell + contact / JST-XH
-  or panels)       └── ►|─►|─►| (3 × 1N4001) ────┘        │   └ 10 k sensor    │                      (cell −: GND)
-       (sense→GPIO0)                        status→GPIO8 ─┘     by the cell    ├── 1N5822 to GND (backwards-cell diode), 470 µF
-                                                + light                        ├── RT9080 3.3 V ─► ESP 3V3 pin, sensor switches ×3
-                                                                               │        ▲ reset button holds it off
-                                                                               └── 1.1 A fuse ×3 ─► RJ12 pin 1
-guard and switch: the two P-channel FETs of one AO4805. A TL431 with 14.3 k / 10.0 k and a 2N3906 turn the switch off
-  above 6.1 V at the jack (5.92 to 6.26 V over tolerance and temperature).
+DC jack ── guard ── pass FET ──► IN  BQ21040  OUT ── BAT ──┬── 1 M / 1 M ─► GPIO3
+ (5 V charger       (on at 5 V; holds 5.9 V   │   │              ├── 4 A fuse ── cell + contact / JST-XH
+  or panels)         for panels; off above    │   └ 10 k sensor  │                      (cell −: GND)
+       (sense→GPIO0)  8.3 V at the jack)      │     by the cell  ├── 1N5822 to GND (backwards-cell diode), 470 µF
+                                 status→GPIO8 ┘                  ├── RT9080 3.3 V ─► ESP 3V3 pin, sensor switches ×3
+                                     + light                     │        ▲ reset button holds it off
+                                                                 └── 1.1 A fuse ×3 ─► RJ12 pin 1
+guard and pass FET: the two P-channel FETs of one AO4805. Two TL431s on one node, with a 2N3906, work the pass FET's
+  gate: one holds the charger's side at 5.91 V (41.2 k / 30.1 k), one turns it off above 8.28 V at the jack (69.8 k / 30.1 k).
 RJ12 (unchanged): 1 battery +, 2 IN1, 3 GND, 4 angle, 5 EN, 6 IN2
   IN1, IN2: ESP pin ─ 220 Ω ─ jack      angle: jack ─ 1 k ─ ESP pin, 100 nF
   EN: 3.3 V ─ AO3401A (ESP pin low = on, slowed so the 3.3 V line does not dip) ─ 6.8 Ω ─ jack
@@ -228,7 +277,7 @@ RJ12 (unchanged): 1 battery +, 2 IN1, 3 GND, 4 angle, 5 EN, 6 IN2
   pressed with a pin or a paper clip through a small hole, so it cannot be pressed by accident.
 - **Idle cost of the board itself:** about 15 to 50 µA (charger 1, regulator 2, cell divider 2, the 470 µF's
   leakage, and each plugged-in tilter's sleeping driver at about 2 µA). The SuperMini comes on top.
-- **The board has no USB of its own.** Flashing by cable still means the ESP's own USB, with the lid off.
+- **The board has no USB of its own.** Flashing by cable still means the ESP's own USB, with the floor tray off and the board out of the housing.
 
 ### Pins
 The port pins do not move.
@@ -256,13 +305,12 @@ Numbers are from the datasheet named, read 2026-11-27. "Stock" parts are already
 | Cell fuse | Bourns **MF-RG400** (radial) | [mfrg.pdf](https://www.bourns.com/docs/Product-Datasheets/mfrg.pdf) | holds 4 A (2.8 A at 60 °C), 16 V; 21 to 60 mΩ (60 after a trip; the aim was 50); 9.9 × 3.0 × 12.8 mm. The 3 A one (MF-RG300) is up to 98 mΩ, which would cost the 3.3 V line too much at a low cell |
 | Backwards-cell diode | **1N5822** (3 A Schottky) | onsemi 1N5820 series | to read at the schematic: surge rating |
 | Input switches | Alpha & Omega **AO4805** (SOIC-8, two P-channel FETs) | [AO4805](https://www.aosmd.com/res/data_sheets/AO4805.pdf) | 30 V; gate ±25 V; 29 mΩ at 4.5 V drive (the sheet does not say whether that is typical or the most) |
-| Input comparator | TI **TL431BILP** (TO-92, 0.5 %) | [tl431.pdf](https://www.ti.com/lit/ds/symlink/tl431.pdf) | with 14.3 k / 10.0 k (1 %) it trips at 6.09 V: 5.92 to 6.26 V over tolerance and temperature |
+| Input regulator and cut-off ×2 | TI **TL431BILP** (TO-92, 0.5 %) | [tl431.pdf](https://www.ti.com/lit/ds/symlink/tl431.pdf) | one holds 5.91 V with 41.2 k / 30.1 k (1 %), one cuts off at 8.28 V with 69.8 k / 30.1 k |
 | Its transistor | **2N3906** (TO-92) | [onsemi](https://www.onsemi.com/pdf/datasheet/2n3906-d.pdf) | any small PNP |
 | Guard's gate zener | 12 V, **1N5242B** or BZX79-C12 | to read at the schematic | keeps the guard's gate inside ±25 V with 24 V in the jack |
 | DC jack | Same Sky (CUI) **PJ-007** | [pj-007.pdf](https://www.sameskydevices.com/product/resource/pj-007.pdf) | for a 3.5 × 1.35 mm plug; through-hole; 7.4 mm high; 24 V, 3.5 A |
 | Reset button | C&K **PTS645VL39-2 LFS** | [datasheet](https://www.farnell.com/datasheets/3762905.pdf) | right-angle, through-hole; its tip is 3.85 mm in front of its legs and 4.05 mm above the board |
 | Temperature sensor | Vishay **NTCLE100E3103JB0** (10 k) | [ntcle100.pdf](https://www.vishay.com/docs/29049/ntcle100.pdf) | B 3977; with 1.0 kΩ in series, charging is allowed from about 5 to 43 °C (worked out from the charger's thresholds) |
-| Input diodes ×3 | **1N4001** | [onsemi](https://www.onsemi.com/pdf/datasheet/1n4001-d.pdf) | 1.1 V at most at 1 A; low leakage; their drop at 1 mA (about 0.5 V each) is an estimate |
 | ESP32-C6 chip | Espressif | [datasheet](https://documentation.espressif.com/esp32-c6_datasheet_en.html) | 3.0–3.6 V supply; start-up pins; transmit peaks up to about 315 mA |
 | ESP32-C6 SuperMini board | no maker's datasheet | bench-measured | pin order as on v2.2 |
 | RJ12 jack | Amphenol **87180-066LF** | stock | as v2.2 |
@@ -271,8 +319,8 @@ Numbers are from the datasheet named, read 2026-11-27. "Stock" parts are already
 | Diodes, 470 µF, JST-XH header, sockets | 1N5819 and the rest | stock | as v2.2 |
 | Resistors, capacitors, lights | from the kits | | |
 
-To buy new for v3: the charger, regulator, three transistors, the input switches and comparator, cell contacts, the two
-kinds of fuse, the diodes, the 2 W resistors, DC jack, button, sensor, and a 5 V charger or a USB-to-barrel cable. The resistors and capacitors are kit parts, but for the 1 % ones (14.3 k, 10.0 k, 237 k) and the 10 and 22 µF ceramics. DigiKey's live stock was not checked. The 6.2 V zeners on hand are not used.
+To buy new for v3: the charger, regulator, three transistors, the input's AO4805, two TL431s and 2N3906, cell contacts, the two
+kinds of fuse, the 1N5822 and the 12 V zener, the 2 W resistors, DC jack, button, sensor, and a 5 V charger or a USB-to-barrel cable. The resistors and capacitors are kit parts, but for the 1 % ones (41.2 k, 69.8 k, two 30.1 k, 237 k) and the 10 and 22 µF ceramics. DigiKey's live stock was not checked. The 6.2 V zeners on hand are not used.
 
 ## Cost
 
@@ -304,13 +352,16 @@ board with US duty, which is why rev 4 was dropped.
    the cell, the sensor switched by an AO3401A with 6.8 Ω: stall a motor, start three together. The ESP must not
    restart, and the sensor must read. Measure the sensor's supply at the tilter.
 4. **Bench test: the charger and its one-jack input.** One BQ21040 on a breakout with the input parts in front of
-   it. The input circuit is on paper only, so this test decides it:
+   it. The simulation says what to expect; this test checks the simulation against the real parts:
    - a 5 V charger (and one at 4.75 V through a long cable): about 540 mA;
-   - one panel, three and six panels in sun: charging starts by itself, and how much current each gives;
-   - the panels' voltage with no load, cold (if it stays at or under 7.4 V, two diodes are enough);
+   - one panel, three and six panels in sun: charging starts by itself; the chip's side sits at 5.9 V with six;
+   - one panel in a dim window: the smallest current that still charges (the simulation says 1.2 mA), and whether
+     the chip gets through its 100 mA start-up test on a few milliamps;
+   - the panels' voltage with no load, cold (the cut-off at 8.3 V must stay above it);
    - a full cell in bright sun: nothing warm, and charging starts again after a load;
-   - 9, 12 and 24 V, and a backwards plug: nothing warm, nothing damaged, charging works again afterwards;
-   - plugging in 24 V with the cable live (ringing), and the moment charging ends (the switch must not chatter).
+   - 6.5 to 8 V: it charges, and how warm the AO4805 gets; 9, 12 and 24 V and a backwards plug: nothing warm,
+     nothing damaged, charging works again afterwards;
+   - the chip's side on a scope while a panel is covered and uncovered: steady at 5.9 V, no swinging.
 5. **Shorted EN line.** The 6.8 Ω resistor is rated 2 W (it carries about 1.6 W into a shorted cord), and the
    firmware switches a port off within a second when no sensor answers, and leaves it off after a restart during
    switch-on. Bench: short pin 5 to ground; the ESP stays up and the port is reported.
@@ -321,7 +372,7 @@ board with US duty, which is why rev 4 was dropped.
    ends with the board's own load on; the 3.3 V line holds through radio bursts at a 3.5 V cell.
 8. **At layout:** keep to the fit study's places for everything that meets the box (jacks, the DC jack,
    button, contacts, sockets, screw holes, the tall parts). Copper for the charger chip goes on the board's
-   underside. The RJ12 jacks at end B hang 3.5 mm over the board's edge (2.95 on v2.2): check the jack's pegs
+   underside. The RJ12 jacks hang 1.8 mm over the board's edge at both ends (2.95 on v2.2): check the jack's pegs
    against the drawing. The fuses' sizes come from Bourns' tables; check them on the parts.
 9. **Measure an ESP32-C6 SuperMini:** its length, width and pin rows (the study takes 26 × 18 mm).
 
@@ -334,69 +385,74 @@ It is not a print file yet.
 ![the board, from above](renders/pcb-v3-fit-3port-board-top.png)
 ![end A](renders/pcb-v3-fit-3port-end-a.png)
 ![end B](renders/pcb-v3-fit-3port-end-b.png)
-![lid lifted](renders/pcb-v3-fit-3port-exploded.png)
-![the tray, with the cell's trough](renders/pcb-v3-fit-3port-tray.png)
+![the housing from below: corner posts, the cell's cradle, solid plastic behind both contacts](renders/pcb-v3-fit-1port-housing.png)
+![the board and the cell in the housing, from below](renders/pcb-v3-fit-1port-housing-board.png)
+![housing lifted](renders/pcb-v3-fit-3port-exploded.png)
+![the floor tray, with the cell's lower trough](renders/pcb-v3-fit-3port-tray.png)
 ![in the rail, from end A](renders/pcb-v3-fit-3port-in-rail-end.png)
 ![the one-blind box](renders/pcb-v3-fit-1port-open.png)
 
 **How it is laid out**
 
-- **The cell and the input parts set the length.** The main board is 99.5 mm: the cell with its two contacts, and
-  in front of the cell at end A, the DC jack and the one-jack input parts. Beside the cell, on the room side, are
-  the ESP on its sockets (with the charger and the regulator between the sockets), then the ports' parts, the fuses
-  and the 470 µF.
-- **End A:** port 1's jack on the room side, the reset button's pin hole in the middle, and the DC jack on the
-  back wall's side, 32 mm from port 1 and in front of the cell. A plug in it is 8 mm to the side of the rod
-  groove's edge, so its cable does not run under the tilt rod. **End B (three ports):** jacks 2 and 3, one each
-  side of the rod groove, with 16 mm of wall between them. Their capacitors are in one row behind them and their
-  resistors between them.
+- **Two printed parts.** The **housing** is the main part: the top with the rod groove and all four walls. It
+  carries everything that takes load: the four corner posts with the screws' inserts (each joined to both walls),
+  the upper half of the cell's cradle, and the solid plastic behind both cell contacts. The **floor tray** is
+  shallow: the floor, a rim up to the jacks' sills, a boss under each screw and the lower half of the cradle.
+- **The board goes into the housing parts-first.** With the housing upside down on the bench, the board drops in,
+  contacts down; the cell drops into the board's cut-out; the floor tray closes it. Nothing slides: every jack's
+  opening is a notch in the housing's wall, closed by the tray's rim.
+- **The seam** runs round the box at the jacks' sills. The tray has a tongue on its rim and the housing sits over
+  it, so the seam stays closed and in line between the screws.
+- **Four screws, one in each corner**: M3 from below through the tray and the board into the housing's posts. The
+  board has a hole in each corner (six on the long board; the main board's end B holes are then left empty).
+- **Foam pads** sit 5.5 mm from the ends and 9.5 mm from the long edges. Nearer the long edges the box does not
+  tilt into the rail. Each pad covers the middle of its screw's head and most of the rest.
+- **The length** (one blind, 104.1 mm): the cell with its two contacts is 71.3 mm; in front of it are the reset
+  button and the − contact's base, 15.5 mm; behind it the + contact's base and the corner posts' room, 13.5 mm;
+  the end walls and gaps, 3.8 mm.
+- **End A, from the room side:** corner post, port 1's jack, the DC jack, the reset button's pin hole, corner post.
+  The one-jack input parts stand between and behind the two jacks. **End B (three ports):** jacks 2 and 3 between
+  the two corner posts, one each side of the rod groove.
 - **Flush fronts.** The RJ12 jacks and the DC jack hang over the board's edge and stop 0.1 mm inside the wall's
   outer face, the same at both ends: flush to the eye and to a finger. Exactly even would leave some builds with a
   jack standing proud, since the parts and the print each vary by a tenth or two.
 - **Tight openings.** 0.2 mm round the RJ12 jacks, 0.25 mm round the DC jack (the part itself varies by 0.2 mm).
   Each opening is that tight for its outer 0.8 mm and wider behind.
-- **How full the board is.** About three quarters of the three-port board is under a part or a post. The rest is not spare: through-hole
-  legs close both sides of the board to tracks, so the copper has to pass between the parts.
-- **What sets the length** (one blind, 105.0 mm): the cell with its two contacts is 71.3 mm and the + contact's
-  base 6.7 mm; in front of the cell are the DC jack and the input parts, 21.5 mm; the end walls and the room to
-  slide the board in, 5.5 mm.
+- **How full the board is.** About three quarters of the three-port board is under a part or a post. The rest is
+  not spare: through-hole legs close both sides of the board to tracks, so the copper has to pass between the parts.
 - **Real footprints.** Every part takes the room of KiCad's own footprint for it: a standing resistor 3.1 × 5.2 mm,
   a kit capacitor 3.1 × 7.2 mm.
 - **No cut-outs for the board.** The board's corners are rounded 2 mm to follow the box. The tray has no pockets.
 - **The box stands on its four foam pads** (2 mm, already in the parts list), so the lift cords pass under it. The
-  rod groove is 2 mm deeper into the box than on v2.2, so it is where it was, measured from the rail: 1.8 mm under
-  the corners of the square rod as it turns.
-- **Tray and lid meet at the top of the jacks.** Each jack sits in a slot open to the tray's rim, and the lid's rim
-  closes it. The lid has no thin fingers.
-- **Putting the board in needs no tilt:** lower it flat, 1.7 mm toward end B, then slide it home so the DC jack
-  goes into its opening. The screws hold it there.
-- **Screws:** M3 from below into inserts in the lid, in one line down the middle. Three on the short box. The long
-  box has a fourth on the end section, so a cord pushed into jack 2 or 3 does not lever on the neck.
+  rod groove is 2 mm deeper into the box than on v2.2, so it is where the v2.2 box has it flat on the rail's floor,
+  measured from the rail: 1.8 mm under the corners of the square rod as it turns. On its pads the v3 box keeps that
+  1.8 mm; the v2.2 box on its pads does not.
 
 | Check, both lengths | Result |
 |---|---|
-| Box | 125.6 mm (3 ports) or 105.0 mm (1 port) × 51.8 × 23.0 mm, on 2 mm pads. v2.2 is 157.4 mm long |
-| Every part has a place | 78 small parts (52 for one port) plus the connectors: none off the board, none overlapping, none too tall for the room above it |
-| Parts against each other, the tray and the lid | no collisions (118 bodies; 87 for one port) |
+| Box | 137.8 mm (3 ports) or 104.1 mm (1 port) × 51.8 × 23.0 mm, on 2 mm pads. v2.2 is 157.4 mm long |
+| Every part has a place | 81 small parts (53 for one port) plus the connectors: none off the board, none overlapping, none too tall for the room above it |
+| Parts against each other, the floor tray and the housing | no collisions (121 bodies; 89 for one port) |
 | Nothing outside the box's outside shape | none |
 | Rod groove | the square rod's corners clear it by 1.8 mm with the box on its pads |
 | Tilting into the rail | goes in without spreading the rail's walls (the top bevel is 3.5 mm; v2.2 has 3.0) |
-| Cell | 0.3 mm under the lid, 2.4 mm from the groove, 1.1 mm from the board's edge |
-| Putting the board in | flat, slid 1.7 mm, with 0.15 mm to spare all the way |
-| Wall between end A's openings | 4.5 mm or more |
-| DC plug | up to 17 mm across; a dia 8 plug is 8 mm to the side of the rod groove's edge |
-| Printed parts | tray and lid are each one piece |
-| A cable in the ESP's own USB, lid off | clear path |
+| Cell | 0.3 mm under the housing's ceiling, 2.4 mm from the groove, 1.1 mm from the board's edge |
+| Putting the board in | straight in, no slide, with 0.15 mm to spare all the way |
+| Wall between end A's openings | 2.9 mm (DC jack to the reset pin hole) and 6.1 mm |
+| DC plug | up to 10.9 mm across between port 1 and the reset pin hole |
+| Printed parts | housing and floor tray are each one piece |
+| A cable in the ESP's own USB, board out of the housing | clear path |
 
 An outside reviewer went through rev 5's model twice. The first round found a lid 0.3 mm thick under the groove, a
 contact's base hanging off the board, footprints drawn as part bodies and not as solder pads, and thin wall at
 end A. All are fixed above. The second round agreed, once two parts that had dropped off the list were back.
 
 Not proven by this study: the contacts on two legs (sample test), the ESP board's exact size, the RJ12 jack's pegs
-with 3.5 mm of overhang, and anything about the real copper: through-hole parts close both sides of the board to
-tracks, so the KiCad layout is the proof that these places can be wired. To check on the first print: the lid's
-long edges (the screws are all on the middle line), lifting the cell out by its finger notch, and the 0.8 mm lips
-round the openings. The outside review above was of rev 5's study; this layout has not had one yet.
+with 1.8 mm of overhang, and the real copper. The first KiCad routing tries joined all but 16 to 20 of about 250
+connections, so the copper is not done and these places may still have to move. To check on the first print:
+the housing printed top-down (the rod groove is then an arch over the bed), the tongue's fit, the corner posts'
+inserts, and how the cell goes in between the contacts from the floor side. The outside review above was of
+rev 5's study; this box has not had one yet.
 
 ## What gets made before any order
 

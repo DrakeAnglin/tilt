@@ -31,8 +31,9 @@ Tilt 1.0 went live on 2026-11-28: https://apps.apple.com/app/id6837874705
 - App Information: subtitle "Smart tilt for your blinds", Lifestyle / Utilities, no third-party content, rated 4+.
 - Pricing: free. Availability: 174 countries or regions, all except China mainland (it needs a security assessment
   and an AI-content filing).
+- Description: the store still shows the 1.0 text until the next version is approved.
 - App Privacy: answers saved (below); the owner publishes them (the publish step is an attestation).
-- Screenshots: app/Tilt/AppStore/release-1.0/ (iPhone 6.9" 1320x2868, iPad 13" 2064x2752).
+- Screenshots: app/Tilt/AppStore/release-1.0/, on the Mac that made them, not in git (iPhone 6.9" 1320x2868, iPad 13" 2064x2752).
 
 ## App Privacy answers (App Store Connect)
 - Data used to track you: **None.**
@@ -92,11 +93,8 @@ about 3 minutes; trim in Photos.
 
 ## Metadata draft
 - **Subtitle:** Smart tilt for your blinds
-- **Description:** Tilt opens and closes your window blinds from your iPhone, Apple Home, Alexa and Siri, and on its own
-  when it gets light or dark, read from its solar panel on the controller itself, so it works even when your phone is
-  away. Move blinds gently over minutes, set scenes, and share access with the people you live with. No account, no
-  cloud server, no tracking.
-- **Keywords:** blinds, smart home, tilt, window, shades, Apple Home, Alexa, solar, automation
+- **Description, promotional text and keywords:** in `app/Tilt/listing/`, one file per field, checked by
+  `tools/app_listing.py` (Apple's limits, and no old words). They go to App Store Connect with a new version.
 - **Category:** Lifestyle (secondary: Utilities)
 
 ## Screenshots

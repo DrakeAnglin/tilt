@@ -26,7 +26,7 @@ struct SettingsTab: View {
                         NavigationLink(value: c.id) {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(c.state?.name ?? c.record.name).font(.body.weight(.medium))
-                                Text("\(c.record.owner ? "Owner" : "Guest")\(c.reach == .unreachable ? " · unreachable" : "")").font(.footnote).foregroundStyle(.secondary)
+                                Text(SettingsPage.deviceLine(c)).font(.footnote).foregroundStyle(.secondary)
                             }
                             .padding(.vertical, 2)
                         }
@@ -50,16 +50,16 @@ struct SettingsTab: View {
                     LabeledContent { TextField("Name", text: $myName).multilineTextAlignment(.trailing)
                         .onChange(of: myName) { let n = NameRule.limit(myName, bytes: NameRule.phoneBytes); if n != myName { myName = n } }   // stops at what the controllers and the hub keep
                         .onSubmit { myName = NameRule.fit(myName, bytes: NameRule.phoneBytes); model.rename(to: myName) } } label: { Label("Display Name", systemImage: "person.crop.circle").lineLimit(1).fixedSize(horizontal: true, vertical: false) }.selectionDisabled()
-                    LabeledContent { Text(cloud == nil ? "Checking…" : cloud == true ? "On" : "Off") } label: { Label("iCloud Notices", systemImage: "icloud") }.selectionDisabled()
+                    LabeledContent { Text(SettingsPage.cloudWord(cloud)) } label: { Label("iCloud Notices", systemImage: "icloud") }.selectionDisabled()
                     Picker(selection: $appearance) {
                         Text("Automatic").tag(0); Text("Light").tag(1); Text("Dark").tag(2)
                     } label: { Label("Appearance", systemImage: "circle.lefthalf.filled") }
                     Button { open(UIApplication.openNotificationSettingsURLString) } label: { Label("Notifications", systemImage: "bell.badge") }
                 } header: { Text("This iPhone") } footer: {
-                    Text(cloud == false ? "Sign in to iCloud in the Settings app to be told when someone asks to join your blinds, even when Tilt is closed." : "Your display name is what other people see in People and when you ask to join their blinds. iCloud tells you when someone asks to join yours.")
+                    Text(SettingsPage.phoneFooter(cloud))
                 }
                 // Never in an App Store build; also hidden when launched with "-demo" for App Store screenshots.
-                if developerBuild && !ProcessInfo.processInfo.arguments.contains("-demo") {
+                if developerBuild && !Launch.current.demo {
                     Section {
                         Toggle(isOn: $devMode) { Label("Developer Mode", systemImage: "chevron.left.forwardslash.chevron.right") }
                         if devMode {
@@ -99,14 +99,36 @@ struct SettingsTab: View {
                 else { ContentUnavailableView("Pick a Device", systemImage: "blinds.horizontal.closed", description: Text("Its blinds, people and Apple Home settings show here.")).skyPage() }
             }
         }
-        .onChange(of: hub.status == .connected) { _, on in let gone = !on; if gone, selected == Self.hubTag { selected = wide == .regular ? model.controllers.first?.id : nil } }
-        .onChange(of: model.controllers.count) { _, _ in if selected != Self.hubTag, !model.controllers.contains(where: { $0.id == selected }) { selected = wide == .regular ? model.controllers.first?.id : nil } }
+        .onChange(of: hub.status == .connected) { _, on in selected = SettingsPage.afterHubChange(selected, hubIn: on, ids: model.controllers.map(\.id), wide: wide == .regular) }
+        .onChange(of: model.controllers.count) { _, _ in selected = SettingsPage.afterListChange(selected, ids: model.controllers.map(\.id), wide: wide == .regular) }
     }
     /// The Tilt Hub's row in the device list (controllers are picked by their id).
-    static let hubTag = "tilt-hub"
+    static let hubTag = SettingsPage.hubTag
     /// The picked device's row is tinted in the side column; on a phone every row is plain glass.
     @ViewBuilder private func rowBackground(_ tag: String) -> some View {
         if wide == .regular, selected == tag { Palette.accent.opacity(0.22) } else { RowGlass() }
     }
     private func open(_ s: String) { if let u = URL(string: s) { UIApplication.shared.open(u) } }
+}
+
+/// The Settings page's words and rules, apart from its layout. Nothing on it is an Owner's: each device's own page
+/// says who may change what.
+enum SettingsPage {
+    static let hubTag = "tilt-hub"
+    /// Under a device's name: this iPhone's role on it, and when it is not answering.
+    @MainActor static func deviceLine(_ c: Controller) -> String { "\(c.record.owner ? "Owner" : "Guest")\(c.reach == .unreachable ? " · unreachable" : "")" }
+    static func cloudWord(_ signedIn: Bool?) -> String { signedIn == nil ? "Checking…" : signedIn == true ? "On" : "Off" }
+    static func phoneFooter(_ signedIn: Bool?) -> String {
+        signedIn == false ? "Sign in to iCloud in the Settings app to be told when someone asks to join your blinds, even when Tilt is closed."
+                          : "Your display name is what other people see in People and when you ask to join their blinds. iCloud tells you when someone asks to join yours."
+    }
+    /// The picked device once this iPhone left the Tilt Hub (or came back): the hub's page goes. Then the first
+    /// controller on a wide screen, nothing on a phone.
+    static func afterHubChange(_ selected: String?, hubIn: Bool, ids: [String], wide: Bool) -> String? {
+        !hubIn && selected == hubTag ? (wide ? ids.first : nil) : selected
+    }
+    /// The picked device once the controller list changed: a controller that is gone is not picked any more.
+    static func afterListChange(_ selected: String?, ids: [String], wide: Bool) -> String? {
+        selected != hubTag && !ids.contains(where: { $0 == selected }) ? (wide ? ids.first : nil) : selected
+    }
 }

@@ -1,3 +1,7 @@
 # Tilt Hub firmware files the coverage gate leaves out: one per line, `<path from this folder>  # <why>`.
 # Only files where nothing can run off the chip. The rule: docs/agents/workflow.md, "Coverage".
 main/lights.h  # the WS2812 color light through the RMT pulse hardware: chip calls only
+main/hub_chip_matter.h  # the Matter SDK calls behind hub_matter.h's seam (Window coverings, homes, the Commissioning window, the code makers): chip calls only
+main/hub_chip_thread.h  # the OpenThread calls behind hub_care.h's seam (the role, the channel, the attached devices, the dataset): chip calls only
+main/hub_chip_ble.h  # the NimBLE scan calls behind hub_care.h's seam (a scan started, each device heard): chip calls only
+main/hub.cpp  # the start (app_main: the order things start in, Wi-Fi from the bench, the UDP socket kept to Thread), the task loops, the Thread network made once, and the erase at a factory reset: chip calls only

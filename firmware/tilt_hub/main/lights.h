@@ -1,6 +1,6 @@
 // The hub's color light: on the ESP32-C6 SuperMini, a WS2812 on GPIO8 (it takes a 24-bit color as timed pulses, sent
 // here with the RMT pulse hardware). The board also has a power LED (always on, not ours) and a one-color LED on
-// GPIO15, kept dark. What the light shows: statusTask in hub.cpp. `/api/light` (owner) sets them by hand for a minute,
+// GPIO15, kept dark. What the light shows: hub_status.h. `/api/light` (owner) sets them by hand for a minute,
 // to tell which light is which on a new board.
 #pragma once
 #include <cstdint>
@@ -10,7 +10,6 @@
 
 static rmt_channel_handle_t rgbChan = nullptr;
 static rmt_encoder_handle_t rgbEnc = nullptr;
-static volatile uint32_t lightTestUntil = 0;     // millis: /api/light sets the lights until then (statusTask waits)
 
 static void rgbBegin() {
   if (rgbChan) return;

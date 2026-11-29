@@ -124,7 +124,27 @@ class ControllerBox(unittest.TestCase):
         cls.C = cls.T.C
 
     def test_tilts_into_the_rail_without_prying(self):
-        self.assertLessEqual(self.T.min_spread(self.T.section(), STEP=0.5, ASTEP=2.0), 0.5)
+        self.assertLessEqual(self.T.min_spread(self.T.section()), 0.5)                         # on its pads
+        self.assertLessEqual(self.T.min_spread(self.T.section(pads=False), STEP=0.5, ASTEP=2.0), 0.5)
+
+    def test_pads(self):
+        c, M = self.C, self.T.M
+        pads = M.pads()
+        self.assertEqual(len(pads), 4)
+        r = c['pad_d'] / 2
+        for x, y in pads:
+            # inside the floor's flat part: clear of the bottom bevels and the rounded ends
+            self.assertGreater(y - r, c['room_out'] + c['bevel_bot'])
+            self.assertLess(y + r, c['out_hi'] - c['bevel_bot'])
+            self.assertGreater(x - r, c['a0'] + c['bevel_bot'])
+            self.assertLess(x + r, c['L'] - c['bevel_bot'])
+            for sx, sy, _ in M.SCREWS:                                    # off the screw heads
+                self.assertGreater(math.dist((x, y), (sx, sy)), r + 3.1)
+            self.assertGreater(abs(y - c['groove_y']), 5.0)              # the lift cord's way down the middle
+
+    def test_box_on_pads_stays_under_the_lips(self):
+        c = self.C
+        self.assertLess(c['pad_t'] + c['top'], FIT.RAIL_H - FIT.LIP_H)
 
     def test_wall_behind_the_bottom_bevel(self):
         c = self.C
@@ -132,7 +152,11 @@ class ControllerBox(unittest.TestCase):
 
     def test_rod_clears_the_groove(self):
         c = self.C
-        self.assertGreaterEqual(FIT.ROD_Z - FIT.ROD_CORNER_R - c['groove_floor'], 1.75)     # room for the feet
+        f = self.T.M.facts()
+        self.assertAlmostEqual(f['rod_corners_to_groove_no_pads'], 1.8)                  # flat on the rail's floor
+        self.assertAlmostEqual(f['rod_corners_to_groove'], 1.8 - c['pad_t'])              # on its pads, taken as hard
+        # no worse than the box that turned freely on its pads in a rail (#36): a thicker pad or a shallower groove fails
+        self.assertGreaterEqual(f['rod_corners_to_groove'], -0.2 - 1e-9)
         # no bumpers: wherever the box sits across the rail, the rod must stay off the groove's sides
         play = (FIT.RAIL_W - (c['out_hi'] - c['room_out'])) / 2
         self.assertLess(play, c['groove_r'] - FIT.ROD_CORNER_R)
@@ -164,16 +188,21 @@ class ControllerV3Fit(unittest.TestCase):
             self.assertEqual(c[k], o[k], k)
         self.assertEqual(c['height'], o['top'])                       # as tall as the v2.2 box
         self.assertEqual(c['floor_z'], 2.0)                           # standing on its 2 mm pads
-        self.assertAlmostEqual(c['groove_floor'], o['groove_floor'])  # the groove is where it was, from the rail's floor
+        self.assertAlmostEqual(c['groove_floor'], o['groove_floor'])  # where the v2.2 box has it flat on the rail's floor
         self.assertAlmostEqual(c['groove_y'], o['groove_y'])
         self.assertAlmostEqual(c['bat_zc'] - c['floor_z'], o['bat_zc'])   # the cell lies where it lies in the v2.2 box
         self.assertAlmostEqual(c['bat_y'], o['bat_y'])
         self.assertAlmostEqual(V3.facts(c)['rod_corners_to_groove'], 1.8)
         self.assertEqual(len(V3.pads(c)), 4)
+        for k in ('pad_d', 'pad_t'):                                  # the same pads under both boxes
+            self.assertEqual(c[k], o[k], k)
+        # v3's sit nearer the corners, over its corner screws, as near the long edges as tilting into the rail allows
+        self.assertLess(c['pad_in'][0], o['pad_in'][0])
+        self.assertGreaterEqual(c['pad_in'][1], 9.5)
 
     def test_lengths(self):
-        self.assertAlmostEqual(V3.params(3)['L'], 125.6, places=1)
-        self.assertAlmostEqual(V3.params(1)['L'], 105.0, places=1)
+        self.assertAlmostEqual(V3.params(3)['L'], 137.8, places=1)
+        self.assertAlmostEqual(V3.params(1)['L'], 104.1, places=1)
         self.assertLess(V3.params(3)['L'], V2.C['L'])
 
     def test_cell_and_contacts(self):
@@ -195,7 +224,8 @@ class ControllerV3Fit(unittest.TestCase):
             f = V3.facts(V3.params(ports))
             for k in ('esp_tips_to_lid', 'contact_top_to_lid', 'jack_to_groove_channel'):
                 self.assertGreater(f[k], 0.5, k)
-            self.assertGreater(f['jack_top_to_seam'], 0.2)
+            self.assertGreater(f['jack_top_to_opening'], 0.2)
+            self.assertAlmostEqual(f['jack_sill_to_seam'], 0.15)           # floor tray and housing meet at the jacks' sills
 
     def test_fronts_are_flush(self):
         f = V3.facts(V3.params(3))['fronts_behind_wall_face']
@@ -207,15 +237,13 @@ class ControllerV3Fit(unittest.TestCase):
         self.assertGreater(f['button'], c['end_t'])                        # the button is all inside: a pin reaches it
         self.assertLessEqual(c['btn_hole_r'], 1.2)
         for web in V3.facts(c)['end_a_webs'].values():                     # solid wall between end A's openings
-            self.assertGreaterEqual(web, 3.0)
+            self.assertGreaterEqual(web, 2.5)
         self.assertGreaterEqual(V3.facts(c)['dc_plug_max_dia'], 9.5)       # room for a barrel plug's body
-        # the DC jack is on the back wall's side, away from port 1 and clear of the rod: a dia 8 plug is this far
-        # sideways from the groove's edge, and the jack is on the far side of the box's middle from jack 1
-        self.assertGreaterEqual(V3.facts(c)['dc_plug_to_groove_edge'], 6.0)
-        self.assertGreater(c['sol'][0], c['pcb_w'] / 2 + 10)
-        self.assertLess(c['rj_bx'][0], c['pcb_w'] / 2 - 10)
-        # the board is slid home into end wall A: the room for that is at end B
-        self.assertGreaterEqual(c['end_gap_b'], c['end_t'] - c['sol_in'] + 0.5 - 1e-9)
+        # end A, from the room side: port 1, the DC jack, the reset pin hole, all between the two corner posts
+        self.assertLess(c['rj_bx'][0], c['sol'][0])
+        self.assertLess(c['sol'][0], c['btn'][0])
+        self.assertGreaterEqual(c['rj_bx'][0] - c['rj_w'] / 2, c['post_in'][0] + c['post_d'] / 2)
+        self.assertLessEqual(c['btn'][0] + c['btn_frame'] / 2, c['pcb_w'] - c['post_in'][0] - c['post_d'] / 2 + 1e-9)
 
     def test_every_part_has_a_place(self):
         for ports in (1, 3):
@@ -224,8 +252,8 @@ class ControllerV3Fit(unittest.TestCase):
         self.assertGreater(len(V3.comps(V3.params(3))), len(V3.comps(V3.params(1))))   # ports 2 and 3 left off
         names = [p[0] for p in V3.comps(V3.params(3))]
         self.assertEqual(len(names), len(set(names)))
-        self.assertEqual(len(names), 78)                                   # none dropped for want of a slot
-        self.assertEqual(len(V3.comps(V3.params(1))), 52)
+        self.assertEqual(len(names), 81)                                   # none dropped for want of a slot
+        self.assertEqual(len(V3.comps(V3.params(1))), 53)
         for must in ('R EN pull-up', 'C EN', 'Charge light'):
             self.assertIn(must, names)
         for must in ('U1 charger BQ21040', 'U2 regulator RT9080', 'R DC sense a', 'C DC sense 100n', 'F cell fuse MF-RG400', 'C 470uF',
@@ -245,15 +273,34 @@ class ControllerV3Fit(unittest.TestCase):
                 self.assertIn(p[6], ('stand', 'cap', 'axial', 'radial'), p[0])
         self.assertFalse([p[0] for p in cs if 'USB' in p[0]])              # one jack: no USB-C parts left
 
+    def test_ports_2_and_3_are_whole_on_the_end_section(self):
+        """Sawn off, the board has no empty places: every part of ports 2 and 3 is past the neck, and the one-port
+        board carries none of them, nor the two wire links that feed them."""
+        c = V3.params(3)
+        cut = c['main_len'] + c['neck'][2]
+        cs = V3.comps(c)
+        tab = [p for p in cs if p[0].startswith(('P2 ', 'P3 '))]
+        self.assertEqual(len(tab), 2 * 13)                                 # fuse, 6 power parts, 6 by the jack: per port
+        for p in tab:
+            self.assertGreaterEqual(p[3], cut, p[0])
+        for p in cs:
+            if not p[0].startswith(('P2 ', 'P3 ')):
+                self.assertLessEqual(p[4], c['main_len'], p[0])
+        links = [p for p in cs if p[0] in V3.LINKS]
+        self.assertEqual(len(links), 2)
+        one = [p[0] for p in V3.comps(V3.params(1))]
+        self.assertFalse([n for n in one if n.startswith(('P2 ', 'P3 ')) or n in V3.LINKS])
+        self.assertEqual(len(cs) - len(one), 28)
+
     def test_one_jack_input_parts_are_by_the_jack(self):
         c = V3.params(3)
         cs = {p[0]: p for p in V3.comps(c)}
-        for nm in ('Q4 input switches AO4805', 'D in 1 1N4001', 'D in 2 1N4001', 'D in 3 1N4001', 'Z guard gate 12V',
-                   'U3 TL431', 'Q5 2N3906', 'R trip 14.3k', 'R trip 10.0k', 'R drive 2.2k', 'R drive 4.7k',
-                   'R guard gate 100k', 'R bypass gate 100k', 'R bleed 10k', 'R hold 1M'):
+        for nm in ('Q4 input switches AO4805', 'Z guard gate 12V', 'U3 TL431 (hold 5.9 V)', 'U4 TL431 (off above 8.3 V)',
+                   'Q5 2N3906', 'R hold a', 'R hold b', 'R cut a', 'R cut b', 'R drive a', 'R drive b', 'R gate slow',
+                   'R guard gate', 'R pass gate', 'C gate slow 1u'):
             self.assertIn(nm, cs)
-            self.assertLess(cs[nm][4], c['esp_by'] + c['esp_l'])           # all before the ESP's far end: a short power path
-        self.assertAlmostEqual(c['ct_by0'], 21.5)                          # the cell starts 8.4 further in to make that room
+            self.assertLess(cs[nm][4], c['esp_by'] + c['esp_l'] + 7.0)     # all by the ESP's far end at most: a short power path
+        self.assertAlmostEqual(c['ct_by0'], 15.5)                          # the cell starts right behind the reset button
 
     def test_layout_check_finds_a_misplaced_part(self):
         c = V3.params(3)
@@ -276,22 +323,147 @@ class ControllerV3Fit(unittest.TestCase):
     def test_jacks_and_holes(self):
         self.assertEqual(len(V3.jacks(V3.params(1))), 1)
         self.assertEqual(len(V3.jacks(V3.params(3))), 3)
-        self.assertEqual(len(V3.holes(V3.params(1))), 3)
-        self.assertEqual(len(V3.holes(V3.params(3))), 4)
-        self.assertEqual(len(set(round(y, 3) for x, y in V3.holes(V3.params(3)))), 1)     # the screws are in one line
-        self.assertAlmostEqual(V3.holes(V3.params(3))[0][1], V3.params(3)['groove_y'])    # down the middle
         self.assertEqual(len(V3.outline_pts()), 8)
         c = V3.params(3)
-        ys = sorted(y for p, y, xf, xr, s in V3.jacks(c) if s > 0)        # jacks 2 and 3: a wide wall between them
-        self.assertGreater(ys[1] - ys[0] - c['rj_w'], 10.0)
-        for hx, hy in V3.holes(c):                                         # no screw head under a foam pad
-            for px, py in V3.pads(c):
-                self.assertGreater(math.hypot(hx - px, hy - py), c['pad_d'] / 2 + 3.1)
+        ys = sorted(y for p, y, xf, xr, s in V3.jacks(c) if s > 0)        # jacks 2 and 3: solid wall between them
+        self.assertGreater(ys[1] - ys[0] - c['rj_w'], 6.0)
+
+    def test_four_corner_screws(self):
+        """One screw in each corner of the box, whatever its length, each within a pad's reach of a foam pad so the
+        pad covers the screw's middle; the posts they screw into are part of the housing's corners."""
+        for ports in (1, 3):
+            c = V3.params(ports)
+            hs = V3.holes(c)
+            self.assertEqual(len(hs), 4)
+            for hx, hy in hs:
+                self.assertLess(min(hx, c['L'] - hx), 6.0)
+                self.assertLess(min(hy - c['room_out'], c['out_hi'] - hy), 6.0)
+                self.assertLess(min(math.hypot(hx - px, hy - py) for px, py in V3.pads(c)), c['pad_d'] / 2)
+        self.assertEqual(len(V3.board_holes(V3.params(1))), 4)
+        self.assertEqual(len(V3.board_holes(V3.params(3))), 6)             # the main board's end B holes stay, empty
+        # every opening is a notch closed by the floor tray's rim: the board goes in with no slide, so no room is kept for one
+        self.assertAlmostEqual(V3.params(1)['end_gap_b'], V3.params(1)['end_gap'])
+        self.assertNotIn('pull_r', V3.params(1))                           # no finger notch in the back wall
 
     def test_tilts_into_the_rail_on_its_pads(self):
         T = _load(os.path.join(_HERE, 'Controller', 'tilt_in.py'))
         pieces = [T.hull(q) for q in V3.tilt_pieces(V3.params(1))]
         self.assertLessEqual(T.min_spread(pieces), 0.2)
+
+NET = _load(os.path.join(_HERE, '..', '..', 'pcb', 'netlist_v3.py'))
+
+
+class ControllerV3Board(unittest.TestCase):
+    """The v3 board's parts list (hardware/pcb/netlist_v3.py): whole, wired as the design says, and placed where the
+    fit study has each part."""
+
+    def test_the_list_is_whole(self):
+        self.assertEqual(NET.problems(), [])
+        self.assertEqual(NET.check(), [])                                  # port and cell pins as the firmware has them
+
+    def test_every_study_part_is_one_board_part(self):
+        names = [c[0] for c in V3.comps(V3.params(3))]
+        used = [p['study'] for p in NET.PARTS if p['study']]
+        self.assertEqual(sorted(names), sorted(used))
+        places = NET.study_places()
+        for p in NET.PARTS:
+            self.assertTrue(p['ref'] in NET.FIXED or p['ref'] in places, p['ref'])
+
+    def test_the_pins_are_the_design_s(self):
+        n = NET.ESP_NET
+        self.assertEqual([n['GPIO14'], n['GPIO18'], n['GPIO7'], n['GPIO6']], ['P1_IN1_E', 'P1_IN2_E', 'P1_EN_E', 'P1_ADC'])
+        self.assertEqual([n['GPIO19'], n['GPIO20'], n['GPIO5'], n['GPIO4']], ['P2_IN1_E', 'P2_IN2_E', 'P2_EN_E', 'P2_ADC'])
+        self.assertEqual([n['GPIO16'], n['GPIO17'], n['GPIO1'], n['GPIO2']], ['P3_IN1_E', 'P3_IN2_E', 'P3_EN_E', 'P3_ADC'])
+        self.assertEqual([n['GPIO3'], n['GPIO0'], n['GPIO8']], ['VDIV', 'DC_SENSE', 'CHG'])
+        for free in ('GPIO9', 'GPIO15', '5V'):                             # BOOT; spare; the board feeds the 3V3 pin
+            self.assertNotIn(free, n)
+        sock = NET.BY_REF['J1']['pads']
+        self.assertEqual((sock['1'], sock['2'], sock['3']), ('', 'GND', '+3V3'))
+
+    def test_the_chips_pins_are_their_datasheets(self):
+        self.assertEqual(NET.BY_REF['U1']['pads'], {'1': 'TS', '2': 'VBAT', '3': 'CHG', '4': 'ISET', '5': 'GND', '6': 'CHG_IN'})
+        self.assertEqual(NET.BY_REF['U2']['pads'], {'1': 'VBAT', '2': 'GND', '3': 'REG_EN', '4': '', '5': '+3V3'})
+        # AO4805: 1 S2, 2 G2, 3 S1, 4 G1, 5-6 D1, 7-8 D2
+        self.assertEqual(NET.BY_REF['Q4']['pads'], {'1': 'VPROT', '2': 'PASS_G', '3': 'VPROT', '4': 'GUARD_G', '5': 'DCIN',
+                                                    '6': 'DCIN', '7': 'CHG_IN', '8': 'CHG_IN'})
+        self.assertEqual(NET.BY_REF['U3']['pads'], {'1': 'HOLD', '2': 'GND', '3': 'TL_K'})         # TO-92: ref, anode, cathode
+        self.assertEqual(NET.BY_REF['U4']['pads'], {'1': 'CUT', '2': 'GND', '3': 'TL_K'})          # the two share a cathode node
+        self.assertEqual(NET.BY_REF['Q5']['pads'], {'1': 'VPROT', '2': 'Q5_B', '3': 'Q5_C'})       # emitter, base, collector
+        for k in (1, 2, 3):
+            q = NET.BY_REF['Q%d' % k]['pads']
+            self.assertEqual((q['1'], q['2'], q['3']), ('P%d_GATE' % k, '+3V3' if k == 1 else '+3V3_T', 'P%d_SW' % k))
+            j = NET.BY_REF[NET.PORT[k]['jack']]['pads']                   # RJ12: 1 battery +, 2 IN1, 3 GND, 4 angle, 5 EN, 6 IN2
+            self.assertEqual([j[str(i)] for i in range(1, 7)],
+                             ['P%d_VBAT' % k, 'P%d_IN1' % k, 'GND', 'P%d_ANG' % k, 'P%d_EN' % k, 'P%d_IN2' % k])
+
+    def test_the_power_paths(self):
+        nets = NET.nets()
+        # one jack: guard FET, then a pass FET that holds the charger's side at 5.9 V and is off above 8.3 V at the jack
+        self.assertEqual(NET.BY_REF['J4']['pads'], {'1': 'DCIN', '2': 'GND', '3': 'GND'})
+        self.assertEqual(NET.BY_REF['D1']['pads'], {'1': 'VPROT', '2': 'GUARD_G'})     # zener: cathode to the source
+        hold = [float(NET.BY_REF[r]['value'].split('k')[0]) for r in ('R2', 'R3')]
+        cut = [float(NET.BY_REF[r]['value'].split('k')[0]) for r in ('R4', 'R5')]
+        self.assertAlmostEqual(2.495 * (1 + hold[0] / hold[1]), 5.91, places=2)        # under the charger chip's 6.45 V
+        self.assertAlmostEqual(2.495 * (1 + cut[0] / cut[1]), 8.28, places=2)          # over a cold panel's 7.9 V, under a 9 V charger
+        self.assertEqual((NET.BY_REF['R2']['pads']['1'], NET.BY_REF['R4']['pads']['1']), ('CHG_IN', 'VPROT'))
+        self.assertFalse([p['ref'] for p in NET.PARTS if '1N4001' in p['value']])      # no series diodes left
+        # the slow gate: with 24 V at the jack the gate is left under a volt from off
+        up, down = 2.2, 100.0
+        self.assertLess(24.0 * up / (up + down), 1.0)
+        self.assertEqual(NET.BY_REF['C9']['pads'], {'1': 'PASS_G', '2': 'VPROT'})
+        self.assertNotIn('VBUS', nets)                                                 # no USB-C on the board
+        # the cell's line is fused and guarded; a port's battery + only through its own fuse
+        self.assertEqual(NET.BY_REF['F4']['pads'], {'1': 'VBAT', '2': 'CELL+'})
+        self.assertEqual(sorted(nets['CELL+']), [('BT1', '1'), ('F4', '2'), ('J5', '2')])
+        # the end section's battery and 3.3 V lines come only through the two wire links: left out, the sawn edge is dead
+        self.assertEqual(NET.BY_REF['W1']['pads'], {'1': 'VBAT', '2': 'VBAT_T'})
+        self.assertEqual(NET.BY_REF['W2']['pads'], {'1': '+3V3', '2': '+3V3_T'})
+        self.assertEqual(sorted(nets['VBAT_T']), [('F2', '1'), ('F3', '1'), ('W1', '2')])
+        tab_refs = {r for r, _ in nets['+3V3_T']} - {'W2'}
+        self.assertEqual(tab_refs, {'Q2', 'Q3', 'R32', 'R42', 'C20', 'C30'})
+        for net in ('VBAT', '+3V3'):
+            self.assertFalse([r for r, _ in nets[net] if NET.BY_REF[r]['study'] and NET.BY_REF[r]['study'].startswith(('P2 ', 'P3 '))])
+        self.assertEqual(NET.BY_REF['D6']['pads'], {'1': 'VBAT', '2': 'GND'})
+        for k in (1, 2, 3):
+            self.assertEqual(sorted(nets['P%d_VBAT' % k]), sorted([('F%d' % k, '2'), (NET.PORT[k]['jack'], '1')]))
+
+    def test_small_parts_are_through_hole_footprints(self):
+        smd = sorted(p['ref'] for p in NET.PARTS if NET.FP[p['fp']].split(':')[0] in ('Package_TO_SOT_SMD', 'Package_SO'))
+        self.assertEqual(smd, ['Q1', 'Q2', 'Q3', 'Q4', 'U1', 'U2'])        # the six chips not made with long legs
+        for p in NET.PARTS:
+            if p['ref'][0] in 'RC':
+                self.assertIn('_THT:', NET.FP[p['fp']], p['ref'])
+
+    def test_box_parts_sit_where_the_study_has_them(self):
+        c = NET.C
+        px = c['pcb_x']
+        self.assertAlmostEqual(NET.FIXED['J4'][1], c['sol_in'] - px)       # the DC jack's face
+        self.assertAlmostEqual(NET.FIXED['J4'][0], c['sol'][0])
+        self.assertAlmostEqual(NET.FIXED['J6'][1] - c['rj_d'], c['rj_recess'] - px)
+        for k in (2, 3):
+            self.assertAlmostEqual(NET.FIXED['J%d' % (5 + k)][1] + c['rj_d'], c['L'] - c['rj_recess'] - px)
+            self.assertAlmostEqual(NET.FIXED['J%d' % (5 + k)][0] + 3.18, c['rj_bx'][k - 1])
+        self.assertAlmostEqual(NET.FIXED['SW1'][1] - c['btn_reach'], c['btn_tip'] - px)
+        self.assertAlmostEqual(NET.FIXED['BT1'][1] - NET.FIXED['BT2'][1], c['bat_l'] + c['ct_l_extra'])
+        self.assertEqual([NET.FIXED['H%d' % k][:2] for k in range(1, 7)], [tuple(h) for h in V3.board_holes(c)])
+        self.assertAlmostEqual(NET.FIXED['J1'][1] - 9 * 2.54, c['esp_by'] + (c['esp_l'] - 9 * 2.54) / 2)   # rows centered under the ESP
+
+    def test_the_outline_is_the_study_s(self):
+        c = NET.C
+        pts = NET.outline_polygon()
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        self.assertAlmostEqual(min(xs), 0.0)
+        self.assertAlmostEqual(max(xs), c['pcb_w'])
+        self.assertAlmostEqual(min(ys), 0.0)
+        self.assertAlmostEqual(max(ys), c['pcb_len'])
+        area = abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:] + pts[:1]))) / 2
+        notch = (c['notch'][1] - c['notch'][0]) * (c['pcb_w'] - c['pcb_body'])
+        gap = c['neck'][2] * (c['pcb_w'] - (c['neck'][1] - c['neck'][0]))
+        self.assertAlmostEqual(area, c['pcb_w'] * c['pcb_len'] - notch - gap, delta=8.0)     # less the eight rounded corners
+        arcs = [s for s in NET.outline() if s[0] == 'arc']
+        self.assertEqual(len(arcs), 8)
+        self.assertTrue(all(s[2] == c['pcb_r'] for s in arcs))
+
 
 if __name__ == '__main__':
     unittest.main()

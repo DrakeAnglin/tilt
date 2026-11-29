@@ -28,19 +28,20 @@ struct IntegrationRow: View {
                 Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            if busy {
-                SlatLoader(size: 20)
-            } else if added {
-                Image(systemName: "checkmark.circle.fill").font(.title3).foregroundStyle(Palette.good).accessibilityLabel("Added")
-            } else if canAdd {
+            switch trailing {
+            case .busy: SlatLoader(size: 20)
+            case .added: Image(systemName: "checkmark.circle.fill").font(.title3).foregroundStyle(Palette.good).accessibilityLabel("Added")
+            case .add:
                 Button("Add", action: add).buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.small)
                     .accessibilityLabel("Add Tilt Hub to \(name)")
-            } else {
-                Text("Not added").font(.footnote).foregroundStyle(.secondary)
+            case .notAdded: Text("Not added").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 4)
     }
+    /// What is on the right of the row: the Add button is an owner's only.
+    enum Trailing { case busy, added, add, notAdded }
+    var trailing: Trailing { busy ? .busy : added ? .added : canAdd ? .add : .notAdded }
 }
 
 struct AlexaCode: Identifiable { let code: String; let mins: Int; let first: Bool; var id: String { code } }
@@ -63,7 +64,7 @@ struct AlexaSheet: View {
                     VStack(spacing: 12) {
                         Text("Setup code for Alexa").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading)
                         Text(info.code).font(.title.monospacedDigit().weight(.semibold)).textSelection(.enabled)
-                            .accessibilityLabel(info.code.filter(\.isNumber).map(String.init).joined(separator: " "))
+                            .accessibilityLabel(Self.spoken(info.code))
                         Text(info.first ? "The hub's own setup code. It takes it for the next \(info.mins) minutes."
                                         : "Good for \(info.mins) minutes, for one Alexa home.").font(.footnote).foregroundStyle(.secondary)
                         HStack(spacing: 10) {
@@ -107,6 +108,8 @@ struct AlexaSheet: View {
                : "Wait for Alexa to find the blinds, then put each one in a room."]
     }
 
+    /// The code read out digit by digit.
+    static func spoken(_ code: String) -> String { code.filter(\.isNumber).map(String.init).joined(separator: " ") }
     private func copy() { UIPasteboard.general.string = info.code.filter(\.isNumber); copied = true }
     private func openAlexa() {
         openURL(Self.alexaApp) { opened in if !opened { openURL(Self.alexaStore) } }

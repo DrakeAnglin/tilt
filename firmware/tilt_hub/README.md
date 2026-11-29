@@ -12,6 +12,8 @@ The first part of this page is what a builder needs. [For developers](#for-devel
   when the controller's "separate tiles" setting (`hksep`) is on. Battery and "not responding" come with each tile.
 - **Controllers** run the Thread build of `blinds_matter` and join the hub's own Thread network as sleepy children
   (one check-in a second). They push their status to the hub only when something changes, and every 10 minutes.
+  When the hub is gone they search for it less and less often to save the battery, so after the hub restarts a
+  controller can take up to 15 minutes to come back (sooner after a turn of its wand).
 - **The Tilt app** finds each controller as before: the hub announces it as `_tilt._tcp` with
   `ip=<hub address>/c/<controller id>` and passes the app's sealed commands along. It cannot read them.
 - **The hub's own key:** it asks to join each controller as "Tilt Hub"; the app lets it in by itself and tells the
@@ -91,22 +93,34 @@ Not needed to build a hub: the code, the API, push alerts, updates from the Mac 
 
 One compiled file: `main/hub.cpp` includes the parts below once, in this order (each uses what the ones before it
 hold). The pure rules beside them are tested on the Mac (`test/`). The hub's own code is tested on the Mac too, on
-the stand-in board (`test/hub_board_test.cpp`, `test/host_esp`, with a fake iCloud in place of the TLS connection):
-`hub_store.h`, `hub_pair.h`, `cloud.h` and `hub_alerts.h` so far, each including what it uses by its SDK name, so the
-test program includes them in its own order (`hub_store.h`, `hub_pair.h`, `cloud.h`, then `hub_alerts.h`).
+the stand-in board (`test/hub_board_test.cpp`, `test/host_esp`, with a fake iCloud in place of the TLS connection, a
+fake Matter, Thread and Bluetooth behind their seams, fake controllers on a stand-in UDP socket and the update files of
+`test/files`): every part below but the chip's own calls, each including what it uses by its SDK name, in the order
+the test program includes them too. What no test runs (`coverage-exclude.txt`): `hub.cpp`, `lights.h` and the
+`hub_chip_*.h` files, chip calls only.
 
-- `hub.cpp`: the includes, Thread start, the status light, factory reset, `app_main`.
+- `hub.cpp`: the includes, the task loops, Thread's start, the erase at a factory reset, `app_main` (the start order).
 - `hub_store.h`: what the hub keeps about each controller, in memory and in flash.
-- `hub_matter.h`: Matter: one Window covering per blind, the Apple Home setup code, the homes the hub is in.
-- `hub_ctrl.h`: the link to the controllers over Thread (on `ctrl_link.h` and `tilt_link.h`).
+- `hub_pair.h`: the hub's people: keys, setup code, the hub's id, pairing (on `hub_people.h`; the key exchange is the controller's `tilt_pair.h`).
 - `hub_alerts.h`: when the hub tells Owners (on `alert_rules.h`), and `cloud.h`, which it includes: push alerts
   through iCloud (one pass of the iCloud task is `cloudPass()`; its loop is in `hub.cpp`).
-- `hub_care.h`: settings backups, the care task, new controllers nearby on Bluetooth.
-- `hub_update.h`: firmware for a controller through the hub, and the hub's own (on `hub_file.h`).
-- `hub_pair.h`: the hub's people: keys, setup code, the hub's id, pairing (on `hub_people.h`; the key exchange is the controller's `tilt_pair.h`).
-- `hub_api.h`: what the app asks the hub: the relay to a controller, the hub's commands, the HTTP handlers, and
-  the one-time code for another home app (last, after its one caller, so the binary stays the same).
-- `lights.h`: the color light.
+- `hub_matter.h`: Matter's decisions: one Window covering per blind, the Apple Home setup code, the homes the hub is
+  in, the Commissioning window (the automatic one, `/api/homecode`, and the one-time code for another home app).
+  One pass of the move task is `movePass()`; its loop is in `hub.cpp`.
+- `hub_chip_matter.h`: the Matter SDK's calls for it (`MatterChip`), and nothing else: no test runs it.
+- `hub_ctrl.h`: the link to the controllers over Thread (on `ctrl_link.h` and `tilt_link.h`). One pass of the UDP
+  task is `udpPass()` (one datagram in, `udpTake`, and what goes back); its loop is in `hub.cpp`.
+- `hub_care.h`: settings backups, the care task, new controllers nearby on Bluetooth. The task's start is
+  `careFirst()` and one round is `carePass()`; its loop is in `hub.cpp`.
+- `hub_chip_thread.h`, `hub_chip_ble.h`: OpenThread's and the Bluetooth scan's calls for it (`ThreadChip`,
+  `BleChip`), and nothing else: no test runs them.
+- `hub_update.h`: firmware for a controller through the hub, and the hub's own (on `hub_file.h`). The update task
+  sends one file with `otaRun()`.
+- `hub_status.h`: what the status light shows (one tenth of a second is `statusPass()`) and the count of the BOOT
+  button's hold (`bootPass()`); their loops are in `hub.cpp`.
+- `hub_api.h`: what the app asks the hub: the relay to a controller, the hub's commands, the HTTP handlers and their
+  routes.
+- `lights.h`: the color light, through the RMT pulse hardware: no test runs it.
 
 ### The hub's HTTP API
 

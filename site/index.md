@@ -9,7 +9,7 @@ Tilt is a printed tilter that fits inside the headrail of ordinary horizontal bl
 controller for up to three blinds (each one moves on its own), and a plugged-in Tilt Hub that links the controllers
 to your Wi-Fi. The wand still works by hand.
 
-- Open, close, or set any angle, from the app, Apple Home, Siri or Alexa
+- Open, close, or set any tilt, from the app, Apple Home, Siri or Alexa
 - Open or close when it gets light or dark, read from the solar panel, and gently over minutes
 - Share with the people you live with
 - No account, no cloud server, no tracking

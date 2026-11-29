@@ -1,9 +1,10 @@
-// Tests for main/logic.h, main/handwatch.h, main/home_view.h, main/request.h, main/tilter.h, main/wire.h and the Tilt
-// Hub's alert_rules.h, run on the Mac:
+// Tests for main/logic.h, main/handwatch.h, main/hub_search.h, main/home_view.h, main/request.h, main/tilter.h,
+// main/wire.h and the Tilt Hub's alert_rules.h, run on the Mac:
 // tools/firmware_tests.sh. No hardware, no ESP-IDF.
 #include "../main/logic.h"
 #include "../main/home_view.h"
 #include "../main/handwatch.h"
+#include "../main/hub_search.h"
 #include "../main/request.h"
 #include "../main/tilter.h"
 #include "../main/wire.h"
@@ -328,6 +329,37 @@ static void tilterTests() {
   { SimTilter s; s.set.marks = Marks{300, 10, 100}; s.rod = s.gear = 50; s.blindLo = 351; s.blindHi = 4;
     float t = s.go(100);                                         // passes the PWM sensor's zero on the way
     CHECK(s.endMsg == "reached" && !s.last.stalled && near(t, 100, 5), "no reading at the sensor's zero is not a stall"); }
+  // The gear play wait ends once the rod is seen to turn (#290): a rod held part-way through a move is braked within
+  // two stall times of the hold, not when the whole wait (8 s) is over and then a stall time more.
+  { SimTilter s; s.set.graceMs = 8000; s.degPerS = 10; s.sign = 2;
+    Move m; moveFresh(m, MV_TILT, 0, s.t); m.tgt = 100;
+    uint32_t heldAt = 3000, offAt = 0;
+    while (m.kind != MV_NONE && s.t < 60000) {
+      s.step(10);
+      if (s.t == heldAt) s.lo = s.hi = s.rod;
+      moveTick(m, s, s.t);
+      if (s.t > heldAt && !offAt && !s.dir) offAt = s.t;
+    }
+    CHECK(s.endMsg == "blocked (stalled)" && s.last.stalled, "rod held 3 s into a move: \"blocked (stalled)\"");
+    CHECK(offAt >= heldAt + s.set.stallMs && offAt <= heldAt + 2 * s.set.stallMs + 250, "rod held 3 s into a move: braked one to two stall times after the hold");
+    if (offAt > heldAt + 2 * s.set.stallMs + 250) printf("    braked %u ms after the hold\n", offAt - heldAt); }
+  // Held from the start: the Angle reads 3 degrees high while the motor runs, and brush noise spikes it. Neither is the
+  // rod turning, so the whole gear play wait is given.
+  { SimTilter s; s.set.graceMs = 8000; s.sign = 2; s.spikeEvery = 7; s.spikeBy = 25; s.lo = s.hi = s.rod;
+    Move m; moveFresh(m, MV_TILT, 0, s.t); m.tgt = 100;
+    uint32_t onAt = 0, offAt = 0;
+    while (m.kind != MV_NONE && s.t < 60000) {
+      s.step(10); moveTick(m, s, s.t);
+      if (!onAt && s.dir) onAt = s.t;
+      if (onAt && !offAt && !s.dir) offAt = s.t;
+    }
+    CHECK(offAt - onAt >= 8000, "rod held from the start, reading high and noisy while running: the whole gear play wait");
+    if (offAt - onAt < 8000) printf("    motor ran %u ms\n", offAt - onAt); }
+  { SimTilter s; s.set.graceMs = 8000; s.play = 20; float t = s.go(50);   // gear play takes 8 s at this speed
+    CHECK(s.endMsg == "reached" && !s.last.stalled && near(t, 50, 5), "large gear play, slow rod: reached, no stall"); }
+  { SimTilter s; s.set.graceMs = 8000; s.set.marks = Marks{300, 10, 100}; s.rod = s.gear = 50; s.blindLo = 351; s.blindHi = 4;
+    float t = s.go(100);
+    CHECK(s.endMsg == "reached" && !s.last.stalled && near(t, 100, 5), "across the sensor's zero with an 8 s gear play wait: no stall"); }
   { SimTilter s; s.rod = s.gear = 244; s.go(50);
     CHECK(s.endMsg == "already there" && s.dir == 0, "already there: the motor never runs"); }
   { SimTilter s; s.degPerS = 15; s.lo = 250; s.spikeEvery = 3; s.spikeBy = 2;   // jitter at the stop (+-1.5 degrees)
@@ -503,6 +535,26 @@ struct PlaySteady : SteadySensor {
   bool lost() override { return last; }
   bool wait(uint32_t ms) override { waits.push_back(ms); return (int)waits.size() != stopAt; }
 };
+// ---- value ranges (logic.h, wire.h): the one place for each, used by the set path, a restore and a start
+static void testValueRanges() {
+  TuneNums lo = tuneInRange({-5, 0, 0, 0}), in = tuneInRange({8000, 2500, 10, 180}), hi = tuneInRange({65535, 65535, 65535, 65535});
+  CHECK(lo.graceMs == 0 && lo.stallMs == 200 && lo.stallDeg10 == 1 && lo.moveMaxS == 5, "tune under its ranges: each at its low end");
+  CHECK(in.graceMs == 8000 && in.stallMs == 2500 && in.stallDeg10 == 10 && in.moveMaxS == 180, "tune inside its ranges: unchanged");
+  CHECK(hi.graceMs == 30000 && hi.stallMs == 10000 && hi.stallDeg10 == 100 && hi.moveMaxS == 600, "tune over its ranges: each at its high end");
+  CHECK(leadMaxInRange(5) == 20 && leadMaxInRange(80) == 80 && leadMaxInRange(255) == 250, "lead limit: 20, as it is, 250");
+  CHECK(speedInRange(0) == 50 && speedInRange(70) == 70 && speedInRange(255) == 100, "speed: 50, as it is, 100");
+  CHECK(favInRange(-128) == -100 && favInRange(-20) == -20 && favInRange(127) == 100, "favorite: -100, as it is, 100");
+  CHECK(placeOk(NAN, NAN) && placeOk(41.88, -87.63) && placeOk(-90, 180), "no place, Chicago, the far corner: good");
+  CHECK(!placeOk(91, 0) && !placeOk(0, 181) && !placeOk(NAN, 0) && !placeOk(0, NAN) && !placeOk(INFINITY, 0) && !placeOk(0, -INFINITY),
+        "lat 91, lon 181, one NAN alone, an infinite value: not good");
+  WireSlot s = slotInRange({9, 0xFF, 0xFF, 65535, 127, 9, 30000, 255, 77, 0, 0}, 3);
+  CHECK(s.on == 1 && s.days == 0x7F && s.mask == 7 && s.min == 1439 && s.tilt == 100 && s.kind == 4 && s.off == 180 && s.ramp == 60 && s.gid == 77,
+        "a slot with every field over its range: each at its limit, mask to the Ports, days to 7 bits, gid kept");
+  s = slotInRange({0, 0, -1, -5, -128, -3, -30000, -1, 0, 0, 0}, 2);
+  CHECK(s.on == 0 && s.days == 0 && s.mask == 3 && s.min == 0 && s.tilt == -100 && s.kind == 0 && s.off == -180 && s.ramp == 0,
+        "and under: each at its low end, mask to 2 Ports");
+}
+
 static void testSteadyRead() {
   { PlaySteady s; s.ang = {120, 121.5f, 118.5f, 120.5f, 119.5f, 121, 119, 120, 120.2f, 119.8f, 120, 121, 119};
     SteadyResult r = steadyRead(s);
@@ -728,6 +780,147 @@ static void lightTests() {
   }
 }
 
+// ---- Searching for a lost Tilt Hub (hub_search.h), and the Manual move it wakes for (handwatch.h HandSeen)
+// What a search asks, second by second: each "on" and "off" with its time (ms since the loss).
+struct SearchRun {
+  HubSearch s;
+  uint32_t t0, now;
+  std::vector<std::pair<uint32_t, char>> asks;   // (time since t0, '+' on / '-' off)
+  explicit SearchRun(uint32_t start = 1000) : t0(start), now(start) { s.tick(now, false); }
+  void run(uint32_t ms, bool joined = false) {
+    for (uint32_t k = 0; k < ms; k += 1000) {
+      now += 1000;
+      HubSearch::Ask a = s.tick(now, joined);
+      if (a != HubSearch::NONE) asks.push_back({now - t0, a == HubSearch::ON ? '+' : '-'});
+    }
+  }
+  std::vector<uint32_t> starts() const { std::vector<uint32_t> v; for (auto &a : asks) if (a.second == '+') v.push_back(a.first); return v; }
+};
+static void hubSearchTests() {
+  const uint32_t M = 60000;
+  { SearchRun r;
+    r.run(2 * M - 1000);
+    CHECK(r.asks.empty() && r.s.stepMin() == 0, "search: the first 2 minutes ask nothing");
+    r.run(1000);
+    CHECK(r.asks.size() == 1 && r.asks[0].first == 2 * M && r.asks[0].second == '-' && r.s.stepMin() == 1, "search: at 2:00 Thread off, every 1 min");
+    r.run(49 * M);
+    std::vector<uint32_t> st = r.starts(), want = {3 * M, 4 * M, 5 * M, 10 * M, 15 * M, 20 * M, 35 * M, 50 * M};
+    CHECK(st == want, "search: tries at 3, 4, 5, 10, 15, 20, 35 and 50 minutes");
+    bool eachOff = true;
+    for (size_t k = 1; k < r.asks.size(); k++)
+      if (r.asks[k].second == '-') eachOff = eachOff && r.asks[k - 1].second == '+' && r.asks[k].first - r.asks[k - 1].first == SEARCH_TRY_MS;
+    CHECK(eachOff && r.asks.size() == 1 + 2 * want.size() && r.asks.back().second == '-', "search: each try on, then off 8 s later");
+    CHECK(r.s.stepMin() == 15, "search: then every 15 min"); }
+  { SearchRun r;
+    r.run(5 * M + 1000);
+    CHECK(r.s.stepMin() == 5, "search: from the try at 5:00, every 5 min"); }
+  { SearchRun r;
+    r.run(10 * 3600 * 1000u);
+    std::vector<uint32_t> st = r.starts();
+    bool never = true, cheap = true;
+    for (size_t k = 1; k < st.size(); k++) {
+      never = never && st[k] - st[k - 1] <= 15 * M;
+      if (st[k - 1] >= 20 * M) cheap = cheap && st[k] - st[k - 1] >= 15 * M;
+    }
+    CHECK(never && cheap && st.size() > 40, "search: 10 hours, tries never over 15 min apart, and not under 15 at the last step"); }
+  { SearchRun r;
+    r.run(3 * M + 2000);                                      // inside the try at 3:00
+    size_t n = r.asks.size();
+    r.run(M, true);
+    CHECK(r.asks.size() == n && r.s.stepMin() == 0, "search: joined during a try, no off follows, the step 0");
+    r.run(2 * M);                                         // the loss is seen at the first tick after the join
+    CHECK(r.asks.size() == n, "search: the next loss starts with 2 eager minutes");
+    r.run(1000);
+    CHECK(r.asks.size() == n + 1 && r.asks.back().second == '-' && r.s.stepMin() == 1, "search: then Thread off again, every 1 min"); }
+  { SearchRun r;
+    r.run(M);
+    r.run(10 * M, true);
+    CHECK(r.asks.empty() && r.s.stepMin() == 0, "search: joined in the eager 2 minutes, nothing ever asked"); }
+  { SearchRun r;
+    r.run(25 * M);                                            // the 15-minute step, Thread off (tries at 20:00 and 35:00)
+    size_t n = r.asks.size();
+    r.s.wake(r.now);
+    r.run(1000);
+    CHECK(r.asks.size() == n + 1 && r.asks.back().second == '+', "wake: Thread on at the next tick");
+    uint32_t at = r.asks.back().first;
+    r.run(SEARCH_TRY_MS);
+    CHECK(r.asks.size() == n + 2 && r.asks.back().second == '-' && r.asks.back().first == at + SEARCH_TRY_MS && r.s.stepMin() == 15, "wake: off 8 s later, still every 15 min");
+    r.run(16 * M);
+    std::vector<uint32_t> st = r.starts();
+    CHECK(st.size() >= 2 && st[st.size() - 2] == at && st.back() == at + 15 * M, "wake: the next planned try 15 min after the wake try"); }
+  { SearchRun r;
+    r.run(25 * M);
+    size_t n = r.asks.size();
+    r.s.wake(r.now);
+    r.run(30000);
+    r.s.wake(r.now);
+    r.run(20000);
+    CHECK(r.asks.size() == n + 2, "wake: twice within a minute, one try only");
+    r.run(20000);
+    r.s.wake(r.now);
+    r.run(1000);
+    CHECK(r.asks.size() == n + 3 && r.asks.back().second == '+', "wake: a minute later, another try"); }
+  { SearchRun r;
+    r.run(M);
+    r.s.wake(r.now);
+    r.run(M - 1000);
+    CHECK(r.asks.empty(), "wake: in the eager 2 minutes, nothing");
+    r.run(M + 2000);                                          // inside the try at 3:00
+    size_t n = r.asks.size();
+    r.s.wake(r.now);
+    r.run(SEARCH_TRY_MS);
+    CHECK(r.asks.size() == n + 1 && r.asks.back().second == '-', "wake: during a try, nothing (only its off)");
+    r.run(30000);
+    CHECK(r.asks.size() == n + 1, "wake: during a try, no wake try after it"); }
+  { SearchRun r;
+    r.run(25 * M);
+    size_t n = r.asks.size();
+    r.s.restart(r.now);
+    r.run(1000);
+    CHECK(r.asks.size() == n + 1 && r.asks.back().second == '+' && r.s.stepMin() == 0, "restart: Thread on");
+    r.run(2 * M - 2000);
+    CHECK(r.asks.size() == n + 1, "restart: 2 eager minutes again");
+    r.run(1000);
+    CHECK(r.asks.size() == n + 2 && r.asks.back().second == '-' && r.s.stepMin() == 1, "restart: then off, every 1 min");
+    HubSearch fresh;
+    fresh.restart(5000);
+    CHECK(fresh.tick(6000, false) == HubSearch::NONE, "restart with Thread on: nothing asked"); }
+  { SearchRun r(0xFFFFFFFFu - 9 * 60000u);                    // the clock wraps 9 minutes after the loss (inside the 5-minute step)
+    r.run(11 * M);
+    std::vector<uint32_t> st = r.starts(), want = {3 * M, 4 * M, 5 * M, 10 * M};
+    CHECK(st == want, "search: millis wrapping in a step, the next try still on time"); }
+  { HubSearch s;
+    s.tick(1000, false);
+    s.tick(1000 + 2 * M, false);
+    CHECK(s.tick(1000 + 4 * M, false) == HubSearch::ON && s.tick(1000 + 30 * M, false) == HubSearch::OFF, "search: a long gap in the ticks, the try still ends");
+    CHECK(s.tick(1000 + 30 * M + 1000, false) == HubSearch::ON, "search: a try that was missed comes at once");
+    CHECK(s.tick(1000 + 30 * M + 9000, false) == HubSearch::OFF && s.tick(1000 + 31 * M, false) == HubSearch::NONE, "search: and not back to back"); }
+
+  // the shared steps
+  std::vector<uint32_t> gaps;
+  for (uint32_t q = 0; q < 40 * M;) { uint32_t g = searchGapMs(q, 600000); gaps.push_back(g); q += g; }
+  bool fast = true;
+  for (int k = 0; k < 24; k++) fast = fast && gaps[k] == 5000;
+  CHECK(fast && gaps[24] == M && gaps[25] == M && gaps[26] == M && gaps[27] == 5 * M && gaps[28] == 5 * M && gaps[29] == 5 * M && gaps[30] == 10 * M,
+        "steps: 5 s for 2 minutes, then 1 minute three times, 5 minutes three times, then the cap");
+  CHECK(searchGapMs(SEARCH_LAST_STEP_AT, 600000) == 600000 && searchGapMs(SEARCH_LAST_STEP_AT, 900000) == 900000 && searchGapMs(SEARCH_LAST_STEP_AT - 1, 900000) == 5 * M,
+        "steps: capped at 10 minutes, or 15");
+
+  // a Manual move seen at the look-round (Follow on or off)
+  { HandSeen h;
+    CHECK(!h.reading(0, 10), "hand seen: the first reading is only where it is");
+    CHECK(!h.reading(0, 15.9f), "hand seen: under 6 tilt away, nothing");
+    CHECK(h.reading(0, 22) && !h.reading(0, 22), "hand seen: 6 or more from its last reading, moved, once");
+    h.motorLeft(0, 80);
+    CHECK(!h.reading(0, 80), "hand seen: where the motor left it, nothing");
+    CHECK(!h.reading(1, NAN) && !h.reading(1, NAN), "hand seen: a blind that cannot be moved, nothing");
+    h.reading(2, 0);
+    h.forget(2);
+    CHECK(!h.reading(2, 90), "hand seen: forgotten (new Marks), its next reading says nothing");
+    CHECK(!h.reading(-1, 0) && !h.reading(3, 0), "hand seen: no such blind, nothing");
+    h.motorLeft(5, 0); h.forget(-2); }
+}
+
 int main() {
   // ---- angles
   CHECK(near(angDiff(10, 350), 20, 1e-4), "angDiff crosses zero forward");
@@ -836,6 +1029,9 @@ int main() {
   CHECK(stallCheck(900, 300, 600, 500, 10.5f, 10, 2) == STALL_YES, "barely moved: stalled");
   CHECK(stallCheck(900, 300, 600, 500, 15, 10, 2) == STALL_MOVED, "moved enough");
   CHECK(stallCheck(900, 300, 600, 500, 1, 359, 2) == STALL_MOVED, "moved enough across zero");
+  CHECK(!playTakenUp(104.9f, 100, 5) && !playTakenUp(95.1f, 100, 5), "under 5 degrees from the first running average: the gear play may not be over");
+  CHECK(playTakenUp(105, 100, 5) && playTakenUp(95, 100, 5), "5 degrees either way: the rod has turned, the gear play is taken up");
+  CHECK(playTakenUp(5, 359, 5) && !playTakenUp(2, 359, 5), "across the sensor's zero: 359 to 5 is 6 degrees, 359 to 2 only 3");
 
   // ---- secured command freshness
   uint8_t boot[4] = {1, 2, 3, 4}, nonce[12] = {1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0x01, 0x00};
@@ -931,24 +1127,35 @@ int main() {
     CHECK(!s.empty() && !found, "people.h and hub_link.h never say \"user\": a Guest");
   }
 
-  // ---- the owner's firmware update window (web.h hOtaOpen sets it; hub_link.h hubOtaBegin asks this)
+  // ---- a timed window (deadline.h): the controller's stay-awake and update window, the hub's lock and home windows
   {
     const uint64_t B31 = 1ULL << 31, B32 = 1ULL << 32;
-    const uint64_t never[] = {1000, B31 - 1, B31, B31 + 1, B32 - 1, B32, B32 + 1, 1ULL << 40};
+    const uint64_t never[] = {0, 1, B31 - 1, B31, B31 + 1, B32 - 1, B32, B32 + 1};
+    Deadline d;
     bool shut = true;
-    for (uint64_t t : never) shut = shut && !otaWindowOpen(0, t);
-    CHECK(shut, "no window ever opened: an update is refused, however long the uptime");
-    const uint64_t now = 1000, end = now + OTA_WINDOW_MS;
-    CHECK(otaWindowOpen(end, now) && otaWindowOpen(end, end - 1), "inside the window: an update may start");
-    CHECK(!otaWindowOpen(end, end) && !otaWindowOpen(end, end + 1), "at or after the end: refused");
-    CHECK(!otaWindowOpen(end, end + B31) && !otaWindowOpen(end, end + B31 + 1) &&
-          !otaWindowOpen(end, end + B32) && !otaWindowOpen(end, end + B32 + 1), "a window that ran out stays shut");
-    const uint64_t late = (uint64_t)UINT32_MAX - 1000, lateEnd = late + OTA_WINDOW_MS;   // the old 32-bit count would wrap here
-    CHECK(lateEnd > late && otaWindowOpen(lateEnd, late) && otaWindowOpen(lateEnd, lateEnd - 1), "a window opened just before the old 32-bit wrap is open before its end");
-    CHECK(!otaWindowOpen(lateEnd, lateEnd) && !otaWindowOpen(lateEnd, lateEnd + 1), "a window opened just before the old 32-bit wrap is shut after its end");
-    const uint64_t veryLate = 1ULL << 33;
-    CHECK(otaWindowOpen(veryLate + OTA_WINDOW_MS, veryLate + OTA_WINDOW_MS - 1) &&
-          !otaWindowOpen(veryLate + OTA_WINDOW_MS, veryLate + OTA_WINDOW_MS), "a window opened after very long uptime");
+    for (uint64_t t : never) shut = shut && !d.open(t) && d.left(t) == 0;
+    CHECK(shut, "never opened: closed with nothing left, at 0, 1 and either side of 2^31 and 2^32 ms");
+    const uint64_t now = 1000, end = now + 300000;
+    d.openFor(now, 300000);
+    CHECK(d.open(now) && d.open(end - 1) && d.left(now) == 300000 && d.left(end - 1) == 1, "opened for 5 minutes: open from the start to 1 ms before the end, the time left counting down");
+    CHECK(!d.open(end) && !d.open(end + 1) && d.left(end) == 0 && d.left(end + 1) == 0, "at and after the end: closed, nothing left");
+    CHECK(!d.open(end + B31) && !d.open(end + B31 + 1) && !d.open(end + B32) && !d.open(end + B32 + 1) && d.left(end + B32) == 0,
+          "a window that ran out stays closed 2^31 and 2^32 ms later");
+    const uint64_t late = B32 - 1000, lateEnd = late + 300000;   // a 32-bit count would wrap inside this window
+    d.openFor(late, 300000);
+    CHECK(d.open(late) && d.open(B32) && d.open(lateEnd - 1) && d.left(B32) == lateEnd - B32, "opened 1 s before 2^32 ms: open until its end past 2^32");
+    CHECK(!d.open(lateEnd) && !d.open(lateEnd + 1), "and closed after it");
+    d.openFor(now, 0);
+    CHECK(!d.open(now) && d.left(now) == 0, "opened for 0 ms: closed");
+    d.openFor(now, 300000);
+    d.close();
+    CHECK(!d.open(now) && d.left(now) == 0, "closed early: closed");
+    d.openFor(now, 300000);
+    Deadline c(d), e;
+    e = d;
+    CHECK(c.open(end - 1) && !c.open(end) && c.left(now) == 300000 && e.left(now) == 300000 && !e.open(end), "a copy reads the same as the original");
+    d.close();
+    CHECK(c.open(now) && !d.open(now), "and is its own: closing the original leaves the copy open");
   }
 
   // ---- which slot a new key takes (sec.h pairDo)
@@ -1246,6 +1453,8 @@ int main() {
   }
 
   testSteadyRead();
+  testValueRanges();
+  hubSearchTests();
 
   printf("%d passed, %d failed\n", passed, failed);
   return failed ? 1 : 0;

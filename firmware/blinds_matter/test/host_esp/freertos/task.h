@@ -20,3 +20,14 @@ inline BaseType_t xTaskCreate(TaskFunction_t, const char *name, uint32_t stack, 
   return pdPASS;
 }
 inline void xTaskNotifyGive(TaskHandle_t t) { if (t) t->notified++; else host::fault("xTaskNotifyGive on no task"); }
+// A task ends itself (vTaskDelete(nullptr)): counted (host::tasksEnded). On the host the call returns; the task's
+// function then returns too.
+inline void vTaskDelete(TaskHandle_t) { host::board().tasksEnded++; }
+// What each task made has used: its name, and its stack's low point (on the host board: half of its stack is left).
+typedef struct { const char *pcTaskName; uint32_t usStackHighWaterMark; } TaskStatus_t;
+inline UBaseType_t uxTaskGetNumberOfTasks() { return (UBaseType_t)host::board().tasks.size(); }
+inline UBaseType_t uxTaskGetSystemState(TaskStatus_t *out, UBaseType_t n, uint32_t *) {
+  UBaseType_t k = 0;
+  for (const host::Task &t : host::board().tasks) if (k < n) out[k++] = TaskStatus_t{t.name.c_str(), t.stack / 2};
+  return k;
+}

@@ -32,12 +32,14 @@ Words like Blind, Tilter, Controller, Port and Marks are defined in [CONTEXT.md]
 ```
 
 ## Why it is built this way
-- **No cloud.** The app talks to controllers directly, and Apple Home covers voice and away-from-home control
+- **No cloud.** The app talks to the Tilt Hub on the home Wi-Fi, with no server in between, and Apple Home covers voice and away-from-home control
   ([ADR 0001](adr/0001-no-cloud-local-first.md)). The one use of iCloud is for notices: join requests between phones
   and the hub's push alerts (no server of our own).
 - **Thread only, through a Tilt Hub** ([ADR 0003](adr/0003-thread-only-tilt-hub.md)). A sleeping Thread device uses
   about a tenth of the battery of Wi-Fi power save, and a tap reacts in about half a second. The hub is Apple Home's
-  Matter device for every blind, so no Apple Thread border router is needed.
+  Matter device for every blind, so no Apple Thread border router is needed. With the hub gone, a controller searches
+  for it less and less often, Thread off in between (every 1, 5, then 15 minutes at most: `hub_search.h`), so an
+  outage costs about the battery of a normal night.
 - **ESP32-C6 SuperMini.** Small (about 22.5 × 18 mm), Thread and Bluetooth (Bluetooth for first setup),
   enough pins for 3 ports. It plugs into sockets, so it can be swapped.
 - **Motor driver in each tilter.** The cord carries battery power and logic, not motor current switching at 20 kHz.
@@ -120,8 +122,8 @@ A reversed cord would put battery + on IN2, so the continuity check matters.
 | Charging | the 6092's own USB-C, at end B of the box |
 
 ## Software
-- **Firmware** ([firmware/README.md](../firmware/README.md)): ESP-IDF and esp-matter. Soft start, slows near the
-  target, stops on a stall, follows a blind turned by hand. Schedules run on the controller, so they work with the
+- **Firmware** ([firmware/README.md](../firmware/README.md)): ESP-IDF and esp-matter. Soft start, stops early by
+  what each blind coasts, stops on a stall, follows a blind turned by hand. Schedules run on the controller, so they work with the
   phone away. The Light trigger (a Schedule that starts when it gets dark or light) reads the solar panel's input,
   which the controller already samples, once a minute around sunset or sunrise; the board cannot tell solar from USB by
   voltage, so a panel counts as seen when the input was dark at night and lit by day within 3 days.

@@ -21,18 +21,10 @@ struct AddControllerSheet: View {
             Group {
                 // Not yours yet. A controller announced through the hub counts only if the hub has heard from it (a phone
                 // remembers announcements for a while after a reset).
-                let live = Set((hub.info?.c ?? []).filter { $0.seenS >= 0 && !$0.notResponding }.map(\.id))
-                let fresh = discovery.found.filter { f in !(model.controllers + model.waiting).contains { $0.id == f.id } && (!f.host.contains(ControllerRecord.hubPath) || live.contains(f.id)) }
+                let fresh = AddDevice.fresh(discovery.found, mine: model.controllers + model.waiting, hub: hub.info)
                 Section {
-                    switch hub.status {
-                    case .connected where hub.isOwner:
-                        if hub.answering == false { Label("Your Tilt Hub is unreachable", systemImage: "exclamationmark.triangle").foregroundStyle(Palette.warning) }
-                        else { Label("Connected to your Tilt Hub", systemImage: "checkmark.circle.fill").foregroundStyle(Palette.good) }
-                    case .connected: Label("Only the hub's owner can add controllers", systemImage: "lock")
-                    case .waiting: Label("Waiting for the hub's owner to let you in", systemImage: "hourglass")
-                    case .newHub, .someoneElses: Label("Connect to the Tilt Hub first, on the Blinds page", systemImage: "point.3.connected.trianglepath.dotted")
-                    case .none: Label("Looking for a Tilt Hub…", systemImage: "point.3.connected.trianglepath.dotted").foregroundStyle(.secondary)
-                    }
+                    let line = AddDevice.hubLine(status: hub.status, owner: hub.isOwner, answering: hub.answering)
+                    Label(line.text, systemImage: line.symbol).foregroundStyle(line.tone == .good ? Palette.good : line.tone == .warning ? Palette.warning : line.tone == .quiet ? Color.secondary : Color.primary)
                 } header: { Text("Tilt Hub") } footer: {
                     Text(hub.isOwner ? "New controllers join through it: pick one below." : "Controllers connect through a Tilt Hub. Plug it in, keep this iPhone on the same Wi-Fi, and connect to it from the Blinds page.")
                 }
@@ -61,7 +53,7 @@ struct AddControllerSheet: View {
                         .disabled(busy || !f.owned)          // a new controller's first owner pairs over Bluetooth only
                     }
                 } header: { Text("Already on your Tilt Hub") }
-                if !model.hasDemo && hub.record == nil {           // with a Tilt Hub there is real hardware to set up
+                if AddDevice.offersDemo(hasDemo: model.hasDemo, hub: hub.record) {
                     Section {
                         Button("Try the Demo", systemImage: "play.rectangle") { model.addDemo(); dismiss() }
                     } footer: { Text("A pretend room with three blinds, to see how Tilt works before you have a controller. Remove it in Settings.") }
@@ -72,7 +64,7 @@ struct AddControllerSheet: View {
             }
             }
         }
-            .navigationDestination(for: BleSetup.Found.self) { d in BluetoothSetupView(ble: ble, device: d) { dismiss() } }
+            .navigationDestination(for: BleSetup.Found.self) { d in BluetoothSetupView(ble: ble, device: d, hub: hub, model: model) { dismiss() } }
             .onAppear { ble.start(); hub.start() }
             .navigationTitle("Add a New Device")
             .navigationBarTitleDisplayMode(.inline)
@@ -93,6 +85,30 @@ struct AddControllerSheet: View {
             } catch { problem = error.localizedDescription }
         }
     }
+}
+
+/// What the Add sheet shows, apart from its layout. Only the hub's owner adds controllers.
+enum AddDevice {
+    enum Tone { case plain, good, warning, quiet }
+    /// The Tilt Hub line: where this iPhone stands with the hub.
+    static func hubLine(status: HubWatch.Status, owner: Bool, answering: Bool?) -> (text: String, symbol: String, tone: Tone) {
+        switch status {
+        case .connected where owner:
+            answering == false ? ("Your Tilt Hub is unreachable", "exclamationmark.triangle", .warning) : ("Connected to your Tilt Hub", "checkmark.circle.fill", .good)
+        case .connected: ("Only the hub's owner can add controllers", "lock", .plain)
+        case .waiting: ("Waiting for the hub's owner to let you in", "hourglass", .plain)
+        case .newHub, .someoneElses: ("Connect to the Tilt Hub first, on the Blinds page", "point.3.connected.trianglepath.dotted", .plain)
+        case .none: ("Looking for a Tilt Hub…", "point.3.connected.trianglepath.dotted", .quiet)
+        }
+    }
+    /// Found controllers not on this phone yet. One announced through the hub counts only if the hub has heard from it
+    /// (a phone remembers announcements for a while after a reset).
+    @MainActor static func fresh(_ found: [FoundController], mine: [Controller], hub info: HubInfo?) -> [FoundController] {
+        let live = Set((info?.c ?? []).filter { $0.seenS >= 0 && !$0.notResponding }.map(\.id))
+        return found.filter { f in !mine.contains { $0.id == f.id } && (!f.host.contains(ControllerRecord.hubPath) || live.contains(f.id)) }
+    }
+    /// Try the Demo: with a Tilt Hub there is real hardware to set up.
+    static func offersDemo(hasDemo: Bool, hub: HubRecord?) -> Bool { !hasDemo && hub == nil }
 }
 
 /// After Ask to Join: the request went out, the code to compare with the owner's phone, and what happens next.

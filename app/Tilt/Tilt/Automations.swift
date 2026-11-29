@@ -80,8 +80,7 @@ final class SceneStore {
         if s.tilts.keys.contains(where: { read[$0.controller] == nil }) { _ = await refresh(controllers) }
         let writes: [SceneWrite]
         do { writes = try ScenePlan.writes(s, delete: delete, read: read, localOnly: localOnly, ports: ports) }
-        catch .full(let c) { throw TiltError("\(name(c)) already has \(ScenePlan.perController) scenes.") }
-        catch .notRead(let c) { throw TiltError("\(name(c)) did not answer. Try again when it is reachable.") }
+        catch { throw ScenePlan.problem(error, name: name) }
         edits += 1
         do {
             for w in writes {
@@ -163,8 +162,9 @@ struct AutomationsTab: View {
     @State private var problem: String?
     @State private var locator = Locator()
     @State private var ran: UInt32?
-    /// Schedules are the owners' to change; anyone can run one.
-    private var owner: Bool { model.controllers.contains { $0.record.owner } }
+    /// What the page works out (who may change what, the lines under a Schedule): AutomationsPage, below.
+    private var page: AutomationsPage { AutomationsPage(controllers: model.controllers) }
+    private var owner: Bool { page.owner }
 
     var body: some View {
         NavigationStack {
@@ -176,7 +176,7 @@ struct AutomationsTab: View {
                 Section {
                     ForEach(store.schedules) { s in
                         HStack(spacing: 12) {
-                            Button { ran = s.id; runNow(s) } label: { Image(systemName: "play.fill").frame(width: 34, height: 34).background(.tint.opacity(0.15), in: Circle()) }
+                            Button { ran = s.id; page.runNow(s) } label: { Image(systemName: "play.fill").frame(width: 34, height: 34).background(.tint.opacity(0.15), in: Circle()) }
                                 .buttonStyle(.borderless).accessibilityLabel("Run now")
                                 .sensoryFeedback(.impact, trigger: ran)
                             Button { if owner { editing = s } } label: {
@@ -185,8 +185,8 @@ struct AutomationsTab: View {
                                         Text(s.whenText).font(.headline)
                                         if s.ramp > 0 { Image(systemName: s.kind == 2 || s.kind == 4 ? "sunset" : "sunrise").font(.footnote).foregroundStyle(Palette.warning) }
                                     }
-                                    Text("\(s.actionText) · \(s.daysText) · \(blindNames(s))").font(.footnote).foregroundStyle(.secondary).lineLimit(2)
-                                    ForEach(lastRunLines(s), id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
+                                    Text("\(s.actionText) · \(s.daysText) · \(page.blindNames(s))").font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                                    ForEach(page.lastRunLines(s), id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
                                     ForEach(store.notes(s), id: \.self) { n in Text(n.text).font(.caption).foregroundStyle(n.warn ? Palette.warning : Color.secondary) }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())      // the whole row opens it, not just the words
@@ -216,19 +216,35 @@ struct AutomationsTab: View {
         }
     }
 
-    private func allTargets() -> Set<BlindTarget> {
+    private func save(_ s: Schedule, delete: Bool = false) {
+        Task { do { try await store.save(s, delete: delete, controllers: model.controllers); problem = nil } catch { problem = error.localizedDescription } }
+    }
+    private func setPlace() {
+        Task { problem = nil; problem = await page.setPlace(locator: locator, store: store) }
+    }
+}
+
+/// The Automations page's rules, apart from its layout. Schedules are the owners' to change; anyone can run one.
+@MainActor
+struct AutomationsPage {
+    let controllers: [Controller]
+    /// May add and change Schedules: an Owner of at least one controller.
+    var owner: Bool { controllers.contains { $0.record.owner } }
+
+    /// Every blind that is set up, on every controller.
+    func allTargets() -> Set<BlindTarget> {
         var t = Set<BlindTarget>()
-        for c in model.controllers { for (i, b) in (c.state?.b ?? []).enumerated() where b.ready { t.insert(BlindTarget(controller: c.id, blind: i)) } }
+        for c in controllers { for (i, b) in (c.state?.b ?? []).enumerated() where b.ready { t.insert(BlindTarget(controller: c.id, blind: i)) } }
         return t
     }
-    private func blindNames(_ s: Schedule) -> String {
+    func blindNames(_ s: Schedule) -> String {
         let all = allTargets()
         if !all.isEmpty && s.targets.isSuperset(of: all) { return "All blinds" }
-        let names = s.targets.sorted { ($0.controller, $0.blind) < ($1.controller, $1.blind) }.compactMap { t in model.controllers.first { $0.id == t.controller }?.state?.b[safe: t.blind]?.name }
+        let names = s.targets.sorted { ($0.controller, $0.blind) < ($1.controller, $1.blind) }.compactMap { t in controllers.first { $0.id == t.controller }?.state?.b[safe: t.blind]?.name }
         return names.isEmpty ? "No blinds" : names.joined(separator: ", ")
     }
     /// When a light Schedule last ran: one line, or one per controller (named) when it covers more than one.
-    private func lastRunLines(_ s: Schedule) -> [String] {
+    func lastRunLines(_ s: Schedule) -> [String] {
         guard s.isLight else { return [] }
         let many = Set(s.targets.map(\.controller)).count > 1
         return s.lastRun.keys.sorted().compactMap { c in
@@ -236,27 +252,23 @@ struct AutomationsTab: View {
             let time = Calendar.current.isDateInToday(r.at) ? r.at.formatted(date: .omitted, time: .shortened)
                                                             : r.at.formatted(.dateTime.weekday(.abbreviated).hour().minute())
             guard let line = TiltWords.lastRun(why: r.why, kind: s.kind, time: time) else { return nil }
-            let name = model.controllers.first { $0.id == c }?.state?.name ?? "A controller"
+            let name = controllers.first { $0.id == c }?.state?.name ?? "A controller"
             return many ? "\(name): \(line)" : line
         }
     }
     /// Do what the schedule does, right now.
-    private func runNow(_ s: Schedule) {
+    func runNow(_ s: Schedule) {
         for t in s.targets {
-            guard let c = model.controllers.first(where: { $0.id == t.controller }), c.state?.b[safe: t.blind]?.ready == true else { continue }
+            guard let c = controllers.first(where: { $0.id == t.controller }), c.state?.b[safe: t.blind]?.ready == true else { continue }
             c.go(blind: t.blind, tilt: s.tilt)
         }
     }
-    private func save(_ s: Schedule, delete: Bool = false) {
-        Task { do { try await store.save(s, delete: delete, controllers: model.controllers); problem = nil } catch { problem = error.localizedDescription } }
-    }
-    private func setPlace() {
-        Task {
-            problem = nil
-            guard let place = await locator.once() else { problem = "Tilt could not get this phone's location. Allow location for Tilt in Settings."; return }
-            for c in model.controllers { try? await c.client.setLocation(latitude: place.latitude, longitude: place.longitude) }
-            await store.load(model.controllers)
-        }
+    /// Send this phone's location to every controller, then read the Schedules again. Returns the problem, if any.
+    func setPlace(locator: Locator, store: AutomationStore) async -> String? {
+        guard let place = await locator.once() else { return "Tilt could not get this phone's location. Allow location for Tilt in Settings." }
+        for c in controllers { try? await c.client.setLocation(latitude: place.latitude, longitude: place.longitude) }
+        await store.load(controllers)
+        return nil
     }
 }
 
@@ -287,7 +299,7 @@ struct ScheduleEditor: View {
                         DatePicker("Time", selection: Binding(get: { Calendar.current.date(bySettingHour: schedule.minute / 60, minute: schedule.minute % 60, second: 0, of: .now) ?? .now },
                                                               set: { let c = Calendar.current.dateComponents([.hour, .minute], from: $0); schedule.minute = (c.hour ?? 0) * 60 + (c.minute ?? 0) }), displayedComponents: .hourAndMinute)
                     } else {
-                        Stepper(schedule.offset == 0 ? "Exactly then" : "\(abs(schedule.offset)) min \(schedule.offset > 0 ? "after" : "before")", value: $schedule.offset, in: -120...120, step: 5)
+                        Stepper(ScheduleEditing.offsetText(schedule.offset), value: $schedule.offset, in: -120...120, step: 5)
                     }
                     HStack(spacing: 6) {
                         ForEach(0..<7, id: \.self) { d in
@@ -302,7 +314,7 @@ struct ScheduleEditor: View {
                     }
                 } header: { Text("When") } footer: { if let f = form.footer { Text(f) } }
                 Section("Do this") {
-                    Picker("Tilt", selection: Binding(get: { custom ? 1 : schedule.tilt }, set: { if $0 == 1 { custom = true; schedule.tilt = 50 } else { custom = false; schedule.tilt = $0 } })) {
+                    Picker("Tilt", selection: Binding(get: { custom ? 1 : schedule.tilt }, set: { custom = ScheduleEditing.pick($0, into: &schedule) })) {
                         Text("Open").tag(0); Text("Close up").tag(100); Text("Close down").tag(-100); Text("Other").tag(1)
                     }
                     if custom {
@@ -325,7 +337,7 @@ struct ScheduleEditor: View {
                         ForEach(Array((c.state?.b ?? []).enumerated()), id: \.offset) { i, b in
                             if b.hid == 0 {
                                 let t = BlindTarget(controller: c.id, blind: i)
-                                Button { if schedule.targets.contains(t) { schedule.targets.remove(t) } else { schedule.targets.insert(t) } } label: {
+                                Button { ScheduleEditing.flip(t, in: &schedule) } label: {
                                     HStack { Text(b.name).foregroundStyle(.primary); Spacer(); if schedule.targets.contains(t) { Image(systemName: "checkmark").fontWeight(.semibold) } }
                                 }
                             }
@@ -339,16 +351,43 @@ struct ScheduleEditor: View {
             .navigationTitle(isNew ? "New Schedule" : "Schedule").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Save") { var s = schedule; if all { s.targets = everyBlind }; done(s, false); dismiss() }.disabled(!form.canSave) }
+                ToolbarItem(placement: .confirmationAction) { Button("Save") { done(ScheduleEditing.saved(schedule, all: all, everyBlind: everyBlind), false); dismiss() }.disabled(!form.canSave) }
             }
             .onAppear {
-                custom = ![0, 100, -100].contains(schedule.tilt)
-                // "All" if it already covers every blind that is shown
-                let shown = Set(model.controllers.flatMap { c in (c.state?.b ?? []).enumerated().filter { $0.element.listed }.map { BlindTarget(controller: c.id, blind: $0.offset) } })
-                all = isNew || schedule.targets.isSuperset(of: shown)
+                custom = ScheduleEditing.isCustom(schedule.tilt)
+                all = ScheduleEditing.startsAll(schedule, isNew: isNew, controllers: model.controllers)
             }
         }
     }
+}
+
+/// What the Schedule and Scene editors work out before they save.
+@MainActor
+enum ScheduleEditing {
+    /// A tilt that is none of Open, Close up and Close down: the editor shows the slider.
+    static func isCustom(_ tilt: Int) -> Bool { ![0, 100, -100].contains(tilt) }
+    /// The Tilt picker: Open, Close up, Close down, or Other (1), which starts at 50. Returns whether it is Other.
+    static func pick(_ tag: Int, into s: inout Schedule) -> Bool {
+        if tag == 1 { s.tilt = 50; return true }
+        s.tilt = tag
+        return false
+    }
+    static func offsetText(_ offset: Int) -> String { offset == 0 ? "Exactly then" : "\(abs(offset)) min \(offset > 0 ? "after" : "before")" }
+    /// Tap a blind: in the Schedule, or out of it.
+    static func flip(_ t: BlindTarget, in s: inout Schedule) { if s.targets.contains(t) { s.targets.remove(t) } else { s.targets.insert(t) } }
+    /// What Save keeps: "All Blinds" saves every Port of every controller, so blinds added later move too.
+    static func saved(_ s: Schedule, all: Bool, everyBlind: Set<BlindTarget>) -> Schedule {
+        var s = s
+        if all { s.targets = everyBlind }
+        return s
+    }
+    /// "All Blinds" starts on for a new Schedule, and for one that already covers every blind that is shown.
+    static func startsAll(_ s: Schedule, isNew: Bool, controllers: [Controller]) -> Bool {
+        let shown = Set(controllers.flatMap { c in (c.state?.b ?? []).enumerated().filter { $0.element.listed }.map { BlindTarget(controller: c.id, blind: $0.offset) } })
+        return isNew || s.targets.isSuperset(of: shown)
+    }
+    /// A Scene saves once it moves a blind and has a name the controller can keep.
+    static func canSave(_ scene: BlindScene) -> Bool { !scene.tilts.isEmpty && !ScenePlan.fitName(scene.name).isEmpty }
 }
 
 struct SceneEditor: View {
@@ -403,30 +442,64 @@ struct SceneEditor: View {
             .navigationTitle("Scene").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Save") { done(scene); dismiss() }.disabled(scene.tilts.isEmpty || ScenePlan.fitName(scene.name).isEmpty) }
+                ToolbarItem(placement: .confirmationAction) { Button("Save") { done(scene); dismiss() }.disabled(!ScheduleEditing.canSave(scene)) }
             }
         }
     }
 }
 
+/// Where the phone's location comes from: the system (SystemLocation) in the app, a fake in the tests.
+@MainActor
+protocol LocationSource: AnyObject {
+    var status: CLAuthorizationStatus { get }
+    /// Show the pop-up that asks to use the location.
+    func askPermission()
+    /// Ask for one fix.
+    func askFix()
+    /// Told when the answer to the pop-up comes, and when a fix comes (nil: none).
+    var changed: (() -> Void)? { get set }
+    var located: ((CLLocationCoordinate2D?) -> Void)? { get set }
+}
+
 /// This phone's location, once, for sunrise and sunset. Only sent to the user's own controllers.
 @MainActor
-final class Locator: NSObject, CLLocationManagerDelegate {
-    private let manager = CLLocationManager()
+final class Locator {
+    private let source: any LocationSource
     private var waiting: CheckedContinuation<CLLocationCoordinate2D?, Never>?
-    override init() { super.init(); manager.delegate = self; manager.desiredAccuracy = kCLLocationAccuracyKilometer }
     private var asking: CheckedContinuation<Void, Never>?
+    init(source: (any LocationSource)? = nil) {
+        let source = source ?? SystemLocation()
+        self.source = source
+        source.changed = { [weak self] in
+            guard let self, self.source.status != .notDetermined else { return }
+            self.asking?.resume(); self.asking = nil
+        }
+        source.located = { [weak self] at in self?.waiting?.resume(returning: at); self?.waiting = nil }
+    }
     func once() async -> CLLocationCoordinate2D? {
         if waiting != nil { return nil }
-        if manager.authorizationStatus == .notDetermined {              // wait for the answer to the pop-up before asking for a fix
-            await withCheckedContinuation { c in asking = c; manager.requestWhenInUseAuthorization() }
+        if source.status == .notDetermined {              // wait for the answer to the pop-up before asking for a fix
+            await withCheckedContinuation { c in asking = c; source.askPermission() }
         }
-        guard manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways else { return nil }
-        return await withCheckedContinuation { c in waiting = c; manager.requestLocation() }
+        guard source.status == .authorizedWhenInUse || source.status == .authorizedAlways else { return nil }
+        return await withCheckedContinuation { c in waiting = c; source.askFix() }
     }
-    nonisolated func locationManagerDidChangeAuthorization(_ m: CLLocationManager) {
-        Task { @MainActor in if manager.authorizationStatus != .notDetermined { asking?.resume(); asking = nil } }
+}
+
+/// The system's location, through CLLocationManager.
+@MainActor
+final class SystemLocation: NSObject, LocationSource, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    var changed: (() -> Void)?
+    var located: ((CLLocationCoordinate2D?) -> Void)?
+    override init() { super.init(); manager.delegate = self; manager.desiredAccuracy = kCLLocationAccuracyKilometer }
+    var status: CLAuthorizationStatus { manager.authorizationStatus }
+    func askPermission() { manager.requestWhenInUseAuthorization() }
+    func askFix() { manager.requestLocation() }
+    nonisolated func locationManagerDidChangeAuthorization(_ m: CLLocationManager) { Task { @MainActor in changed?() } }
+    nonisolated func locationManager(_ m: CLLocationManager, didUpdateLocations l: [CLLocation]) {
+        let at = l.last?.coordinate
+        Task { @MainActor in located?(at) }
     }
-    nonisolated func locationManager(_ m: CLLocationManager, didUpdateLocations l: [CLLocation]) { Task { @MainActor in waiting?.resume(returning: l.last?.coordinate); waiting = nil } }
-    nonisolated func locationManager(_ m: CLLocationManager, didFailWithError e: Error) { Task { @MainActor in waiting?.resume(returning: nil); waiting = nil } }
+    nonisolated func locationManager(_ m: CLLocationManager, didFailWithError e: Error) { Task { @MainActor in located?(nil) } }
 }

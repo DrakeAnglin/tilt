@@ -1,7 +1,38 @@
 // What the app asks the Tilt Hub: the relay to a controller, the hub's info, backups and network, its commands
-// (hubCommand), the HTTP handlers, and the one-time code for another home app (last: after hubCommand, its one
-// caller, as before the split, so the compiler still folds it in and the binary stays the same). Part of hub.cpp.
+// (hubCommand), the HTTP handlers and their routes (httpBegin). Part of hub.cpp. Thread goes through hub_care.h's
+// ThreadChip and Matter through hub_matter.h's MatterChip, so this file runs on the Mac
+// (firmware/tilt_hub/test/hub_board_test.cpp).
 #pragma once
+#include <cctype>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
+#include <driver/gpio.h>
+#include <esp_app_desc.h>
+#include <esp_heap_caps.h>
+#include <esp_http_server.h>
+#include <esp_log.h>
+#include <esp_netif.h>
+#include <esp_system.h>
+#include <esp_wifi.h>
+#include <mdns.h>
+#include <nvs.h>
+#include "tilt_link.h"                           // statusLine, LINK_PROTO
+#include "wire.h"                                // queryValue, jq
+#include "hub_store.h"                           // ctrls, findCtrl, stateMx, nv, ms, saveCtrls
+#include "hub_pair.h"                            // people, keyMx, pairDo, secDo, hubId, hubOwned, htopic, hboot
+#include "hub_alerts.h"                          // alertRaise
+#include "hub_matter.h"                          // matterChip, homesJson, homeShow, homeCodeJson, shareCodeJson
+#include "hub_ctrl.h"                            // ask
+#include "hub_care.h"                            // threadChip, newOnes, backupSlot, BackupMeta
+#include "hub_update.h"                          // hUpload, hHubUpdate, uploadUntil, hubUpdUntil
+#include "hub_status.h"                          // lightTestUntil, rgbSet
 // ---- the app: http://<hub>/c/<id>/x...  (the same requests as to a controller on Wi-Fi)
 static std::string hubIp() {
   esp_netif_ip_info_t info = {};
@@ -73,21 +104,16 @@ static esp_err_t hRelay(httpd_req_t *r) {
   return httpd_resp_send(r, ans.data(), ans.size());
 }
 // What the hub knows, for whoever is looking (no keys, no network key).
-// The Thread signal of an attached controller, from the hub's list of attached devices (its link-local address is
-// fe80:: + its Thread address with the local bit flipped). rssi 127: not attached right now.
-static void childSignal(const Ctrl &k, int &rssi, int &lqi) {
+// The Thread signal of an attached controller, from the hub's list of attached devices (t: a look at Thread; its
+// link-local address is fe80:: + its Thread address with the local bit flipped). rssi 127: not attached right now.
+static void childSignal(const Ctrl &k, const ThreadLook &t, int &rssi, int &lqi) {
   rssi = 127; lqi = 0;
   if (!k.addrOk) return;
   const uint8_t *a = (const uint8_t *)&k.addr.sin6_addr;
   uint8_t ext[8];
   memcpy(ext, a + 8, 8);
   ext[0] ^= 0x02;
-  esp_openthread_lock_acquire(portMAX_DELAY);
-  otInstance *ot = esp_openthread_get_instance();
-  otChildInfo ci;
-  for (uint16_t i = 0; i < otThreadGetMaxAllowedChildren(ot); i++)
-    if (otThreadGetChildInfoByIndex(ot, i, &ci) == OT_ERROR_NONE && !memcmp(ci.mExtAddress.m8, ext, 8)) { rssi = ci.mAverageRssi; lqi = ci.mLinkQualityIn; }
-  esp_openthread_lock_release();
+  for (const ThreadChild &ci : t.kids) if (!memcmp(ci.ext, ext, 8)) { rssi = ci.avgRssi; lqi = ci.lqiIn; }
 }
 static void announceHub();
 // ---- what the hub tells its people (inside the secured channel; the public /hub only says "a Tilt Hub, owned or not")
@@ -95,9 +121,8 @@ static void announceHub();
 static std::string infoJson(int slot, bool owner) {
   wifi_ap_record_t ap = {};
   int wifiRssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
-  esp_openthread_lock_acquire(portMAX_DELAY);
-  int channel = otLinkGetChannel(esp_openthread_get_instance());
-  esp_openthread_lock_release();
+  ThreadLook t = threadChip().look();
+  int channel = t.channel;
   std::string j = "{\"ok\":1,\"hub\":\"tilt\",\"proto\":" + std::to_string(LINK_PROTO) + ",\"fw\":\"" + std::string(esp_app_get_description()->version) + "\",\"up\":" + std::to_string(ms() / 1000) +
                   ",\"ip\":\"" + hubIp() + "\",\"wifi\":" + std::to_string(wifiRssi) + ",\"ch\":" + std::to_string(channel) + ",\"c\":[";
   xSemaphoreTake(stateMx, portMAX_DELAY);
@@ -107,7 +132,7 @@ static std::string infoJson(int slot, bool owner) {
     Ctrl &k = ctrls[c];
     if (!owner) { xSemaphoreTake(keyMx, portMAX_DELAY); bool may = people.mayUse(slot, k.s.id); xSemaphoreGive(keyMx); if (!may) continue; }
     int rssi, lqi;
-    childSignal(k, rssi, lqi);
+    childSignal(k, t, rssi, lqi);
     char nums[200];
     snprintf(nums, sizeof nums, ",\"key\":%d,\"seenS\":%ld,\"pct\":%d,\"low\":%d,\"rssi\":%d,\"lqi\":%d,\"ota\":%d,\"otaPct\":%d,\"ep\":[%d,%d,%d]", k.s.keyState, k.seen ? (long)((ms() - k.seen) / 1000) : -1L,
              k.pct, k.low, rssi, lqi, k.otaSt, k.otaPct, k.s.ep[0], k.s.ep[1], k.s.ep[2]);
@@ -159,13 +184,15 @@ static std::string backupJson(const char *id) {
 }
 // A new controller takes the place of an old one: its Apple Home tiles move over (Home keeps the same blinds, rooms
 // and automations). Only for a controller the hub met in the last 15 minutes.
+// Matter's lock first, then stateMx: the order the Matter thread takes them in (applyStatus).
 static std::string replaceJson(const char *o, const char *n2) {
+  if (matterUp) matterChip().lock();             // the new controller's own tiles go (Matter not running: none made)
   xSemaphoreTake(stateMx, portMAX_DELAY);
   int a = findCtrl(o), b = findCtrl(n2);
   const char *why = a < 0 || b < 0 || a == b ? "unknown controller" : !ctrls[b].firstSeen || ms() - ctrls[b].firstSeen > 900000 ? "only just after setup" : nullptr;
   if (!why) {
     for (int p = 0; p < PORTS; p++) {
-      if (ctrls[b].s.ep[p]) { endpoint_t *e = endpoint::get(gNode, ctrls[b].s.ep[p]); if (e) endpoint::destroy(gNode, e); }
+      if (ctrls[b].s.ep[p] && matterUp) matterChip().tileDrop(ctrls[b].s.ep[p]);
       ctrls[b].s.ep[p] = ctrls[a].s.ep[p]; ctrls[b].tileLift[p] = ctrls[b].tileOp[p] = -1; ctrls[b].tileLabel[p][0] = 0;
     }
     ctrls[b].s.sep = ctrls[a].s.sep;
@@ -175,17 +202,15 @@ static std::string replaceJson(const char *o, const char *n2) {
     ESP_LOGI(TAG, "%s replaces %s (Home tiles moved)", n2, o);
   }
   xSemaphoreGive(stateMx);
+  if (matterUp) matterChip().unlock();
   if (why) return std::string("{\"ok\":0,\"err\":\"") + why + "\"}";
-  if (matterUp) chip::DeviceLayer::PlatformMgr().ScheduleWork(applyStatus, (intptr_t)b);
+  homeShow(b);
   return "{\"ok\":1}";
 }
 static std::string netJson() {
-  esp_openthread_lock_acquire(portMAX_DELAY);
-  otOperationalDatasetTlvs tlv;
-  bool ok = otDatasetGetActiveTlvs(esp_openthread_get_instance(), &tlv) == OT_ERROR_NONE;
-  esp_openthread_lock_release();
-  if (!ok) return "{\"ok\":0,\"err\":\"no Thread network\"}";
-  return "{\"ok\":1,\"ds\":\"" + hexOf(tlv.mTlvs, tlv.mLength) + "\"}";
+  std::vector<uint8_t> tlvs;
+  if (!threadChip().dataset(tlvs)) return "{\"ok\":0,\"err\":\"no Thread network\"}";
+  return "{\"ok\":1,\"ds\":\"" + hexOf(tlvs.data(), (int)tlvs.size()) + "\"}";
 }
 
 static std::string qv(const std::string &q, const char *key) { return queryValue(q, key); }   // decoded, as a controller's arg() (wire.h)
@@ -239,25 +264,7 @@ static std::string hubCommand(int slot, const std::string &cmd) {
     xSemaphoreGive(stateMx);
     return c >= 0 ? "{\"ok\":1}" : "{\"ok\":0,\"err\":\"no such controller\"}";
   }
-  if (path == "/api/homecode" && matterUp) {      // open Apple Home's pairing now (Apple's add screen comes next)
-    // Also when the hub still counts a home: the owner asked, and that home may be gone (removed in its own app
-    // without the hub hearing of it). Matter allows a hub in several homes. The automatic window (above) stays for a
-    // hub in no home only. The check and the window change happen in one go (under the lock), so the code given is
-    // always the one the window takes.
-    chip::DeviceLayer::PlatformMgr().LockChipStack();
-    auto &mgr = chip::Server::GetInstance().GetCommissioningWindowManager();
-    bool busy = homeBeingAdded();
-    if (!busy) {
-      // A window open for an Alexa code takes only that code: swap it for one that takes the hub's own code.
-      if (mgr.IsCommissioningWindowOpen() && shareUntil && (int32_t)(shareUntil - ms()) > 0) { mgr.CloseCommissioningWindow(); shareUntil = 0; }
-      if (!mgr.IsCommissioningWindowOpen())
-        mgr.OpenBasicCommissioningWindow(chip::System::Clock::Seconds16(900), chip::CommissioningWindowAdvertisement::kAllSupported);
-    }
-    chip::DeviceLayer::PlatformMgr().UnlockChipStack();
-    if (busy) return BUSY_JSON;
-    homeWindowUntil = (ms() + 900000) | 1;
-  }
-  if (path == "/api/homecode") return "{\"ok\":1,\"code\":\"" + homeManual + "\",\"qr\":\"" + homeQr + "\"," + homesJson() + "}";
+  if (path == "/api/homecode") return homeCodeJson();   // the hub's own code, its window opened now (hub_matter.h)
   if (path == "/api/sharecode") return shareCodeJson();   // a one-time code for a second home app (Alexa)
   if (path == "/api/backups") return backupsJson();
   if (path == "/api/backup") return backupJson(qv(q, "id").c_str());
@@ -302,67 +309,4 @@ static void httpBegin() {
                      {"/hub/x/hello", HTTP_GET, hHello, nullptr}, {"/hub/x/pair", HTTP_POST, hPair, nullptr}, {"/hub/x/ask", HTTP_POST, hAsk, nullptr},
                      {"/hub/x", HTTP_POST, hSecure, nullptr}, {"/hub/api/update", HTTP_POST, hHubUpdate, nullptr}};
   for (auto &x : u) httpd_register_uri_handler(srv, &x);
-}
-
-// ---- a one-time code for another home app (Alexa, Google Home, SmartThings), issue #18
-// Matter lets a device be in several homes. A hub already in one gets the next by an "enhanced" pairing window: a
-// fresh random code, good for 15 minutes and one home, over the home Wi-Fi only (Apple Home's "Turn On Pairing Mode"
-// does the same). Every Matter home app must take this kind of code. A hub in no home yet gives its own code, opened
-// as for Apple Home (Bluetooth too, so the app can give it Wi-Fi). Asking again while a code is still good gives
-// the same code, so a second tap does not break the first.
-static std::string shareCodeJson() {
-  if (!matterUp) return "{\"ok\":0,\"err\":\"the hub's Matter is not running yet: try again in a minute\"}";
-  chip::DeviceLayer::PlatformMgr().LockChipStack();
-  auto &srv = chip::Server::GetInstance();
-  auto &mgr = srv.GetCommissioningWindowManager();
-  bool homed = srv.GetFabricTable().FabricCount() > 0;
-  bool same = homed && shareUntil && (int32_t)(shareUntil - ms()) > 60000 && mgr.IsCommissioningWindowOpen();
-  bool busy = homeBeingAdded();
-  chip::DeviceLayer::PlatformMgr().UnlockChipStack();
-  if (busy && !same) return BUSY_JSON;            // its window stays; the code still good is given (same) as before
-  if (!homed) {                                  // the first home: the hub's own code (like /api/homecode)
-    homeWindowUntil = (ms() + 900000) | 1;
-    chip::DeviceLayer::PlatformMgr().ScheduleWork([](intptr_t) {
-      auto &m = chip::Server::GetInstance().GetCommissioningWindowManager();
-      if (!m.IsCommissioningWindowOpen()) m.OpenBasicCommissioningWindow(chip::System::Clock::Seconds16(900), chip::CommissioningWindowAdvertisement::kAllSupported);
-    }, 0);
-    return "{\"ok\":1,\"code\":\"" + homeManual + "\",\"qr\":\"" + homeQr + "\",\"mins\":15,\"first\":1," + homesJson() + "}";
-  }
-  if (!same) {
-    uint32_t pin;
-    uint16_t disc;
-    uint8_t salt[32];
-    do esp_fill_random(&pin, sizeof pin); while (!setupPinValid(pin %= 100000000));   // the radio is on: true random
-    esp_fill_random(&disc, sizeof disc);
-    disc &= 0xFFF;
-    esp_fill_random(salt, sizeof salt);
-    chip::Crypto::Spake2pVerifier v;
-    if (v.Generate(1000, chip::ByteSpan(salt), pin) != CHIP_NO_ERROR) return "{\"ok\":0,\"err\":\"could not make a code\"}";
-    chip::DeviceLayer::PlatformMgr().LockChipStack();
-    chip::FabricIndex fi = chip::kUndefinedFabricIndex;
-    chip::VendorId vid = chip::VendorId::Common;
-    for (const auto &f : srv.GetFabricTable()) { fi = f.GetFabricIndex(); vid = f.GetVendorId(); break; }   // "opened by": its first home
-    if (homeBeingAdded()) { chip::DeviceLayer::PlatformMgr().UnlockChipStack(); return BUSY_JSON; }   // began just now
-    mgr.CloseCommissioningWindow();             // a window still open (the start-up one, an older code) goes
-    CHIP_ERROR e = mgr.OpenEnhancedCommissioningWindow(chip::System::Clock::Seconds32(900), disc, v, 1000, chip::ByteSpan(salt), fi, vid);
-    chip::DeviceLayer::PlatformMgr().UnlockChipStack();
-    if (e != CHIP_NO_ERROR) { ESP_LOGE(TAG, "share window: %" CHIP_ERROR_FORMAT, e.Format()); return "{\"ok\":0,\"err\":\"the hub could not open pairing\"}"; }
-    chip::PayloadContents p;
-    p.vendorID = CONFIG_DEVICE_VENDOR_ID;
-    p.productID = CONFIG_DEVICE_PRODUCT_ID;
-    p.rendezvousInformation.Emplace(chip::RendezvousInformationFlag::kOnNetwork);
-    p.discriminator.SetLongValue(disc);
-    p.setUpPINCode = pin;
-    char manual[chip::kManualSetupLongCodeCharLength + 1], qr[chip::QRCodeBasicSetupPayloadGenerator::kMaxQRCodeBase38RepresentationLength + 1];
-    chip::MutableCharSpan m(manual), q(qr);
-    if (chip::ManualSetupPayloadGenerator(p).payloadDecimalStringRepresentation(m) != CHIP_NO_ERROR ||
-        chip::QRCodeBasicSetupPayloadGenerator(p).payloadBase38Representation(q) != CHIP_NO_ERROR)
-      return "{\"ok\":0,\"err\":\"could not make a code\"}";
-    shareManual = manualCodeDashed(std::string(m.data(), m.size()));
-    shareQr.assign(q.data(), q.size());
-    shareUntil = (ms() + 900000) | 1;
-    ESP_LOGI(TAG, "pairing open for another home app for 15 minutes");
-  }
-  int mins = (int)(((int32_t)(shareUntil - ms())) / 60000);
-  return "{\"ok\":1,\"code\":\"" + shareManual + "\",\"qr\":\"" + shareQr + "\",\"mins\":" + std::to_string(mins < 1 ? 1 : mins) + "," + homesJson() + "}";
 }

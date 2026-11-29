@@ -99,3 +99,17 @@ $K pcb export drill --format excellon --excellon-separate-th -o hardware/pcb/con
 
 ## Later (v3)
 Design proposal: [docs/pcb-v3-concept.md](../../docs/pcb-v3-concept.md). Nothing is ordered yet.
+
+**In progress, not a board yet.** The hand-solder v3 is being generated the same way as v2:
+
+- [netlist_v3.py](netlist_v3.py): parts and connections, with every part placed where the fit study has it.
+- [schematic_v3.py](schematic_v3.py) writes [controller-v3/controller-v3.kicad_sch](controller-v3/controller-v3.kicad_sch). KiCad's ERC: 0 violations.
+- [footprints_v3.py](footprints_v3.py) writes the four footprints KiCad's libraries lack, into `controller-v3/Tilt.pretty`.
+- [sim_v3_input.py](sim_v3_input.py) simulates the one-jack input in KiCad's own ngspice: a 5 V charger, one to six
+  panels, weak light, wrong chargers and a backwards plug, at the parts' tolerance corners. 60 of 60 runs pass. (Its
+  first version found two faults in the circuit, which was reworked for them.)
+- [sim_v3_rest.py](sim_v3_rest.py) simulates the rest: the sensor's power switch, the reset button, the sense
+  dividers and a cell put in backwards. All pass but the backwards cell, which is an open fault
+  ([#327](https://github.com/DrakeAnglin/tilt/issues/327)).
+- [board_v3.py](board_v3.py) places and routes. **The copper is not finished:** the tries so far left 16 to 20 of about
+  250 connections open, so no board file is checked in.
