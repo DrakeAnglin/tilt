@@ -33,6 +33,13 @@ final class DemoFlowsUITests: XCTestCase {
     }
     /// Flip a switch (its own knob: a tap on the row's label does not flip it).
     private func flip(_ name: String) { tap(app.switches[name].firstMatch.switches.firstMatch, "the \(name) switch") }
+    /// Stop the blinds while they move: Stop (or Stop All) takes the bar's place, and goes again once they are there,
+    /// which on the demo room can be before the tap.
+    private func stopIfMoving() {
+        let stop = button(startingWith: "Stop")
+        XCTAssertTrue(stop.waitForExistence(timeout: 10), "Stop shows while the blinds move")
+        if stop.isHittable { stop.tap() }
+    }
     private func hold(_ e: XCUIElement, _ what: String) { wait(e, what); e.press(forDuration: 1.2) }
     /// Empty a text field and type into it.
     private func retype(_ field: XCUIElement, _ text: String, _ what: String) {
@@ -62,13 +69,13 @@ final class DemoFlowsUITests: XCTestCase {
         app.sliders.firstMatch.adjust(toNormalizedSliderPosition: 0.25)
         tap(button("Move"), "Move in the position sheet")
         tap(button("Close All"), "Close All")
-        tap(button("Stop"), "Stop while the blinds move")
+        stopIfMoving()
     }
 
     func testEveryRoomFromTheHomePage() {
         launch()
         tap(button("Close All"), "Close All on the home page")
-        tap(button("Stop All").exists ? button("Stop All") : button("Stop"), "Stop while they move")
+        stopIfMoving()
         hold(button("Open All"), "Open All, held")
         tap(button("Over 10 Minutes"), "a gentle open")
         // one room's own bar on its card
