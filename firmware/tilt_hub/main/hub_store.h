@@ -2,6 +2,7 @@
 // the NVS handle and the state lock, save and load. Part of hub.cpp: included once, in order (one compiled file).
 // The first part: it includes what it uses by its SDK name, so it compiles with nothing before it (on the Mac too).
 #pragma once
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <freertos/FreeRTOS.h>
@@ -11,12 +12,12 @@
 #include <esp_timer.h>
 #include <esp_random.h>
 #include <lwip/sockets.h>
-#include <app/server/Server.h>                   // homeBeingAdded: the Matter fail-safe
 #include "logic.h"                               // PORTS (the controller's own rules)
 #include "ctrl_link.h"                           // CtrlLink, KeyState
 const uint16_t HUB_PORT = 49100;
 const int MAX_CTRL = 4;                          // PORTS: logic.h
-static uint32_t ms() { return (uint32_t)(esp_timer_get_time() / 1000); }
+static uint32_t ms() { return (uint32_t)(esp_timer_get_time() / 1000); }   // plain ages; wraps every 49.7 days
+static uint64_t uptimeMs() { return (uint64_t)(esp_timer_get_time() / 1000); }   // timed windows (deadline.h): never wraps
 static int rng(void *, unsigned char *b, size_t n) { esp_fill_random(b, n); return 0; }
 static uint8_t htopic[16];                       // the hub's own alert topic: made and kept by keysBegin (hub_pair.h)
 
@@ -61,6 +62,13 @@ struct Ctrl {
   SemaphoreHandle_t mx;                          // one request to this controller at a time
 };
 static Ctrl ctrls[MAX_CTRL];
+// What a controller's place holds before the controller is heard: "not said" for what its pushes tell, nothing shown
+// in Home yet. At a start (hub.cpp) and for a new controller in a place (hub_ctrl.h).
+static void notHeardYet(Ctrl &k) {
+  k.pct = -1; k.chg = -1; k.src = -1; k.sep = -1; k.own = -1;
+  for (auto &b : k.b) b.tilt = b.tgt = INT32_MIN;
+  for (int t = 0; t < PORTS; t++) { k.tileLift[t] = k.tileOp[t] = -1; k.tileLabel[t][0] = 0; }
+}
 // The link to each controller (its boot id, the hub's counter): apart from ctrls[] so a new controller in a place gets
 // a clean Ctrl while its link keeps its locks.
 static CtrlLink links[MAX_CTRL];
@@ -73,18 +81,7 @@ static uint32_t constrain_u(int v, int lo, int hi) { return v < lo ? lo : v > hi
 struct OtaAck { bool ok, num; uint32_t next; };   // a controller's answer to a firmware piece (num: it gave an offset)
 static QueueHandle_t otaAcks;
 static bool hubTrial = false;                    // the hub runs new firmware it has not kept yet
-static volatile uint32_t homeWindowUntil = 0;    // the owner asked to add the hub to Apple Home: pairing open until then
 static volatile int otaFor = -1;                 // the controller being updated (one at a time)
-static std::string homeManual, homeQr;           // the code to type and the QR text (USB log, and to the controllers)
-static std::string shareManual, shareQr;         // the one-time code for another home app (shareCodeJson)
-static volatile uint32_t shareUntil = 0;          // that code's pairing window is open until then (0: none)
-static volatile bool inHome = false;             // added to Apple Home (or another Matter home)
-static std::string homesJson();                  // the homes it is in, read fresh (below)
-static std::string shareCodeJson();              // a one-time code for another home app (below)
-// A home app is adding the hub right now (Matter fail-safe armed): its pairing window must not be closed. Call with
-// the CHIP stack lock held.
-static bool homeBeingAdded() { return chip::Server::GetInstance().GetFailSafeContext().IsFailSafeArmed(); }
-static const char *BUSY_JSON = "{\"ok\":0,\"err\":\"a home app is adding the Tilt Hub right now: try again in a minute\"}";
 static SemaphoreHandle_t stateMx;              // ctrls[] (not the per-controller request lock)
 static nvs_handle_t nv;
 static void proofsSave() { nvs_set_blob(nv, "proof", proofs, sizeof proofs); nvs_commit(nv); }

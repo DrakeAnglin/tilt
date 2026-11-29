@@ -21,12 +21,14 @@ struct Hello: Decodable {
 
 struct Paired {
     let cid: Data, key: SymmetricKey, owner: Bool
-    /// Asked to join: the key works once an owner approves it.
+    /// Asked to join: the key works once an owner lets it in.
     var waiting = false
     /// The controller's name in iCloud notices.
     var topic = ""
     /// Recovery: the blind whose wand has to be turned.
     var blindName = ""
+    /// The Tilt Hub let this phone in here (HubRooms): the record is kept as viaHub.
+    var viaHub = false
     /// The 4 digits both phones show for a request to join.
     var code: String { String(format: "%04d", Data(HMAC<SHA256>.authenticationCode(for: Data("code".utf8), using: key)).prefix(2).reduce(0) { $0 << 8 | Int($1) } % 10000) }
     /// This key's request to join, nil when it is in.
@@ -40,7 +42,7 @@ struct JoinRequest: Equatable { var code: String }
 /// Why a sealed command was turned away.
 enum LinkProblem: LocalizedError {
     case waiting, notPaired
-    var errorDescription: String? { self == .waiting ? "Waiting for an owner to approve this phone." : "This phone is no longer paired with the controller." }
+    var errorDescription: String? { self == .waiting ? "Waiting for an owner to let this phone in." : "This phone is no longer paired with the controller." }
 }
 
 enum Secure {
@@ -55,6 +57,14 @@ enum Secure {
     typealias Send = @Sendable (_ host: String, _ path: String, _ body: Data?) async throws -> (Int, Data)
     /// The real way: `http` on this app's own session. Tests give Link, hello, recovery and pair a fake instead.
     static let send: Send = { try await http($0, $1, body: $2) }
+    /// The same, waiting longer: a Join through the Tilt Hub, which asks the controller and lets the key in first.
+    static let slowSend: Send = { try await http($0, $1, body: $2, session: slowSession) }
+    private static let slowSession: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 20
+        c.waitsForConnectivity = false
+        return URLSession(configuration: c)
+    }()
 
     static func http(_ host: String, _ path: String, body: Data? = nil, session: URLSession = Secure.session) async throws -> (Int, Data) {
         guard let url = URL(string: "http://\(host)\(path)") else { throw TiltError("That address is not valid.") }
@@ -158,22 +168,24 @@ actor Link: ControllerTransport {
     private(set) var host: String
     private var sealer: Sealer
     private var boot: Data?
-    private let send: Secure.Send
+    private let send: Secure.Send, slowSend: Secure.Send
 
-    init(host: String, cid: Data, key: SymmetricKey, send: @escaping Secure.Send = Secure.send) {
-        self.host = host; sealer = Sealer(cid: cid, key: key); self.send = send
+    /// `slowSend`: for a command that waits on another device (a Join through the hub); `send` when not given.
+    init(host: String, cid: Data, key: SymmetricKey, send: @escaping Secure.Send = Secure.send, slowSend: Secure.Send? = nil) {
+        self.host = host; sealer = Sealer(cid: cid, key: key); self.send = send; self.slowSend = slowSend ?? send
     }
 
     /// The controller's address changed (found again on the network).
     func move(to newHost: String) { if newHost != host { host = newHost; boot = nil } }
 
     /// Send "/api/…?…" and return the controller's JSON answer.
-    func call(_ command: String) async throws -> Data {
+    func call(_ command: String) async throws -> Data { try await call(command, slow: false) }
+    func call(_ command: String, slow: Bool) async throws -> Data {
         for attempt in 0..<2 {
             if boot == nil { boot = Data(hex: try await Secure.hello(host, via: send).boot) }
             guard let boot, boot.count == 4 else { throw TiltError("The controller gave a bad answer.") }
             let (packet, nonce) = try sealer.seal(command, boot: boot)
-            let (st, d) = try await send(host, "/x", packet)
+            let (st, d) = try await (slow ? slowSend : send)(host, "/x", packet)
             if st == 200, d.count >= 28 { return try sealer.open(d, nonce: nonce) }
             if st == 409, attempt == 0 { self.boot = nil; continue }          // the controller restarted: get its new number
             if st == 401 || st == 410 { throw LinkProblem.notPaired }   // 410: the Tilt Hub does not know it (it was reset)

@@ -51,7 +51,7 @@ check(TiltWords.action(0) == "Open" && TiltWords.action(100) == "Close up" && Ti
 let guestLine = TiltWords.role(owner: false)
 check(guestLine.contains("scenes") && guestLine.contains("open and close") && !guestLine.contains("Nothing else"), "join sheet: a guest can move the blinds and make scenes")
 check(!["settings", "setup", "schedules", "people"].contains { guestLine.contains($0) }, "join sheet: the guest line promises no owner right")
-check(TiltWords.role(owner: true) == "An owner can also change settings, run blind setup, make schedules, and approve or remove people.", "join sheet: the owner line is unchanged")
+check(TiltWords.role(owner: true) == "An owner can also change settings, run blind setup, make schedules, and let in or remove people.", "join sheet: the owner line, in the glossary's words (let in)")
 let low = ControllerState.Battery(v: 3.6, pct: 15, st: "battery", low: 0), ok = ControllerState.Battery(v: 3.9, pct: 70, st: "battery", low: 0)
 let chargingLow = ControllerState.Battery(v: 3.6, pct: 15, st: "charging", low: 0), empty = ControllerState.Battery(v: 3.3, pct: 2, st: "charging", low: 1)
 check(low.isLow && !ok.isLow, "under 20% on battery is low")
@@ -539,8 +539,8 @@ let share = try? await hc.shareCode()
 check(share?.code == "12345678901" && share?.first == true && share?.mins == 15, "a share code is decoded")
 check((try? await hc.network()) == "0e08", "the hub's network")
 do { try await hc.revoke(cid: "aa"); check(false, "a refused remove throws") } catch { check(error.localizedDescription == "You cannot remove yourself", "a refusal is the hub's words") }
-try? await hc.approve(cid: "bb", true); try? await hc.allowUpload(for: "a1")
-check(hlog.all.suffix(2) == ["hub /api/approve?cid=bb&ok=1&owner=0", "hub /api/upload?id=a1"], "the hub client builds the commands")
+try? await hc.letIn(cid: "bb", owner: false, access: .all); try? await hc.allowUpload(for: "a1")
+check(hlog.all.suffix(2) == ["hub /api/approve?cid=bb&ok=1&owner=0&all=1", "hub /api/upload?id=a1"], "the hub client builds the commands")
 
 let dh = HubClient.make(host: Demo.host, cid: Data(), key: SymmetricKey(size: .bits256))
 let dinfo = try? await dh.info()
@@ -602,7 +602,7 @@ let onbExpected = ["hub /api/net", "hub /api/backup?id=old1",
                 "ble /api/hubjoin?ds=0e08", "ble /api/swapfw", "left bluetooth",
                 "look 10.0.0.2/c/new1", "look 10.0.0.2/c/new1", "look 10.0.0.2/c/new1", "adopt 10.0.0.2/c/new1",
                 "hub /api/info", "ctrl /api/keys", "ctrl /api/approve?cid=\(hubCidOnNew)&ok=1&owner=0", "ctrl /api/hubkey?cid=\(hubCidOnNew)",
-                "hub /api/replace?old=old1&new=new1"]
+                "hub /api/have?id=new1&cid=\(fcid.hex)", "hub /api/replace?old=old1&new=new1"]
 check(olog.all == onbExpected, "restore before joining, wait for it on the hub, keep it, let the hub in, take over the old one's place\n  got \(olog.all.map { String($0.prefix(60)) })")
 
 // A controller already on its Thread firmware, set up with a backup: restarted once, so its own Matter endpoints are
@@ -1144,7 +1144,7 @@ await linkMove.move(to: "h1"); _ = try await linkMove.call("/api/s")
 await linkMove.move(to: "h2"); _ = try await linkMove.call("/api/s")
 let movedHost = await linkMove.host
 check(sideMove.log.filter { $0.hasSuffix("hello") } == ["h1 hello", "h2 hello"] && sideMove.log.last == "h2 /api/s @a1b2c3d4" && movedHost == "h2","Link: a new address asks hello again; the same one does not")
-check(LinkProblem.waiting.localizedDescription == "Waiting for an owner to approve this phone." && LinkProblem.notPaired.localizedDescription == "This phone is no longer paired with the controller.", "the two link problems' words")
+check(LinkProblem.waiting.localizedDescription == "Waiting for an owner to let this phone in." && LinkProblem.notPaired.localizedDescription == "This phone is no longer paired with the controller.", "the two link problems' words")
 
 // ---- the controller list and the Siri / widget actions (Shared/Store.swift), on an in-memory Keychain
 // (the system Keychain is never called here: an unsigned program could stop on a prompt)
@@ -1303,7 +1303,7 @@ try await demo.setBlindName(blind: 1, "Middle"); try await demo.setHidden(blind:
 // ---- the demo hub, more of it (Shared/DemoHub.swift)
 check(DemoHub.shared.host == Demo.host, "the demo hub's address")
 await DemoHub.shared.move(to: "x")
-let approveGone = await thrown { try await dh.approve(cid: "zz", true) }, approveIn = await thrown { try await dh.approve(cid: "demo", true, owner: true) }
+let approveGone = await thrown { try await dh.letIn(cid: "zz", owner: false, access: .all) }, approveIn = await thrown { try await dh.letIn(cid: "demo", owner: true, access: .all) }
 check(approveGone == "No such phone" && approveIn == "No such phone", "approving a phone that is not there, or not waiting: no such phone")
 try await dh.rename(to: "Sam")
 check(try await dh.people().first?.name == "Sam", "this phone's new name on the demo hub")
@@ -1453,6 +1453,259 @@ oldForm.panels = lit
 check(oldForm.kinds == [1, 3, 4], "with a panel it can also become a light one")
 oldForm.schedule.kind = 4
 check(oldForm.kinds == [3, 4] && oldForm.footer == TiltWords.lightTrigger(4), "once changed to light, sunrise is no longer offered back")
+
+// ---- joining a Tilt Hub gives its controllers (#300): Hub access, the hub's Join for each controller, the welcome
+check(HubApi.letIn(cid: "bb", owner: true, access: .only(["c1"])) == "/api/approve?cid=bb&ok=1&owner=1&all=1", "let in as an Owner: every room, the ids ignored")
+check(HubApi.letIn(cid: "bb", owner: false, access: .all) == "/api/approve?cid=bb&ok=1&owner=0&all=1", "let in as a Guest with every room")
+check(HubApi.letIn(cid: "bb", owner: false, access: .only(["c1", "c2"])) == "/api/approve?cid=bb&ok=1&owner=0&ids=c1,c2", "let in as a Guest with two rooms")
+check(HubApi.decline(cid: "bb") == "/api/approve?cid=bb&ok=0&owner=0", "decline")
+check(HubApi.access(cid: "bb", .only(["c1"])) == "/api/access?cid=bb&ids=c1" && HubApi.access(cid: "bb", .all) == "/api/access?cid=bb&all=1", "change a Guest's rooms")
+check(HubApi.join(controller: "c1", pub: "a+b/c=") == "/api/join?id=c1&pub=a%2Bb%2Fc%3D", "join one controller through the hub: the key percent-encoded")
+check(HubApi.have(controller: "c1", cid: "0011") == "/api/have?id=c1&cid=0011", "tell the hub which key is this phone's")
+let pkOld = try? JSONDecoder().decode(PhoneKey.self, from: Data(#"{"cid":"a","name":"A","owner":0,"me":0,"wait":0,"code":""}"#.utf8))
+let pkNew = try? JSONDecoder().decode(PhoneKey.self, from: Data(#"{"cid":"a","name":"A","owner":0,"me":0,"wait":0,"code":"","all":0,"ids":["c1"]}"#.utf8))
+check(pkOld?.all == nil && pkOld?.access == .all && pkNew?.access == .only(["c1"]), "PhoneKey: an older hub (no all, ids) reads as all; a newer one as said")
+check(HubAccess(all: 1, ids: ["x"]) == .all && HubAccess(all: 0, ids: nil) == .only([]), "Hub access from the list")
+let oldRecord = try? JSONDecoder().decode(ControllerRecord.self, from: Data(#"{"id":"c1","name":"Den","host":"h/c/c1","cid":"01","owner":false}"#.utf8))
+check(oldRecord?.id == "c1" && oldRecord?.viaHub == nil, "a ControllerRecord saved by an older build opens (no viaHub)")
+var viaRecord = ControllerRecord(id: "c1", name: "Den", host: "h/c/c1", cid: "01", owner: false); viaRecord.viaHub = true
+check((try? JSONDecoder().decode(ControllerRecord.self, from: JSONEncoder().encode(viaRecord)))?.viaHub == true, "viaHub is kept")
+
+/// A Tilt Hub with controllers behind it: /api/info lists them, /api/join runs each one's half of Pairing
+/// (PairingSide), as hub_people.h hubJoin does with the controller. `why`: a controller that does not let in, and why.
+final class ScriptedHub: @unchecked Sendable {
+    let lock = NSLock()
+    var ids: [String], sides: [String: PairingSide] = [:], why: [String: String] = [:], log: [String] = []
+    var badCheck: Set<String> = []
+    init(_ ids: [String]) { self.ids = ids }
+    func info() -> HubInfo {
+        lock.lock(); defer { lock.unlock() }
+        let c = ids.map { #"{"id":"\#($0)","name":"Room \#($0)","fw":"2.3.0","key":2,"seenS":1,"pct":80,"low":0,"rssi":-60,"lqi":3,"ota":0,"otaPct":0,"own":1}"# }
+        return try! JSONDecoder().decode(HubInfo.self, from: Data((#"{"ok":1,"fw":"0.3.21","up":9,"ip":"10.0.0.2","wifi":-50,"ch":15,"c":["# + c.joined(separator: ",") + #"],"new":[]}"#).utf8))
+    }
+    func answer(_ c: String) -> String {
+        lock.lock(); defer { lock.unlock() }
+        log.append(c)
+        let q = Dictionary(uniqueKeysWithValues: (c.split(separator: "?").dropFirst().first ?? "").split(separator: "&").map { kv in
+            let p = kv.split(separator: "=", maxSplits: 1).map(String.init); return (p[0], (p.count > 1 ? p[1] : "").removingPercentEncoding ?? "") })
+        guard cmdPath(c) == "/api/join", let id = q["id"] else { return #"{"ok":1}"# }
+        if let w = why[id] { return #"{"ok":0,"err":"no","why":"\#(w)"}"# }
+        let side = PairingSide(extra: ["owner": 0, "wait": 0, "topic": "t-\(id)"], badCheck: badCheck.contains(id))
+        sides[id] = side
+        let (_, d) = side.answer(try! JSONSerialization.data(withJSONObject: ["pub": q["pub"] ?? "", "name": "Sam"]))
+        return String(decoding: d, as: UTF8.self)
+    }
+    var client: HubClient { HubClient(transport: ScriptedDevice(name: "hub", log: Recorder(), address: "10.0.0.2/hub") { self.answer($0) }) }
+    func sent(_ prefix: String) -> Int { lock.lock(); defer { lock.unlock() }; return log.filter { $0.hasPrefix(prefix) }.count }
+}
+func joinedRooms(_ s: HubRooms.Sync) -> [String: Paired] {
+    var out: [String: Paired] = [:]
+    for (id, r) in s.rooms { if case let .joined(h, host, p) = r, h.id == id, host == "10.0.0.2/c/\(id)" { out[id] = p } }
+    return out
+}
+func record(_ id: String, _ p: Paired) -> ControllerRecord { ControllerRecord(id: id, name: id, host: "10.0.0.2/c/\(id)", cid: p.cid.hex, owner: p.owner) }
+
+// An Owner holding nothing: all 3, each with the key that controller made (it opens a frame the controller sealed).
+let sh = ScriptedHub(["c1", "c2", "c3"])
+let s3 = await HubRooms.sync(hub: sh.client, info: sh.info(), held: [], hubHost: "10.0.0.2", owner: true, phoneName: "Sam")
+let j3 = joinedRooms(s3)
+check(j3.count == 3 && s3.told.isEmpty, "an Owner holding nothing: 3 joined")
+var opens = true
+for (id, p) in j3 {
+    let ck = SymmetricKey(data: sh.sides[id]!.key)
+    let (pkt, _) = try Frame.seal("/api/s", key: ck, cid: p.cid, boot: Data([1, 2, 3, 4]), counter: 1)
+    let box = try AES.GCM.SealedBox(nonce: AES.GCM.Nonce(data: pkt.dropFirst(8).prefix(12)), ciphertext: pkt.dropFirst(20).dropLast(16), tag: pkt.suffix(16))
+    opens = opens && (try? AES.GCM.open(box, using: p.key, authenticating: Data("blinds-v1".utf8) + p.cid)) == Data("/api/s".utf8) && p.topic == "t-\(id)" && !p.waiting
+}
+check(opens, "each key opens a frame its controller sealed; in, not waiting")
+// A Guest limited to one: the hub lists one.
+let sg = ScriptedHub(["c2"])
+check(joinedRooms(await HubRooms.sync(hub: sg.client, info: sg.info(), held: [], hubHost: "10.0.0.2", owner: false, phoneName: "Sam")).keys.sorted() == ["c2"], "a Guest limited to 1: 1 joined")
+// One asleep: 2 joined, 1 asleep; the next sync with it awake gets the third. A controller added later comes the same way.
+let sa = ScriptedHub(["c1", "c2", "c3"]); sa.why["c3"] = "asleep"
+let sa1 = await HubRooms.sync(hub: sa.client, info: sa.info(), held: [], hubHost: "10.0.0.2", owner: false, phoneName: "Sam")
+var gotAsleep = false; if case .asleep("Room c3") = sa1.rooms["c3"] { gotAsleep = true }
+check(joinedRooms(sa1).count == 2 && gotAsleep, "one asleep: 2 joined, 1 asleep")
+let held2 = joinedRooms(sa1).map { record($0.key, $0.value) }
+sa.why = [:]
+let sa2 = await HubRooms.sync(hub: sa.client, info: sa.info(), held: held2, hubHost: "10.0.0.2", owner: false, phoneName: "Sam")
+check(joinedRooms(sa2).keys.sorted() == ["c3"] && sa.sent("/api/join") == 4, "awake: the third joined, the two held not joined again")
+sa.ids.append("c4")
+let sa3 = await HubRooms.sync(hub: sa.client, info: sa.info(), held: held2 + joinedRooms(sa2).map { record($0.key, $0.value) }, hubHost: "10.0.0.2", owner: false, phoneName: "Sam")
+check(joinedRooms(sa3).keys.sorted() == ["c4"], "a controller added to the hub's list later: joined on the next sync")
+// An Owner's key the hub did not make: one /api/have, and it is told; a viaHub one is not told again; a waiting request does not count.
+let so = ScriptedHub(["c1", "c2"])
+var waitingRec = ControllerRecord(id: "c2", name: "c2", host: "x", cid: "02", owner: false); waitingRec.waiting = true
+let soS = await HubRooms.sync(hub: so.client, info: so.info(), held: [ControllerRecord(id: "c1", name: "c1", host: "x", cid: "0a", owner: true), waitingRec], hubHost: "10.0.0.2", owner: true, phoneName: "Sam")
+check(soS.told == ["c1"] && so.sent("/api/have?id=c1&cid=0a") == 1 && joinedRooms(soS).keys.sorted() == ["c2"], "an Owner's held key: /api/have once; a waiting request is replaced by a key from the hub")
+let soS2 = await HubRooms.sync(hub: so.client, info: so.info(), held: [viaRecord], hubHost: "10.0.0.2", owner: true, phoneName: "Sam")
+check(soS2.told.isEmpty && so.sent("/api/have") == 1, "a key the hub made (viaHub): not told again")
+check((await HubRooms.sync(hub: so.client, info: so.info(), held: [ControllerRecord(id: "c1", name: "c1", host: "x", cid: "0a", owner: false)], hubHost: "10.0.0.2", owner: false, phoneName: "Sam")).told.isEmpty,
+      "a Guest never tells the hub which key is whose")
+// Not kept: a check that does not match; why update and full; no hub at all.
+let sb = ScriptedHub(["c1", "c2", "c3"]); sb.badCheck = ["c1"]; sb.why = ["c2": "update", "c3": "full"]
+let sbS = await HubRooms.sync(hub: sb.client, info: sb.info(), held: [], hubHost: "10.0.0.2", owner: false, phoneName: "Sam")
+var bad = false, upd = false, isFull = false
+if case .refused(_, why: "check") = sbS.rooms["c1"] { bad = true }
+if case .needsUpdate("Room c2") = sbS.rooms["c2"] { upd = true }
+if case .refused(_, why: "full") = sbS.rooms["c3"] { isFull = true }
+check(joinedRooms(sbS).isEmpty && bad && upd && isFull, "a Pairing answer whose check does not match is not kept; update; full")
+check(sbS.rooms["c1"]?.gap == nil || sbS.rooms["c1"]?.gap?.why == .asleep, "a bad check shows as missing, to try again")
+check(sbS.rooms["c2"]?.gap == .init(name: "Room c2", why: .update) && sbS.rooms["c3"]?.gap == .init(name: "Room c3", why: .full), "the gaps say why")
+struct DeadHub: ControllerTransport { var host: String { "x" }; func move(to host: String) async {}; func call(_ c: String) async throws -> Data { throw URLError(.timedOut) } }
+var dead = false
+if case .asleep = await HubRooms.join(sb.info().c[0], hub: HubClient(transport: DeadHub()), hubHost: "x", phoneName: "Sam") { dead = true }
+check(dead, "the hub out of reach: asleep, tried again later")
+// The join goes on the slow channel of a real link.
+let slowSide = SealedSide(), slowSeen = Cell(0)
+let slowLink = Link(host: "h1", cid: fcid, key: fkey, send: { slowSide.send($0, $1, $2) }, slowSend: { slowSeen.value += 1; return slowSide.send($0, $1, $2) })
+let (jst, _) = try await HubClient(transport: slowLink).join(controller: "c1", body: Data(#"{"pub":"P","name":"Sam"}"#.utf8))
+check(jst == 200 && slowSeen.value == 1 && slowSide.log.last?.hasPrefix("h1 /api/join?id=c1&pub=P") == true, "a Join through the hub: sent on the slow channel")
+
+// What the Blinds page says (HubWelcome) and the empty card rule.
+let w0 = Date(timeIntervalSince1970: 1_800_000_000)
+check(HubWelcome.of(inHub: false, owner: false, listed: nil, held: [], gaps: [], welcomedAt: nil) == nil, "waiting (not in yet): nothing new")
+check(HubWelcome.of(inHub: true, owner: false, listed: nil, held: [], gaps: [], welcomedAt: nil) == .gettingBlinds, "just let in, the list not read yet: getting your blinds")
+check(HubWelcome.of(inHub: true, owner: false, listed: ["c1", "c2"], held: ["c1"], gaps: [], welcomedAt: nil) == .gettingBlinds, "rooms still coming: getting your blinds")
+check(HubWelcome.of(inHub: true, owner: false, listed: ["c1"], held: ["c1"], gaps: [], welcomedAt: nil, now: w0) == .youAreIn, "all in: you're in")
+check(HubWelcome.of(inHub: true, owner: false, listed: ["c1"], held: ["c1"], gaps: [], welcomedAt: w0, now: w0 + 5) == .youAreIn, "for a few seconds")
+check(HubWelcome.of(inHub: true, owner: false, listed: ["c1"], held: ["c1"], gaps: [], welcomedAt: w0, now: w0 + 60) == nil, "and never again")
+let gap = HubWelcome.Gap(name: "Den", why: .asleep)
+check(HubWelcome.of(inHub: true, owner: false, listed: ["c1", "c2"], held: ["c1"], gaps: [gap], welcomedAt: nil) == .missing([gap]), "one asleep: missing, with its name")
+check(HubWelcome.of(inHub: true, owner: false, listed: [], held: [], gaps: [], welcomedAt: nil) == .noBlindsYet, "a hub with no controllers: no blinds yet")
+check(HubWelcome.of(inHub: true, owner: true, listed: [], held: [], gaps: [], welcomedAt: nil) == nil && HubWelcome.of(inHub: true, owner: true, listed: nil, held: [], gaps: [], welcomedAt: nil) == nil,
+      "an Owner's empty hub, or not read yet: nothing (its Add card)")
+check(!HubWelcome.showsAddCard(inHub: true, owner: false, listed: nil) && !HubWelcome.showsAddCard(inHub: true, owner: false, listed: []) &&
+      !HubWelcome.showsAddCard(inHub: true, owner: true, listed: nil) && !HubWelcome.showsAddCard(inHub: true, owner: true, listed: ["c1"]),
+      "never the empty Add a New Device card while this phone is in a hub")
+check(HubWelcome.showsAddCard(inHub: false, owner: false, listed: nil) && HubWelcome.showsAddCard(inHub: true, owner: true, listed: []), "no hub, or an Owner's hub with no controllers: the card")
+check(TiltWords.welcome(.youAreIn) == ["You're in. These are the blinds on Tilt Hub."] && TiltWords.welcome(.gettingBlinds) == ["Getting your blinds…"] &&
+      TiltWords.welcome(.noBlindsYet) == ["No blinds on this Tilt Hub yet. Its owner adds them."], "the welcome's words")
+check(TiltWords.welcome(.missing([gap, .init(name: "Bed", why: .update), .init(name: "Hall", why: .full)])) ==
+      ["Den is asleep. It will appear when it wakes.", "Bed needs an update before it can be shared. Its owner updates it in Settings.", "Hall has no room for another phone. Its owner can remove one in its People list."],
+      "a line per missing room, saying why")
+check(TiltWords.hubRole(owner: true) == "An owner can use every room, change settings, run Setup, and let in or remove people." &&
+      TiltWords.hubRole(owner: false) == "A guest can open and close the blinds in the rooms you pick, and make or change scenes.", "the role lines")
+
+// HubWatch's keeper: rooms kept, keys told, the welcome once per hub, the hub's rooms dropped together.
+let wd = UserDefaults(suiteName: "tilt-tests-welcome")!; wd.removePersistentDomain(forName: "tilt-tests-welcome")
+let clock = Cell(w0)
+let keeper = await MainActor.run { HubRoomKeeper(defaults: wd, now: { clock.value }) }
+let kHub = ScriptedHub(["c1", "c2"]); kHub.why["c2"] = "asleep"
+let keptRooms = Cell<[ControllerRecord]>([]), dropped = Cell(0)
+let defaultHeld = await MainActor.run { keeper.held().map(\.id) }
+check(defaultHeld == TiltActions.records().map(\.id), "by default the rooms held are the app's published list")
+let addBefore = await MainActor.run {
+    keeper.attach(adopt: { h, host, p in keptRooms.value.append(ControllerRecord(adopting: h, host: host, paired: p)) }, drop: { dropped.value += 1 })
+    keeper.held = { keptRooms.value }
+    return keeper.showsAddCard && !keeper.inHub
+}
+check(addBefore, "not in a hub yet: the Add a New Device card")
+await keeper.run(hub: kHub.client, info: kHub.info(), hubId: "hubA", hubHost: "10.0.0.2", owner: false, phoneName: "Sam")
+var w1 = await MainActor.run { (keeper.welcome, keeper.listed, keptRooms.value.count) }
+check(w1.0 == .missing([.init(name: "Room c2", why: .asleep)]) && w1.1 == ["c1", "c2"] && w1.2 == 1, "c1 kept, c2 asleep: the card names it")
+check(await MainActor.run { keeper.inHub && !keeper.owner && !keeper.showsAddCard }, "in a hub as a Guest: never the Add card")
+kHub.why = [:]
+await keeper.run(hub: kHub.client, info: kHub.info(), hubId: "hubA", hubHost: "10.0.0.2", owner: false, phoneName: "Sam")
+w1 = await MainActor.run { (keeper.welcome, keeper.listed, keptRooms.value.count) }
+check(w1.0 == .youAreIn && w1.2 == 2 && wd.object(forKey: "hub.welcomed.hubA") as? Date == w0, "all in: you're in, the moment kept for this hub")
+clock.value = w0 + 30
+await keeper.run(hub: kHub.client, info: kHub.info(), hubId: "hubA", hubHost: "10.0.0.2", owner: false, phoneName: "Sam")
+check(await MainActor.run { keeper.welcome } == nil && kHub.sent("/api/join") == 3, "later: nothing, and nothing joined again")
+let quiet = await MainActor.run { (keeper.dropsQuietly(keptRooms.value[0]), keeper.dropsQuietly(ControllerRecord(id: "zz", name: "", host: "", cid: "", owner: false))) }
+check(!quiet.0 && !quiet.1, "a room the hub still lists, or one that did not come through it: not dropped quietly")
+kHub.ids = ["c2"]
+await keeper.run(hub: kHub.client, info: kHub.info(), hubId: "hubA", hubHost: "10.0.0.2", owner: false, phoneName: "Sam")
+check(await MainActor.run { keeper.dropsQuietly(keptRooms.value.first { $0.id == "c1" }!) }, "a room the hub no longer lists (unticked): dropped quietly")
+await MainActor.run { keeper.forgotten() }
+let cleared = await MainActor.run { keeper.listed == nil && keeper.welcome == nil && keeper.gaps.isEmpty }
+check(dropped.value == 1 && cleared, "the hub forgot this phone: its rooms go together")
+check(await MainActor.run { keeper.showsAddCard && !keeper.inHub }, "out of the hub: the Add card again")
+let emptyHub = ScriptedHub([])
+await keeper.run(hub: emptyHub.client, info: emptyHub.info(), hubId: "hubE", hubHost: "10.0.0.2", owner: true, phoneName: "Sam")
+check(await MainActor.run { keeper.showsAddCard && keeper.owner && keeper.welcome == nil }, "an Owner's hub with no controllers: the Add card, nothing else")
+await MainActor.run { keeper.reset() }
+let oHub = ScriptedHub(["c1"])
+await MainActor.run { keptRooms.value = [ControllerRecord(id: "c1", name: "c1", host: "x", cid: "0a", owner: true)] }
+await keeper.run(hub: oHub.client, info: oHub.info(), hubId: "hubB", hubHost: "10.0.0.2", owner: true, phoneName: "Sam")
+await keeper.run(hub: oHub.client, info: oHub.info(), hubId: "hubB", hubHost: "10.0.0.2", owner: true, phoneName: "Sam")
+check(wd.stringArray(forKey: "hub.told.hubB") == ["c1"] && oHub.sent("/api/have") == 1, "an Owner's key told to the hub once, and kept for that hub")
+check(keptRooms.value.map(\.id) == ["c1"] && oHub.sent("/api/join") == 0, "nothing joined for a held key")
+// The record a joined room is kept as: in, not waiting, viaHub; a waiting one keeps its code.
+let joinedRec = ControllerRecord(adopting: fakeHello("c9", boot: "", net: "thread"), host: "10.0.0.2/c/c9", paired: Paired(cid: Data([1, 2]), key: fkey, owner: false, topic: "t", viaHub: true))
+check(joinedRec.viaHub == true && joinedRec.waiting == nil && joinedRec.code == nil && joinedRec.topic == "t" && joinedRec.cid == "0102" && joinedRec.onHub, "a room from the hub: in, viaHub")
+let waitRec = ControllerRecord(adopting: fakeHello("c9", boot: "", net: nil), host: "h", paired: Paired(cid: Data([1]), key: fkey, owner: false, waiting: true))
+check(waitRec.waiting == true && waitRec.code?.count == 4 && waitRec.viaHub == nil && waitRec.topic == nil, "a request to join: waiting, its code, not viaHub")
+// Words for letting people in (the glossary's "let in").
+check([TiltWords.letIn, TiltWords.waitingToBeLetIn, TiltWords.howYouAreLetIn, TiltWords.noOwnerToLetIn, TiltWords.joinNoticeBody, TiltWords.sameCode, TiltWords.rooms, TiltWords.changeRole,
+       TiltWords.asksToJoin("Kim"), TiltWords.roomGone("Den")].allSatisfy { !$0.lowercased().contains("approv") && !$0.isEmpty }, "never \"approve\"")
+check(TiltWords.asksToJoin("Kim") == "Kim asks to join" && TiltWords.roomGone("Den").hasPrefix("Den is no longer on this iPhone"), "the names go in")
+check(TiltWords.controllerPeopleFooter(owner: true).hasSuffix("change their role.") && !TiltWords.controllerPeopleFooter(owner: false).contains("Swipe") &&
+      TiltWords.controllerPeopleFooter(owner: false).contains("ask to join the Tilt Hub"), "a controller's People footer: people join through the hub")
+check(TiltWords.hubPeopleFooter(owner: true).contains("role and rooms") && !TiltWords.hubPeopleFooter(owner: false).contains("Swipe"), "the hub's People footer")
+// The slow channel is the real one, with its own longer wait (an address that is not one fails before sending).
+check(await thrown { try await Secure.slowSend("not a host", "/x", nil) } == "That address is not valid.", "the slow channel sends as the normal one does")
+
+// The Let In sheet (HubLetIn).
+let members = sh.info().c
+let asker = PhoneKey(cid: "bb", name: "Kim", owner: 0, me: 0, wait: 1, code: "1234")
+var li = HubLetIn(person: asker, controllers: members)
+check(li.role == nil && !li.canGo && !li.changing && li.rooms.allSatisfy(\.ticked) && li.rooms.count == 3 && li.roleLine == nil, "a request: nothing picked, Let In off, every room ticked")
+li.role = .guest
+check(li.canGo && li.showsRooms && li.access == .all && li.roleLine == TiltWords.hubRole(owner: false), "a Guest: the rooms show, all ticked is all")
+li.rooms[0].ticked = false
+check(li.access == .only(["c2", "c3"]), "one unticked: the other two")
+for i in li.rooms.indices { li.rooms[i].ticked = false }
+check(!li.canGo, "none ticked: Let In off")
+li.role = .owner
+check(li.canGo && !li.showsRooms, "an Owner: no rooms to pick")
+let lhub = ScriptedHub([])
+try await li.go(on: lhub.client)
+li.role = .guest; li.rooms[1].ticked = true
+try await li.go(on: lhub.client)
+check(lhub.log == ["/api/approve?cid=bb&ok=1&owner=1&all=1", "/api/approve?cid=bb&ok=1&owner=0&ids=c2"], "Let In sends the role and the rooms in one command (\(lhub.log))")
+check(HubLetIn(person: asker, controllers: []).role == nil && { var e = HubLetIn(person: asker, controllers: []); e.role = .guest; return e.canGo && !e.showsRooms }(),
+      "a hub with no controllers yet: a Guest can still be let in")
+let guestIn = PhoneKey(cid: "cc", name: "Lee", owner: 0, me: 0, wait: 0, code: "", all: 0, ids: ["c1"])
+var ch = HubLetIn(person: guestIn, controllers: members)
+check(ch.changing && ch.role == .guest && ch.rooms.map(\.ticked) == [true, false, false], "someone in: their role and rooms as they are")
+let chub = ScriptedHub([])
+try await ch.go(on: chub.client)
+check(chub.log.isEmpty, "nothing changed: nothing sent")
+ch.rooms[1].ticked = true
+try await ch.go(on: chub.client)
+ch.role = .owner
+try await ch.go(on: chub.client)
+check(chub.log == ["/api/access?cid=cc&ids=c1,c2", "/api/makeowner?cid=cc&on=1"], "rooms changed: access; made an Owner: makeowner only (\(chub.log))")
+let ownerIn = PhoneKey(cid: "dd", name: "Max", owner: 1, me: 0, wait: 0, code: "", all: 1)
+var mk = HubLetIn(person: ownerIn, controllers: members); mk.role = .guest; mk.rooms[2].ticked = false
+let mhub = ScriptedHub([])
+try await mk.go(on: mhub.client)
+check(mhub.log == ["/api/makeowner?cid=dd&on=0", "/api/access?cid=dd&ids=c1,c2"], "an Owner made a Guest with fewer rooms: both")
+var none = HubLetIn(person: asker, controllers: members); try await none.go(on: mhub.client); none.role = nil
+check(mhub.log.count == 2, "nothing picked: nothing sent")
+
+// The demo hub answers the new commands.
+let demoHub = HubClient.make(host: Demo.host, cid: Data(), key: SymmetricKey(size: .bits256))
+await DemoHub.shared.addAsk(cid: "k1", name: "Kim", code: "1234")
+try await demoHub.letIn(cid: "k1", owner: false, access: .only([Demo.id]))
+let kim = (try await demoHub.people()).first { $0.cid == "k1" }
+check(kim?.wait == 0 && kim?.owner == 0 && kim?.access == .only([Demo.id]), "the demo hub: let in as a Guest with one room")
+try await demoHub.access(cid: "k1", .all)
+check((try await demoHub.people()).first { $0.cid == "k1" }?.access == .all, "the demo hub: rooms changed")
+try await demoHub.makeOwner(cid: "k1", true)
+check((try await demoHub.people()).first { $0.cid == "k1" }?.owner == 1, "the demo hub: made an Owner")
+let dRefused = [await thrown { try await demoHub.access(cid: "k1", .only(["x"])) }, await thrown { try await demoHub.access(cid: "zz", .all) },
+                await thrown { try await demoHub.makeOwner(cid: "zz", true) }]
+check(dRefused == ["An owner can use every room", "No such phone", "No such phone"], "the demo hub refuses as the hub does")
+let (djst, djd) = try await demoHub.join(controller: Demo.id, body: Data(#"{"pub":"P"}"#.utf8))
+check(djst == 409 && String(decoding: djd, as: UTF8.self).contains("access"), "the demo hub: its room is the demo room already")
+try await demoHub.have(controller: Demo.id, cid: "demo")
+await DemoHub.shared.addAsk(cid: "k2", name: "Jo", code: "4321")
+try await demoHub.decline(cid: "k2")
+let k2Gone = (try await demoHub.people()).contains { $0.cid == "k2" } == false
+let k1Declined = await thrown { try await demoHub.decline(cid: "k1") }
+check(k2Gone && k1Declined == "No such phone", "the demo hub: have, and decline only one that waits")
 
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

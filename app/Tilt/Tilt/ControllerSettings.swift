@@ -6,39 +6,31 @@ struct ControllerSettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let controller: Controller
-    @State private var cfg: ControllerConfig?
-    @State private var phones: [PhoneKey] = []
-    @State private var name = ""
+    @State private var page: ControllerSettingsModel
     @State private var removing: PhoneKey?
     @State private var review: JoinAsk?
     @State private var renaming: PhoneKey?
     @State private var newName = ""
     @State private var home: HomeSetup.Code?
-    @State private var opening = false             // asking for the code / Apple's add screen is open
     @State private var homeTask: Task<Void, Never>?
-    @State private var problem: String?
     @State private var confirmRemove = false
-    @State private var retried = false
     @AppStorage(Prefs.devMode) private var devMode = false
 
-    /// On a Tilt Hub the app reaches the controller through the hub ("<hub>/c/<id>"), and Apple Home sees its blinds there.
-    private var onHub: Bool { controller.record.onHub }
+    init(controller: Controller) { self.controller = controller; _page = State(initialValue: ControllerSettingsModel(controller: controller)) }
 
     var body: some View {
+        @Bindable var page = page
+        let cfg = page.cfg, problem = page.problem, phones = page.phones
         List {
             Group {
-            if !controller.record.owner { Section { Label("You can open and close these blinds. Only an owner can change settings.", systemImage: "lock") } }
+            if !page.owner { Section { Label("You can open and close these blinds. Only an owner can change settings.", systemImage: "lock") } }
             if controller.needsUpdate { Section { FirmwareNotice(controller: controller) } }
             if let cfg {
-              if controller.record.owner {       // settings, setup and Apple Home are the owners'
+              if page.owner {       // settings, setup and Apple Home are the owners'
                 Section {
-                    TextField("Name", text: $name).submitLabel(.done)
-                        .onChange(of: name) { let n = NameRule.limit(name, bytes: NameRule.controllerBytes); if n != name { name = n } }   // stops at what the controller keeps
-                        .onSubmit {
-                            let n = NameRule.fit(name, bytes: NameRule.controllerBytes)
-                            if n.isEmpty { name = cfg.name; return }                // an empty name is not sent
-                            name = n; change { try await $0.setName(n) }
-                        }
+                    TextField("Name", text: $page.name).submitLabel(.done)
+                        .onChange(of: page.name) { page.limitName() }   // stops at what the controller keeps
+                        .onSubmit { page.submitName() }
                     Picker("\u{201C}Close\u{201D} tilts the slats", selection: Binding(get: { cfg.closeUp }, set: { v in change { try await $0.setCloseUp(v == 1) } })) {
                         Text("Up").tag(1); Text("Down").tag(0)
                     }
@@ -50,16 +42,16 @@ struct ControllerSettingsView: View {
                     Text("Follow Each Other: when you turn one blind's wand by hand, the others go to the same tilt. A blind moved from the app or Apple Home moves alone.\n\nMove at the Same Time: off moves them one after another, which is quieter and easier on the battery.")
                 }
                 Section {
-                    if !onHub && (controller.state?.hk ?? 0) == 0 {
-                        Button { openHome() } label: { Label(opening ? "Opening Apple Home…" : "Add to Apple Home", systemImage: "homekit") }.disabled(opening)
+                    if page.offersAppleHome {
+                        Button { openHome() } label: { Label(page.opening ? "Opening Apple Home…" : "Add to Apple Home", systemImage: "homekit") }.disabled(page.opening)
                     }
                     Toggle("Show each blind separately", isOn: Binding(get: { cfg.hksep == 1 }, set: { on in change { try await $0.setHomeSeparate(on) } }))
                 } header: { Text("Apple Home") } footer: {
-                    if onHub { Text("Apple Home sees these blinds through the Tilt Hub. Changing how they are shown can take a minute to appear in Home.") }
+                    if page.onHub { Text("Apple Home sees these blinds through the Tilt Hub. Changing how they are shown can take a minute to appear in Home.") }
                     else {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text((controller.state?.hk ?? 0) > 0 ? "Added to Apple Home. Changing how blinds are shown restarts the controller." : "Not added to Apple Home yet.")
-                            if (controller.state?.hk ?? 0) == 0 { Button("Show the code instead") { openHome(showCode: true) }.font(.footnote).disabled(opening) }
+                            Text(page.offersAppleHome ? "Not added to Apple Home yet." : "Added to Apple Home. Changing how blinds are shown restarts the controller.")
+                            if page.offersAppleHome { Button("Show the code instead") { openHome(showCode: true) }.font(.footnote).disabled(page.opening) }
                         }
                     }
                 }
@@ -70,36 +62,36 @@ struct ControllerSettingsView: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("\(p.name) wants to join").font(.body.weight(.medium))
                                 Text("Their iPhone shows the code \(p.code ?? "").").font(.footnote).foregroundStyle(.secondary)
-                                if controller.record.owner { Button("Review") { review = JoinAsk(controller: controller, phone: p) }.buttonStyle(.borderedProminent) }
+                                if page.owner { Button("Review") { review = JoinAsk(controller: controller, phone: p) }.buttonStyle(.borderedProminent) }
                             }
                         } else {
-                            Button { if p.me == 1 || controller.record.owner { newName = p.name; renaming = p } } label: {
+                            Button { if page.canRename(p) { newName = p.name; renaming = p } } label: {
                                 LabeledContent(p.name + (p.me == 1 ? " (this iPhone)" : ""), value: p.owner == 1 ? "Owner" : "Guest").contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)                // names in the normal text color, not as links
                             .swipeActions {
-                                if controller.record.owner && p.me == 0 {
+                                if page.canManage(p) {
                                     Button("Remove") { removing = p }.tint(Palette.danger)
-                                    Button(p.owner == 1 ? "Make Guest" : "Make Owner") { setRole(p, owner: p.owner != 1) }.tint(Palette.accent)
+                                    Button(p.owner == 1 ? "Make Guest" : "Make Owner") { Task { await page.setRole(p, owner: p.owner != 1) } }.tint(Palette.accent)
                                 }
                             }
                             .confirmationDialog("Remove \(p.name)?", isPresented: Binding(get: { removing?.cid == p.cid }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
-                                Button("Remove", role: .destructive) { revoke(p) }
+                                Button("Remove", role: .destructive) { Task { await page.revoke(p) } }
                             } message: { Text("That iPhone will no longer control these blinds. It can ask to join again.") }
                         }
                     }
                 } header: { Text("People") } footer: {
-                    Text("Tap a name to change it. To add someone: on your home Wi-Fi, they open Tilt, tap Add, and ask to join. You approve it here." + (controller.record.owner ? " Swipe left on someone to remove them or change their role." : ""))
+                    Text(TiltWords.controllerPeopleFooter(owner: page.owner))
                 }
-              if controller.record.owner {
+              if page.owner {
                 Section {
                     ForEach(Array(cfg.b.enumerated()), id: \.offset) { i, b in
                         NavigationLink {
-                            BlindSettingsView(controller: controller, index: i, blind: b) { await load() }
+                            BlindSettingsView(controller: controller, index: i, blind: b) { await page.load() }
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(b.name)
-                                Text(blindNote(i, b)).font(.footnote).foregroundStyle(blindNeedsSetup(i) ? Palette.warning : .secondary)
+                                Text(page.blindNote(i, b)).font(.footnote).foregroundStyle(page.blindNeedsSetup(i) ? Palette.warning : .secondary)
                             }
                         }
                     }
@@ -107,7 +99,7 @@ struct ControllerSettingsView: View {
                     Text("One row per port on the controller. A blind moves once its setup is done: tap it, then Start Setup.")
                 }
               }
-                if devMode && developerBuild { Section {
+                if page.developerPage(devMode: devMode) { Section {
                     NavigationLink { DeveloperView(controller: controller) } label: { Label("Developer", systemImage: "chevron.left.forwardslash.chevron.right") }
                 } }
             } else if problem == nil {
@@ -119,14 +111,14 @@ struct ControllerSettingsView: View {
             Section {
                 Button("Remove from This iPhone", role: .destructive) { confirmRemove = true }
                     .confirmationDialog("Remove this controller from this iPhone?", isPresented: $confirmRemove, titleVisibility: .visible) {
-                        if controller.record.owner {
+                        if page.owner {
                             Button("Remove and Reset Controller", role: .destructive) { remove(reset: true) }
                             Button("Remove from This iPhone Only", role: .destructive) { remove(reset: false) }
                         } else {
                             Button("Remove", role: .destructive) { remove(reset: false) }
                         }
                     } message: {
-                        Text(controller.record.owner ? "Reset makes the controller forget every iPhone, so it can be added again as new. Schedules and blind setup are kept."
+                        Text(page.owner ? "Reset makes the controller forget every iPhone, so it can be added again as new. Schedules and blind setup are kept."
                                                      : "The blinds keep working. To use them here again you will need a new sharing code.")
                     }
             }
@@ -138,31 +130,64 @@ struct ControllerSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         // Not `.task`: that is canceled whenever the page is rebuilt (picking a room in the side-by-side layout does
         // that), and the canceled request used to be shown as an error with nothing else on the page.
-        .onAppear { Task { await load() } }
-        // Someone asked to join, or a request was answered (here or on the approve page): show it in People right away.
-        .onChange(of: controller.requests) { _, _ in Task { await load() } }
-        .onChange(of: controller.state?.asks) { _, _ in Task { await load() } }
-        .refreshable { await load() }
-        .sheet(item: $review, onDismiss: { Task { await load() } }) { a in JoinSheet(ask: a) { review = nil }.presentationDetents([.height(480)]) }
+        .onAppear { Task { await page.load() } }
+        // Someone asked to join, or a request was answered (here or on the let-in page): show it in People right away.
+        .onChange(of: controller.requests) { _, _ in Task { await page.load() } }
+        .onChange(of: controller.state?.asks) { _, _ in Task { await page.load() } }
+        .refreshable { await page.load() }
+        .sheet(item: $review, onDismiss: { Task { await page.load() } }) { a in JoinSheet(ask: a) { review = nil }.presentationDetents([.height(480)]) }
         .alert("Name", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { p in
             TextField("Name", text: $newName)
                 .onChange(of: newName) { let n = NameRule.limit(newName, bytes: NameRule.phoneBytes); if n != newName { newName = n } }   // stops at what the controller keeps
-            Button("Save") { rename(p) }
+            Button("Save") { Task { await page.rename(p, to: newName, model: model) } }
             Button("Cancel", role: .cancel) {}
         } message: { p in Text(p.me == 1 ? "What other people see for this iPhone." : "What this iPhone is called in the list.") }
-        .sheet(item: $home, onDismiss: { Task { await load() } }) { HomeSheet(info: $0).presentationDetents([.large]) }
+        .sheet(item: $home, onDismiss: { Task { await page.load() } }) { HomeSheet(info: $0).presentationDetents([.large]) }
         .onDisappear { homeTask?.cancel() }
     }
 
     private func remove(reset: Bool) {
-        Task {
-            if reset { try? await controller.client.revokeAll() }
-            model.remove(controller)                 // the Blinds tab goes back to the rooms by itself
-            dismiss()
-        }
+        Task { await page.remove(reset: reset, from: model); dismiss() }     // the Blinds tab goes back to the rooms by itself
     }
+    private func change(_ what: @escaping @Sendable (ControllerClient) async throws -> Void) { Task { await page.change(what) } }
+    /// Apple's add screen with the code filled in; the code itself only if that can't open (or `showCode`).
+    private func openHome(showCode: Bool = false) {
+        guard !page.opening else { return }
+        page.opening = true
+        homeTask = Task { home = await page.openHome(showCode: showCode) }
+    }
+}
 
-    private func blindNote(_ i: Int, _ b: ControllerConfig.Blind) -> String {
+/// A controller's settings page, apart from its layout: what it shows and what each control sends. Settings, setup,
+/// Apple Home and managing people are the owners'; a Guest sees the people and can rename only themself.
+@MainActor @Observable
+final class ControllerSettingsModel {
+    let controller: Controller
+    var cfg: ControllerConfig?
+    var phones: [PhoneKey] = []
+    var name = ""
+    var problem: String?
+    /// Asking for the Apple Home code, or Apple's add screen is open.
+    var opening = false
+    @ObservationIgnored private var retried = false
+    /// How long to wait before the one retry of a canceled read.
+    @ObservationIgnored var retryAfter = Duration.milliseconds(300)
+    init(controller: Controller) { self.controller = controller }
+
+    var owner: Bool { controller.record.owner }
+    /// On a Tilt Hub the app reaches the controller through the hub ("<hub>/c/<id>"), and Apple Home sees its blinds there.
+    var onHub: Bool { controller.record.onHub }
+    /// Add to Apple Home: only a controller not on a hub and not added yet.
+    var offersAppleHome: Bool { !onHub && (controller.state?.hk ?? 0) == 0 }
+    /// Rename someone: this iPhone, or anyone for an owner.
+    func canRename(_ p: PhoneKey) -> Bool { p.me == 1 || owner }
+    /// Remove, and Make Owner or Guest: an owner, on someone else.
+    func canManage(_ p: PhoneKey) -> Bool { owner && p.me == 0 }
+    /// The Developer page (owners in developer mode of a developer build): its readings, log and restart are the
+    /// controller's owner-only commands.
+    func developerPage(devMode: Bool, developer: Bool = developerBuild) -> Bool { owner && devMode && developer }
+
+    func blindNote(_ i: Int, _ b: ControllerConfig.Blind) -> String {
         let s = controller.state?.b[safe: i]
         if b.hid == 1 { return "Port \(i + 1) · hidden" }
         if let s, s.seen == 1, s.pres == 0 { return "Port \(i + 1) · nothing plugged in" }
@@ -170,8 +195,9 @@ struct ControllerSettingsView: View {
         return "Port \(i + 1)"
     }
     /// Plugged in (or not yet checked) and shown, but its open and closed positions are not marked.
-    private func blindNeedsSetup(_ i: Int) -> Bool { controller.state?.b[safe: i]?.needsSetup ?? false }
-    private func load() async {
+    func blindNeedsSetup(_ i: Int) -> Bool { controller.state?.b[safe: i]?.needsSetup ?? false }
+
+    func load() async {
         do {
             let c = try await controller.client.config()
             cfg = c; name = c.name; problem = nil
@@ -180,49 +206,64 @@ struct ControllerSettingsView: View {
         } catch {
             // A request that was canceled is not a fault: try once more instead of showing "canceled".
             let canceled = error is CancellationError || (error as? URLError)?.code == .cancelled
-            if canceled { if !retried { retried = true; try? await Task.sleep(for: .milliseconds(300)); await load() } }
+            if canceled { if !retried { retried = true; try? await Task.sleep(for: retryAfter); await load() } }
             else { problem = error.localizedDescription }
         }
         retried = false
     }
+    /// The name field stops at what the controller keeps.
+    func limitName() { let n = NameRule.limit(name, bytes: NameRule.controllerBytes); if n != name { name = n } }
+    /// Done on the name: an empty name is not sent.
+    func submitName() {
+        let n = NameRule.fit(name, bytes: NameRule.controllerBytes)
+        if n.isEmpty { name = cfg?.name ?? ""; return }
+        name = n
+        Task { await change { try await $0.setName(n) } }
+    }
     /// Change a setting on the controller, then read the settings again.
-    private func change(_ what: @escaping (ControllerClient) async throws -> Void) {
-        Task {
-            do { try await what(controller.client); await load() } catch { problem = error.localizedDescription }
-        }
+    func change(_ what: @Sendable (ControllerClient) async throws -> Void) async {
+        do { try await what(controller.client); await load() } catch { problem = error.localizedDescription }
     }
-    private func setRole(_ p: PhoneKey, owner: Bool) {
-        Task { do { try await controller.client.makeOwner(cid: p.cid, owner); await load() } catch { problem = error.localizedDescription } }
+    func setRole(_ p: PhoneKey, owner: Bool) async {
+        do { try await controller.client.makeOwner(cid: p.cid, owner); await load() } catch { problem = error.localizedDescription }
     }
-    private func rename(_ p: PhoneKey) {
+    /// This iPhone's own name changes everywhere (every controller and the Tilt Hub).
+    func rename(_ p: PhoneKey, to newName: String, model: AppModel) async {
         let n = NameRule.fit(newName.trimmingCharacters(in: .whitespaces), bytes: NameRule.phoneBytes)
         guard !n.isEmpty else { return }
-        if p.me == 1 { model.rename(to: n) }             // this iPhone: everywhere (every controller and the Tilt Hub)
-        Task { do { try await controller.client.rename(cid: p.cid, to: n); await load() } catch { problem = error.localizedDescription } }
+        if p.me == 1 { model.rename(to: n) }
+        do { try await controller.client.rename(cid: p.cid, to: n); await load() } catch { problem = error.localizedDescription }
     }
-    private func revoke(_ p: PhoneKey) {
-        Task {
-            do {
-                let proof = try await controller.client.revoke(cid: p.cid)
-                await Cloud.postGone(cid: p.cid, proof: proof)        // so that phone drops these blinds even away from home
-                await load()
-            } catch { problem = error.localizedDescription }
-        }
+    func revoke(_ p: PhoneKey) async {
+        do {
+            let proof = try await controller.client.revoke(cid: p.cid)
+            await Cloud.postGone(cid: p.cid, proof: proof)        // so that phone drops these blinds even away from home
+            await load()
+        } catch { problem = error.localizedDescription }
     }
-    /// Apple's add screen with the code filled in; the code itself only if that can't open (or `showCode`).
-    private func openHome(showCode: Bool = false) {
-        guard !opening else { return }
+    /// Off this iPhone; `reset` (owners) also makes the controller forget every iPhone.
+    func remove(reset: Bool, from model: AppModel) async {
+        if reset, owner { try? await controller.client.revokeAll() }
+        model.remove(controller)
+    }
+    /// Apple's add screen with the code filled in (`start`: HomeSetup.start). Returns the code to show: when that
+    /// screen could not open, or when `showCode` asks for it.
+    func openHome(showCode: Bool, start: (String, Bool, () async throws -> HomeSetup.Code) async throws -> HomeSetup.Code? = HomeSetup.start) async -> HomeSetup.Code? {
         opening = true; problem = nil
-        homeTask = Task {
-            defer { opening = false }
-            do {
-                home = try await HomeSetup.start(name: controller.state?.name ?? controller.record.name, showCode: showCode) {
-                    let h = try await controller.client.homeSetupCode()
-                    return HomeSetup.Code(code: h.code, qr: h.qr)
-                }
-                if home == nil { await load() }
-            } catch { if !Task.isCancelled { problem = error.localizedDescription } }   // the page was closed: nothing to say
+        defer { opening = false }
+        do {
+            let home = try await start(controller.state?.name ?? controller.record.name, showCode) { try await self.homeCode() }
+            if home == nil { await load() }
+            return home
+        } catch {
+            if !Task.isCancelled { problem = error.localizedDescription }    // the page was closed: nothing to say
+            return nil
         }
+    }
+    /// The controller's Apple Home code.
+    func homeCode() async throws -> HomeSetup.Code {
+        let h = try await controller.client.homeSetupCode()
+        return HomeSetup.Code(code: h.code, qr: h.qr)
     }
 }
 

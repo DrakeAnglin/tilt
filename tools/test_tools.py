@@ -11,6 +11,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '../hardware/pcb'))
+import app_listing  # noqa: E402
 import bambu  # noqa: E402
 import bambu_project  # noqa: E402
 import check_docs  # noqa: E402
@@ -1012,17 +1013,12 @@ class FakeController:
             body = json.loads(data)
             self.bodies.append(body)
             cpub = base64.b64decode(body['pub'])
-            salt = None
-            if 'inv' in body:
-                salt = bytes.fromhex('00112233')
-                if body['inv'] != 'INV1' or body['mac'] != hmac.new(salt, cpub, hashlib.sha256).hexdigest():
-                    return 403, b'bad invite'
             dpub = self.priv.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
             shared = self.priv.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), cpub))
-            self.key = link_vectors.derive_key(shared, salt, cpub, dpub)
+            self.key = link_vectors.derive_key(shared, None, cpub, dpub)
             check = hmac.new(self.key, b'confirm', hashlib.sha256).hexdigest()[:16]
             r = {'pub': base64.b64encode(dpub).decode(), 'cid': self.cid.hex(), 'check': '0' * 16 if self.wrong_check else check,
-                 'owner': path == '/x/pair' and 'inv' not in body}
+                 'owner': path == '/x/pair'}
             if path == '/x/ask':
                 r.update(wait=1, code='4821')
             return 200, json.dumps(r).encode()
@@ -1047,7 +1043,7 @@ class FakeController:
 
 @unittest.skipUnless(blinds_client, "needs the 'cryptography' package")
 class BlindsClientTalks(unittest.TestCase):
-    """blinds_client.py against a fake controller: pairing, asking, joining, sealed commands and the command line."""
+    """blinds_client.py against a fake controller: pairing, asking, sealed commands and the command line."""
 
     def setUp(self):
         import shutil
@@ -1091,14 +1087,6 @@ class BlindsClientTalks(unittest.TestCase):
         said = self.quietly(blinds_client.main, ['ask', 'Den'])
         self.assertEqual(said, 'asked to join as Den: an owner lets it in (code 4821)\n')
         self.assertEqual(self.c.paths, ['/x/ask'])
-
-    def test_join_sends_the_invite_and_a_mac_the_controller_accepts(self):
-        self.assertEqual(self.quietly(blinds_client.main, ['join', 'INV1', '00112233', 'Guest']), 'paired as Guest\n')
-        self.assertEqual(self.c.bodies[0]['inv'], 'INV1')
-        self.assertEqual(blinds_client.load()['mac']['key'], self.c.key.hex())    # the salted key, on both ends
-        with self.assertRaises(SystemExit) as e:
-            blinds_client.main(['join', 'INV1', 'ffffffff'])
-        self.assertIn('403 bad invite', str(e.exception))
 
     def test_call_opens_the_answer(self):
         self.quietly(blinds_client.pair, 'Mac')
@@ -1154,7 +1142,7 @@ class BlindsClientTalks(unittest.TestCase):
             blinds_client.main(['get', '/api/s'])
         self.assertEqual(str(e.exception), 'refused: 500 busy')
         for args, said in [(['--ip'], '--ip needs a value'), (['get'], 'usage: blinds_client.py get'),
-                           (['join', 'x'], 'usage: blinds_client.py join'), (['fly'], 'unknown command "fly"')]:
+                           (['join', 'x'], 'unknown command "join"'), (['fly'], 'unknown command "fly"')]:
             with self.assertRaises(SystemExit) as e:
                 blinds_client.main(args)
             self.assertIn(said, str(e.exception))
@@ -2329,10 +2317,181 @@ class CoverageGate(unittest.TestCase):
         self.assertEqual(cov.get(6), 0, cov)
         self.assertEqual(cov.get(9), 0, cov)
 
+    def test_an_empty_record_puts_the_file_in_with_no_lines(self):
+        self.assertEqual(self.G.parse_lcov('SF:tools/c.py\nend_of_record\n'), {'tools/c.py': {}})
+
+    def test_an_empty_record_never_removes_lines(self):
+        full, empty = lcov('tools/c.py', {1: 1, 2: 0}), 'SF:tools/c.py\nend_of_record\n'
+        self.assertEqual(self.G.parse_lcov(full + empty), {'tools/c.py': {1: 1, 2: 0}})
+        self.assertEqual(self.G.parse_lcov(empty + full), {'tools/c.py': {1: 1, 2: 0}})
+
+    def test_a_compiled_file_with_no_function_is_no_code(self):
+        path = 'firmware/blinds_matter/main/key.h'
+        text = '#pragma once\n#include <stdint.h>\nstatic const uint8_t KEY[3] = {\n  1, 2, 3,\n};\n'
+        cov = self.G.parse_lcov('SF:%s\nend_of_record\n' % path)
+        r = self.G.measure('controller', {path: text}, cov, self.G.diff_lines(added(path, 1, 5)), floor=100)
+        self.assertTrue(r['ok'], r)
+        self.assertEqual(r['files'], [(path, 0, 0)])
+        self.assertEqual((r['changed_total'], r['uncovered']), (0, []))
+
+    def test_the_compiler_list_gives_the_repo_files_it_read(self):
+        root = os.path.realpath(tempfile.mkdtemp())
+        text = ('prog: \\\n  /usr/include/stdio.h \\\n  ../main/my\\ key.h t.cpp \\\n'
+                '  %s/main/config.h\n' % root)
+        got = self.G.compiled_files(text, os.path.join(root, 'test'), root)
+        self.assertEqual(got, [os.path.join(root, 'main/config.h'), os.path.join(root, 'main/my key.h'),
+                               os.path.join(root, 'test/t.cpp')])
+
+    def test_a_compiled_data_only_header_gets_an_empty_record(self):
+        # Clang's coverage writes no record for a file with no function; the c++ stand-in's list of what each test
+        # program read gives it an empty one, so it counts as no code, and a file nothing includes stays uncovered.
+        import shutil, subprocess
+        llvm_cov = shutil.which('llvm-cov') or (subprocess.run(['xcrun', '-f', 'llvm-cov'], capture_output=True).returncode == 0
+                                                if shutil.which('xcrun') else None) or __import__('glob').glob('/usr/bin/llvm-cov-*')
+        if not shutil.which('clang++') or not llvm_cov:
+            self.skipTest('needs clang++ and llvm-cov (CI has both)')
+        # Inside the repo: the gate makes empty records only for the repo's own files.
+        with tempfile.TemporaryDirectory(dir=HERE, prefix='.coverage-run-') as tmp:
+            tmp = os.path.realpath(tmp)
+            rel = os.path.relpath(tmp, os.path.realpath(self.G.ROOT))
+            files = {'data.h': '#pragma once\nstatic const int TABLE[3] = {\n  1, 2, 3,\n};\n',
+                     'fx.h': '#pragma once\ninline int unused(int x) {\n  return x * 2;\n}\n',
+                     'third.h': '#pragma once\nstatic const int NONE = 1;\n',
+                     'one.cpp': 'int one() { return 1; }\n',
+                     't.cpp': '#include <cstdio>\n#include "data.h"\n#include "fx.h"\n'
+                              'int main() { std::printf("%d passed, 0 failed\\n", TABLE[0]); }\n'}
+            for name, text in files.items():
+                with open(os.path.join(tmp, name), 'w') as f:
+                    f.write(text)
+            script = os.path.join(tmp, 'tests.sh')
+            with open(script, 'w') as f:
+                f.write('#!/bin/sh\nset -e\ncd "%s"\nOUT=$(mktemp -d)\n'
+                        "printf '#include <cstdio>\\n' | c++ -x c++ -fsyntax-only -\n"
+                        'c++ -std=c++17 -c -o "$OUT/one.o" one.cpp\n'
+                        'c++ -std=c++17 -o "$OUT/t" t.cpp\n"$OUT/t"\nrm -rf "$OUT"\n' % tmp)
+            os.chmod(script, 0o755)
+            out = os.path.join(tmp, 'out')
+            r = subprocess.run([os.path.join(HERE, 'coverage.sh'), 'firmware', out], capture_output=True, text=True,
+                               env=dict(os.environ, TILT_COVERAGE_TESTS=script))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            lists = os.listdir(os.path.join(out, 'firmware.work', 'deps'))
+            self.assertEqual(len(lists), 1, lists)
+            self.assertTrue(lists[0].startswith('t.'), lists)
+            with open(os.path.join(out, 'firmware.lcov')) as f:
+                cov = self.G.parse_lcov(f.read())
+        self.assertEqual(cov[rel + '/data.h'], {})
+        self.assertEqual(cov[rel + '/fx.h'].get(3), 0, cov[rel + '/fx.h'])
+        self.assertNotIn(rel + '/third.h', cov)
+
+    def llvm_tools(self):
+        """-> (clang++, llvm-profdata command) or a skip: what the fake xcodebuild needs to build with coverage."""
+        import glob, shutil, subprocess
+        if not shutil.which('clang++'):
+            self.skipTest('needs clang++ (CI has it)')
+        if shutil.which('xcrun') and subprocess.run(['xcrun', '-f', 'llvm-profdata'], capture_output=True).returncode == 0:
+            return 'xcrun llvm-profdata'
+        found = shutil.which('llvm-profdata') or (sorted(glob.glob('/usr/bin/llvm-profdata-*')) or [None])[-1]
+        if not found:
+            self.skipTest('needs llvm-profdata (CI has it)')
+        return found
+
+    def app_coverage(self, tmp, xcode_rc=None, swift_program=False):
+        """Runs tools/coverage.sh app with a stand-in test script in tmp. xcode_rc: the script also runs a fake
+        xcodebuild that builds fx.h's program with coverage into its derived data, then exits with xcode_rc.
+        -> (the run, {repo-relative path: {line: hits}}, the fake's arguments or None)."""
+        import subprocess
+        profdata = self.llvm_tools()
+        with open(os.path.join(tmp, 'fx.h'), 'w') as f:
+            f.write('#pragma once\ninline int used(int x) {\n  return x + 1;\n}\ninline int unused(int x) {\n'
+                    '  return x * 2;\n}\n')
+        with open(os.path.join(tmp, 'fx.cpp'), 'w') as f:
+            f.write('#include <cstdio>\n#include "fx.h"\nint main() { std::printf("used %d\\n", used(0)); }\n')
+        fake = os.path.join(tmp, 'fakebin')
+        os.makedirs(fake)
+        with open(os.path.join(fake, 'xcodebuild'), 'w') as f:
+            f.write('#!/bin/sh\necho "$@" >"%s/xcode.args"\nDD=""; PREV=""\n'
+                    'for A in "$@"; do [ "$PREV" = -derivedDataPath ] && DD=$A; PREV=$A; done\n'
+                    'APP="$DD/Build/Products/Debug-iphonesimulator/Tilt.app"\n'
+                    'mkdir -p "$APP" "$DD/Build/ProfileData/0A1B"\n'
+                    'clang++ -std=c++17 -fprofile-instr-generate -fcoverage-mapping -O0 -o "$APP/Tilt" "%s/fx.cpp"\n'
+                    'LLVM_PROFILE_FILE="$DD/run.profraw" "$APP/Tilt"\n'
+                    '%s merge -sparse -o "$DD/Build/ProfileData/0A1B/Coverage.profdata" "$DD/run.profraw"\n'
+                    "echo \"Test Case '-[TiltTests.FxTests testUsed]' passed (0.001 seconds).\"\n"
+                    'exit %d\n' % (tmp, tmp, profdata, xcode_rc or 0))
+        os.chmod(os.path.join(fake, 'xcodebuild'), 0o755)
+        script = os.path.join(tmp, 'tests.sh')
+        with open(script, 'w') as f:
+            f.write('#!/bin/sh\nset -e\ncd "%s"\nOUT=$(mktemp -d)\n' % tmp)
+            if swift_program:
+                with open(os.path.join(tmp, 'main.swift'), 'w') as m:
+                    m.write('print("1 passed, 0 failed")\n')
+                f.write('swiftc -o "$OUT/prog" main.swift\n"$OUT/prog"\n')
+            if xcode_rc is not None:
+                f.write('xcodebuild test -scheme Tilt -derivedDataPath "$OUT/xcode"\n')
+            f.write('rm -rf "$OUT"\n')
+        os.chmod(script, 0o755)
+        out = os.path.join(tmp, 'out')
+        r = subprocess.run([os.path.join(HERE, 'coverage.sh'), 'app', out], capture_output=True, text=True,
+                           env=dict(os.environ, TILT_COVERAGE_TESTS=script, PATH=fake + os.pathsep + os.environ['PATH']))
+        cov = {}
+        if os.path.exists(os.path.join(out, 'app.lcov')):
+            with open(os.path.join(out, 'app.lcov')) as f:
+                cov = self.G.parse_lcov(f.read(), tmp)
+        args = os.path.join(tmp, 'xcode.args')
+        return r, cov, (open(args).read() if os.path.exists(args) else None)
+
+    def test_app_coverage_reads_the_xcode_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            r, cov, args = self.app_coverage(tmp, xcode_rc=0)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('-enableCodeCoverage YES', args)
+            self.assertGreater(cov['fx.h'][3], 0, cov)
+            self.assertEqual(cov['fx.h'].get(6), 0, cov)
+            with open(os.path.join(tmp, 'out', 'app.log')) as f:
+                self.assertEqual(self.G.test_counts(f.read()), (1, 0))
+
+    def test_app_coverage_fails_when_xcodebuild_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            r, cov, _ = self.app_coverage(tmp, xcode_rc=65)
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertGreater(cov['fx.h'][3], 0, cov)        # the counts of a failed run still count
+
+    def test_app_coverage_with_no_xcode_run(self):
+        import shutil
+        if not shutil.which('swiftc'):
+            self.skipTest('needs swiftc (the Mac has it)')
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            r, cov, args = self.app_coverage(tmp, swift_program=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIsNone(args)
+            self.assertEqual(list(cov), ['main.swift'])
+            self.assertFalse(os.path.exists(os.path.join(tmp, 'out', 'app.work', 'xcode')))
+
     def test_test_counts(self):
         self.assertEqual(self.G.test_counts('12 passed, 0 failed\nota: 12 passed, 0 failed\niPhone: 3 passed, 1 failed\n'), (27, 1))
         log = '....\n------\nRan 40 tests in 1.2s\n\nFAILED (failures=2, errors=1)\nRan 1 test in 0.1s\n\nOK\n'
         self.assertEqual(self.G.test_counts(log), (38, 3))
+
+    XCODE_LOG = ("Test Suite 'LaunchTests' started at 2026-11-27 10:00:00.000.\n"
+                 "Test Case '-[TiltTests.LaunchTests testDemo]' started.\n"
+                 "Test Case '-[TiltTests.LaunchTests testDemo]' passed (0.001 seconds).\n"
+                 "Test Case '-[TiltTests.LaunchTests testTestRun]' passed (0.002 seconds).\n"
+                 "Test Case '-[TiltTests.KeychainTests testSave]' passed (0.010 seconds).\n"
+                 "/x/KeychainTests.swift:9: error: -[TiltTests.KeychainTests testDelete] : XCTAssertNil failed\n"
+                 "Test Case '-[TiltTests.KeychainTests testDelete]' failed (0.020 seconds).\n"
+                 "\t Executed 4 tests, with 1 failure (0 unexpected) in 0.033 (0.040) seconds\n"
+                 "Test Suite 'All tests' failed at 2026-11-27 10:00:01.000.\n"
+                 "\t Executed 4 tests, with 1 failure (0 unexpected) in 0.033 (0.041) seconds\n")
+
+    def test_test_counts_one_per_xcode_test_case(self):
+        self.assertEqual(self.G.test_counts(self.XCODE_LOG), (3, 1))
+
+    def test_test_counts_adds_the_test_programs_and_xcode(self):
+        log = '12 passed, 0 failed\niPhone: 3 passed, 1 failed\n' + self.XCODE_LOG
+        self.assertEqual(self.G.test_counts(log), (18, 2))
 
     def results(self):
         r = self.run_gate(8)
@@ -2857,6 +3016,60 @@ class CoverageGateEdges(unittest.TestCase):
     def test_the_gate_as_a_script(self):
         r = run_script('coverage_gate.py', 'readme', '--check')
         self.assertEqual((r.returncode, r.stdout), (0, 'README coverage table: up to date\n'))
+
+
+class AppListingTest(unittest.TestCase):
+    """The App Store listing text in app/Tilt/listing/ (issue #307)."""
+    LIMITS = {'description.txt': 4000, 'promotional-text.txt': 170, 'keywords.txt': 100}
+
+    def folder(self, **texts):
+        root = tempfile.mkdtemp()
+        self.addCleanup(__import__('shutil').rmtree, root)
+        os.makedirs(os.path.join(root, 'app/Tilt/listing'))
+        files = {'description.txt': 'Tilt opens your blinds.', 'promotional-text.txt': 'Open your blinds.',
+                 'keywords.txt': 'blinds,tilt'}
+        files.update({k.replace('_', '-') + '.txt': v for k, v in texts.items()})
+        for name, text in files.items():
+            if text is not None:
+                with open(os.path.join(root, 'app/Tilt/listing', name), 'w') as f:
+                    f.write(text)
+        return root
+
+    def stops(self, root, *words):
+        with self.assertRaises(SystemExit) as e:
+            app_listing.texts(root)
+        for w in words:
+            self.assertIn(w, str(e.exception.code))
+
+    def test_the_real_texts_can_be_sent(self):
+        t = app_listing.texts(os.path.join(HERE, '..'))
+        self.assertEqual(sorted(t), ['description', 'keywords', 'promotionalText'])
+        for key, limit in [('description', 4000), ('promotionalText', 170), ('keywords', 100)]:
+            self.assertTrue(0 < len(t[key]) <= limit, key)
+        for fix in ['Guest', 'Tilt Hub', 'light or dark']:
+            self.assertIn(fix, t['description'])
+
+    def test_texts_are_read_and_stripped(self):
+        t = app_listing.texts(self.folder(description='  Tilt opens your blinds.\n\n'))
+        self.assertEqual(t, {'description': 'Tilt opens your blinds.', 'promotionalText': 'Open your blinds.',
+                             'keywords': 'blinds,tilt'})
+
+    def test_an_old_word_stops_it(self):
+        for old in ['as an Owner or a User', 'Follow sunrise and sunset', 'talks to it directly', 'set any angle']:
+            word = next(w for w, _ in app_listing.OLD_WORDS if w.lower() in old.lower())
+            self.stops(self.folder(description='Tilt. ' + old + '.'), 'description.txt', word)
+
+    def test_a_missing_or_empty_file_stops_it(self):
+        for name in self.LIMITS:
+            key = name[:-4].replace('-', '_')
+            self.stops(self.folder(**{key: None}), name, 'missing')
+            self.stops(self.folder(**{key: ' \n'}), name, 'empty')
+
+    def test_one_character_over_the_limit_stops_it(self):
+        for name, limit in self.LIMITS.items():
+            key = name[:-4].replace('-', '_')
+            app_listing.texts(self.folder(**{key: 'x' * limit}))
+            self.stops(self.folder(**{key: 'x' * (limit + 1)}), name, str(limit))
 
 
 if __name__ == '__main__':

@@ -172,11 +172,12 @@ extern const int routeCount;
 struct Caller {
   bool owner;                                    // the phone is an Owner (else a Guest)
   const uint8_t *id;                             // the phone's 8-byte id
+  bool hub;                                      // it is the Tilt Hub's own key (hubSlot()): it may send KEEPER commands
 };
 // nullptr: allowed. Otherwise the reason it is refused. Rules about the target (you cannot remove yourself, the last
 // owner stays) live in the handlers; who the caller is and what that lets them do is decided only here.
 const char *permit(const Route &rt, const std::string &query, const Caller &c) {
-  return permitQuery(rt.who, c.owner, query, hexOf(c.id, 8));   // the cid as the handler reads it (api.h arg)
+  return permitQuery(rt.who, c.owner, c.hub, query, hexOf(c.id, 8));   // the cid as the handler reads it (api.h arg)
 }
 // The answer is sealed bytes when the status is "200 OK", plain JSON otherwise.
 const char *secDo(const std::string &b, std::string &resp, httpd_req_t *r, bool *fromHub = nullptr) {
@@ -215,10 +216,10 @@ const char *secDo(const std::string &b, std::string &resp, httpd_req_t *r, bool 
   else {
     xSemaphoreTake(secMx, portMAX_DELAY);
     // Removed, or made a Guest, by a command that ran just before this one? Who the phone is now decides.
-    bool still, owner;
-    { KeysLock kl; still = keys[slot].used == 1 && !memcmp(keys[slot].id, p, 8); owner = keys[slot].role; }
+    bool still, owner, hub;
+    { KeysLock kl; still = keys[slot].used == 1 && !memcmp(keys[slot].id, p, 8); owner = keys[slot].role; hub = slot == hubSlot(); }
     if (!still) out = "{\"ok\":0,\"err\":\"not paired\"}";
-    else if (const char *why = permit(*rt, query, Caller{owner, p})) out = std::string("{\"ok\":0,\"err\":\"") + why + "\"}";
+    else if (const char *why = permit(*rt, query, Caller{owner, p, hub})) out = std::string("{\"ok\":0,\"err\":\"") + why + "\"}";
     else {
       secClient = slot; secQuery = query.c_str(); secOut = &out;
       rt->fn(r);

@@ -1,6 +1,6 @@
 // The rule for keeping a new firmware on trial, shared by both firmwares, with no ESP-IDF in it, so it is tested on the
 // Mac (blinds_matter/test/ota_test.cpp, tilt_hub/test/hub_test.cpp). The controller (web.h trialTick) runs it with
-// Thread to the Tilt Hub as its link; the Tilt Hub (tilt_hub/main/hub_care.h careTask) with Wi-Fi and Apple Home as its
+// Thread to the Tilt Hub as its link; the Tilt Hub (tilt_hub/main/hub_care.h carePass) with Wi-Fi and Apple Home as its
 // link, and always as joined.
 #pragma once
 #include <cstdint>

@@ -95,14 +95,20 @@ using namespace chip::app::Clusters;
 // The parts, in order: each one uses what the ones before it hold (firmware/tilt_hub/README.md, "Code").
 #include "wire.h"                                // keptName, jq: names as the controller keeps them
 #include "hub_store.h"                           // what it keeps about each controller
-#include "hub_matter.h"                          // Apple Home (Matter)
-#include "hub_ctrl.h"                            // the link to the controllers
-#include "hub_alerts.h"                          // push alerts to the owners
-#include "hub_care.h"                            // backups, the care task, new controllers
-#include "hub_update.h"                          // firmware updates
 #include "hub_pair.h"                            // the hub's people
+#include "hub_alerts.h"                          // push alerts to the owners (and cloud.h: through iCloud)
+#include "hub_matter.h"                          // Apple Home (Matter)
+#include "hub_chip_matter.h"                     // and the Matter SDK's calls for it
+#include "hub_ctrl.h"                            // the link to the controllers
+#include "hub_care.h"                            // backups, the care task, new controllers
+#include "hub_chip_thread.h"                     // and OpenThread's calls for it
+#include "hub_chip_ble.h"                        // and the Bluetooth scan's
+#include "hub_update.h"                          // firmware updates
 #include "hub_api.h"                             // what the app asks the hub
 static void cloudTask(void *) { for (uint32_t w = 5000;; w = cloudPass()) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(w)); }
+static void moveTask(void *) { for (;;) movePass(portMAX_DELAY); }
+static void udpTask(void *) { for (;;) udpPass(); }
+static void careTask(void *) { careFirst(); for (uint32_t w = 5000;; w = carePass()) vTaskDelay(pdMS_TO_TICKS(w)); }
 
 // ---- Thread: the hub's own network, made once and kept
 static void threadBegin() {
@@ -242,21 +248,13 @@ extern "C" void app_main() {
   }
   pendMx = xSemaphoreCreateMutex();
   for (auto &p : pend) p.sem = xSemaphoreCreateBinary();
-  for (auto &k : ctrls) {
-    k.mx = xSemaphoreCreateMutex(); k.pct = -1; k.chg = -1; k.src = -1; k.sep = -1; k.own = -1;
-    for (auto &b : k.b) b.tilt = b.tgt = INT32_MIN;
-    for (int t = 0; t < PORTS; t++) { k.tileLift[t] = k.tileOp[t] = -1; k.tileLabel[t][0] = 0; }
-  }
+  for (auto &k : ctrls) { k.mx = xSemaphoreCreateMutex(); notHeardYet(k); }
   moves = xQueueCreate(8, sizeof(Move));
   loadCtrls();
   memosLoad();
   alertHubUpdate();
 
-  node::config_t nc;
-  strlcpy(nc.root_node.basic_information.node_label, "Tilt Hub", sizeof nc.root_node.basic_information.node_label);
-  gNode = node::create(&nc, attr_cb, nullptr);
-  endpoint::aggregator::config_t ac;
-  aggregator = endpoint::aggregator::create(gNode, &ac, ENDPOINT_FLAG_NONE, nullptr);
+  matterNodeMake();
 
   esp_openthread_platform_config_t ot = {
       .radio_config = {.radio_mode = RADIO_MODE_NATIVE},
@@ -265,26 +263,12 @@ extern "C" void app_main() {
   };
   set_openthread_platform_config(&ot);
   homeCodeBegin();
-  esp_err_t err = esp_matter::start(event_cb);
-  if (err != ESP_OK) ESP_LOGE(TAG, "Matter did not start: %d", err);
-  matterUp = err == ESP_OK;
+  matterUp = matterStart();
   // Wi-Fi and Thread share the one radio: let them take turns from the start, before Wi-Fi has found the router
   // (with Thread listening all the time and no sharing, Wi-Fi saw no network at all).
   esp_err_t cx = esp_coex_wifi_i154_enable();
   ESP_LOGI(TAG, "radio sharing on: %s", esp_err_to_name(cx));
-  // The tiles Home already knows, at the same endpoints as before (only possible once Matter has started: it reads
-  // which endpoint numbers are taken).
-  chip::DeviceLayer::PlatformMgr().ScheduleWork([](intptr_t) {
-    inHome = chip::Server::GetInstance().GetFabricTable().FabricCount() > 0;
-    xSemaphoreTake(stateMx, portMAX_DELAY);
-    for (int c = 0; c < MAX_CTRL; c++)
-      for (int p = 0; p < PORTS; p++) {
-        if (!ctrls[c].used || !ctrls[c].s.ep[p]) continue;
-        endpoint_t *e = makeTile(c, p, ctrls[c].s.ep[p], nullptr);
-        if (e) endpoint::enable(e); else { ESP_LOGW(TAG, "%s: tile %d could not come back", ctrls[c].s.id, ctrls[c].s.ep[p]); ctrls[c].s.ep[p] = 0; }
-      }
-    xSemaphoreGive(stateMx);
-  }, 0);
+  matterChip().onMatter(tilesBack, 0);          // the tiles Home already knows, at their old endpoints (hub_matter.h)
 
   // Bench: the home Wi-Fi from secrets.h the first time (Apple Home replaces it when it adds the hub).
   wifi_config_t w = {};

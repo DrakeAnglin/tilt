@@ -4,10 +4,12 @@
 //   OWNER  only an Owner
 //   GUEST  an Owner or a Guest (see the blinds and move them, see the people, make and change Scenes)
 //   SELF   an Owner, or a Guest when the command's "cid" is the Guest's own (renaming themself)
+//   KEEPER an Owner, or the Tilt Hub's own key (a Guest otherwise): it lets in, removes and changes the role of the
+//          phones it let into the hub (docs/adr/0008-the-tilt-hub-lets-people-in.md)
 #pragma once
 #include <string>
 
-enum Who { OWNER, GUEST, SELF };
+enum Who { OWNER, GUEST, SELF, KEEPER };
 
 #define TILT_ROUTES(R) \
   R("/api/s", hState, GUEST) R("/api/cfg", hCfg, GUEST) R("/api/go", hGo, GUEST) R("/api/stop", hStop, GUEST) \
@@ -18,7 +20,7 @@ enum Who { OWNER, GUEST, SELF };
   R("/api/sched", hSched, OWNER) R("/api/jog", hJog, OWNER) R("/api/angle", hAngle, OWNER) R("/api/mark", hMark, OWNER) \
   R("/api/reset", hReset, OWNER) R("/api/reboot", hReboot, OWNER) R("/api/awake", hAwake, OWNER) R("/api/keep", hKeep, OWNER) \
   R("/api/watch", hWatch, OWNER) R("/api/trace", hTrace, OWNER) R("/api/homeopen", hHomeOpen, OWNER) \
-  R("/api/revoke", hRevoke, OWNER) R("/api/approve", hApprove, OWNER) R("/api/makeowner", hMakeOwner, OWNER) \
+  R("/api/revoke", hRevoke, KEEPER) R("/api/approve", hApprove, KEEPER) R("/api/makeowner", hMakeOwner, KEEPER) \
   R("/api/otaopen", hOtaOpen, OWNER) R("/api/hubjoin", hHubJoin, OWNER) \
   R("/api/swapfw", hSwapFw, OWNER) R("/api/hubkey", hHubKey, OWNER) R("/api/hubnet", hHubNet, OWNER) \
   R("/api/factory", hFactory, OWNER) R("/api/restore", hRestore, OWNER) \

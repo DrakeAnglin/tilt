@@ -93,3 +93,19 @@ struct HandWatch {
     last = ang; still = since = now;
   }
 };
+
+// A Manual move, as the hub search wants to know it (hub_link.h hubSearchWake: a lost hub is looked for at once). The
+// same readings as above, with Follow on or off: a blind at rest read HAND_TILT or more away from where the controller
+// last left or read it has been turned by hand. No extra reads (CONTEXT.md: a Manual move shows at the next wake).
+struct HandSeen {
+  float ref[PORTS] = {NAN, NAN, NAN};
+  // A fresh reading of blind p at rest (tilt NAN: it cannot be moved). True once for a turn by hand.
+  bool reading(int p, float tilt) {
+    if (p < 0 || p >= PORTS) return false;
+    float was = ref[p];
+    ref[p] = tilt;
+    return !std::isnan(was) && !std::isnan(tilt) && fabsf(tilt - was) >= HandWatch::HAND_TILT;
+  }
+  void motorLeft(int p, float tilt) { if (p >= 0 && p < PORTS) ref[p] = tilt; }   // the motor put it there
+  void forget(int p) { if (p >= 0 && p < PORTS) ref[p] = NAN; }                   // new Marks: a new scale
+};

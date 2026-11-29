@@ -187,11 +187,13 @@ void motionBegin() {
     ledcWrite(P_IN2[i], 255);
     analogSetPinAttenuation(P_ANG[i], ADC_11db);
   }
-  pwmSaved = nvs.getUChar("pwm", 0);
+  pwmSaved = nvs.getUChar("pwm", 0);            // to the Ports' bits: schedBegin (storedInRange)
 }
 
 // ---- the watch and Follow: handwatch.h decides, the watch code below is its adapter
 HandWatch hand;
+HandSeen handSeen;                             // a Manual move seen, Follow on or off: a lost hub is looked for at once
+void hubSearchWake();                          // hub_link.h: the controller woke for its own reasons
 int sensorPort = -1;                           // the blind whose sensor the watch has switched on; -1 = none
 void watchTick(uint32_t now, int p);
 void watchSync(int p);
@@ -246,6 +248,7 @@ struct EspTilter : Tilter {
     strlcpy(bs[p].last, msg, sizeof bs[p].last);
     bs[p].target = NAN;
     hand.motorLeft(p, bs[p].tilt);               // the motor put it here: not a turn by hand
+    handSeen.motorLeft(p, bs[p].tilt);
   }
 };
 EspTilter tilters[PORTS] = {EspTilter(0), EspTilter(1), EspTilter(2)};
@@ -257,6 +260,7 @@ bool beginMove(int kind, int p) {             // leaves cur on port p
   if (sensorPort >= 0 && sensorPort != p) sensorOff(sensorPort);   // the move reads its own sensor: the watch ends
   sensorPort = -1;
   hand.motorStarted();
+  hubSearchWake();                             // any motor start (a Schedule, Follow, a command): a lost hub is looked for
   moveFresh(MVX, kind, p, millis());
   if (!others) { tracePort = p; traceN = 0; traceT0 = MVX.t0; traceLast = 0; traceTgt = NAN; }
   digitalWrite(P_EN[p], HIGH);
@@ -363,6 +367,7 @@ void cfgApply(const Settings &n) {
     if (!hit[p]) continue;
     if (bs[p].seen) noteAngle(p, bs[p].ang); else bs[p].tilt = NAN;    // not read yet: it stays "not seen"
     hand.forget(p);
+    handSeen.forget(p);
   }
   cfgSave();
 }
@@ -390,7 +395,9 @@ void motionTick() {
     if (now - lastIdle >= step && (follow || uiActive() || !bs[idlePort].seen)) {
       lastIdle = now;
       pulseRead(idlePort);
-      if (follow) hand.reading(idlePort, movable(idlePort) ? bs[idlePort].tilt : NAN, bs[idlePort].ang, bs[idlePort].blind, now);
+      float t = movable(idlePort) ? bs[idlePort].tilt : NAN;
+      if (follow) hand.reading(idlePort, t, bs[idlePort].ang, bs[idlePort].blind, now);
+      if (!bs[idlePort].blind && handSeen.reading(idlePort, t)) hubSearchWake();   // a Manual move seen
       idlePort = (idlePort + 1) % PORTS;
     }
     return;
@@ -416,7 +423,9 @@ void watchTick(uint32_t now, int p) {          // from motionTick, only while no
   if (now - last < 100) return;
   last = now;
   noteAngle(p, readAngle(p));
-  hand.reading(p, movable(p) ? bs[p].tilt : NAN, bs[p].ang, bs[p].blind, now);
+  float t = movable(p) ? bs[p].tilt : NAN;
+  hand.reading(p, t, bs[p].ang, bs[p].blind, now);
+  if (!bs[p].blind && handSeen.reading(p, t)) hubSearchWake();
 }
 // ---- turned by hand: with "blinds follow each other" on, a blind turned with its wand takes the others along
 // (ADR 0004). The idle look-round (motionTick) gives HandWatch each reading; it says when the hand is done.

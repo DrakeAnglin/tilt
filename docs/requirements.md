@@ -11,13 +11,13 @@ IDs are stable so issues, tests, and commits can reference them. **Must** = v1 r
 | F-2 | Must | One controller drives **up to 3 blinds**, each on its own | Run 3 motors at the same time on the bench |
 | F-3 | Must | Knows blind position from an **absolute angle sensor** (AS5600), so it is correct after power loss and after hand use | Cut power, turn the wand, power up: position is correct |
 | F-4 | Must | **Calibration**: per motor, set direction and both end limits; choose which end "Close" goes to (slats down or up) | Done from the setup app |
-| F-5 | Must | **Stall / jam detection** stops the motor within 250 ms and never strips the gearbox | Hold the rod by hand; motor stops, no damage |
+| F-5 | Must | **Stall / jam detection**: a rod that stops turning during a move has its motor braked within 5 s (two stall times). A rod that never starts turning is given the gear play wait first (the sensor is on the rod): up to 8 s, and once more if the controller tries the other direction. The gear train takes the motor's stall torque without damage. | Hold the rod by hand mid-move: the motor stops within 5 s, no damage. `testStall` in `test/controller_test.cpp` |
 | F-6 | Must | Motors are **unpowered when idle**; the self-locking worm holds the slats | Idle current per port ≈ 0 mA (driver + sensor asleep) |
 | F-7 | Should | Calibration stays valid with no re-homing (absolute sensor) | Drift < 2% after 500 cycles |
 | F-8 | Could | **Physical button** on the controller (pairing/reset) | — |
 | F-9 | Should | **Groups and scenes** (e.g. "living room blinds") | Through the ecosystem or the app |
 | F-10 | Should | **Schedules**: the Light trigger (when it gets dark or light, read from the solar panel), stored on the device so they work without the cloud. Time and sunrise/sunset automations are made in Apple Home or Alexa ([ADR 0007](adr/0007-automations-live-in-the-home.md)) | — |
-| F-12 | Must | **Manual use**: the wand still tilts the blind by hand; the position updates at the next wake | Turn the wand; the app shows the new angle |
+| F-12 | Must | **Manual use**: the wand still tilts the blind by hand; the position updates at the next wake | Turn the wand; the app shows the new tilt |
 
 ## Connectivity & integrations
 
@@ -71,7 +71,7 @@ IDs are stable so issues, tests, and commits can reference them. **Must** = v1 r
 |---|---|---|
 | E-1 | Must | **Cordless**: 18650 cell per controller, charged from any USB-C charger. No wall (AC) power on the boards. Target ≥ 2 months per charge with no sun; measured in [#6](https://github.com/DrakeAnglin/tilt/issues/6) |
 | E-2 | Should | Optional small solar panel keeps the cell charged (v3: DC jack, [#8](https://github.com/DrakeAnglin/tilt/issues/8)) |
-| E-3 | Must | A stalled motor never browns out the ESP32 (one motor runs at a time; stall stop) |
+| E-3 | Must | A stalled motor never browns out the ESP32 (a 0.75 A fuse on each port, 470 µF by the jacks; bench: stall a motor and start three together on a low cell) |
 | E-4 | Must | Solar input clamped; fuse on each port; protected cells only. Charging stops when the cell is hot: open (the v2 board has no probe on the cell) |
 | E-5 | Should | Motor cables up to 3 m from the controller to each blind |
 | E-6 | Must | No exposed pinch points that could catch fingers; the box must not pinch the blind's lift cord |

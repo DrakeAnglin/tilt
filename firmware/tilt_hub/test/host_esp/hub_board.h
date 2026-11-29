@@ -1,11 +1,18 @@
 // What the Tilt Hub adds to the host board (firmware/blinds_matter/test/host_esp/host_board.h): the headers in this
-// folder are the SDK ones only the hub includes (lwip/sockets.h, app/server/Server.h for the one Matter call
-// hub_store.h makes, and esp_tls.h, esp_crt_bundle.h, esp_heap_caps.h for push alerts: main/cloud.h), and their state
-// is here. Random bytes, the MAC and the free memory (heapFree, heapMin) are the shared board's.
+// folder are the SDK ones only the hub includes (lwip/sockets.h: the UDP socket to the controllers; esp_tls.h, esp_crt_bundle.h, esp_heap_caps.h for push
+// alerts: main/cloud.h; mdns.h and bootloader_random.h for main/hub_matter.h; esp_partition.h, esp_ota_ops.h,
+// esp_app_desc.h and esp_http_server.h for main/hub_update.h; esp_wifi.h for main/hub_care.h), and their state is here. Matter,
+// OpenThread and the Bluetooth scan are not stood in for: each is behind the hub's own seam (hub_matter.h MatterChip,
+// hub_care.h ThreadChip and BleChip), faked in the test program. Random bytes, the MAC and the free memory (heapFree, heapMin) are the shared board's.
 // This folder comes first on the include path of firmware/tilt_hub/test/hub_board_test.cpp. Tests only.
 //
 // What a test can do (namespace hubhost):
-//   Matter         setFailSafe: a home app is adding the hub right now (off after a restart)
+//   Bonjour        services: each one announced (mdns.h), by "<instance>.<type>.<proto>": its port, its text
+//                  record, and how many times it was added and its text set; removed: each one taken off, in order
+//   the UDP socket sent(): every datagram the hub sent (lwip/sockets.h), with the address it went to; onSend(fn):
+//                  fn gets each one as it is sent (the controllers on Thread: they may answer with arrive());
+//                  arrive(from, bytes): a datagram for the hub's next recvfrom, in order
+//   random source  randomSourceOn: bootloader_random_enable was called and not yet disabled
 //   a fake iCloud  answer / answerWith: what happens to each next request (esp_tls.h), in order: an answer with a
 //                  status and a body, given whole or `piece` bytes at a time with "try again" between; no connection;
 //                  esp_tls_init fails; the write stops halfway; a write that says "try again" once; no answer at all;
@@ -15,10 +22,18 @@
 //                  another task does meanwhile). No socket is ever opened
 //   memory         setLargestBlock: the largest free block (esp_heap_caps.h); watchStarts / watchStops: how many
 //                  times the low-point watch was started and stopped
-// A restart puts all of these back.
+//   Wi-Fi          aps: the networks a scan finds (esp_wifi.h); scanFails: a scan does not start; scanHidden: the
+//                  last scan asked for hidden networks; wifiDisconnects / wifiConnects: how many times each was asked
+// A restart puts all of these back. The chip's own, which a restart keeps:
+//   the spare slot spare(): its bytes (esp_partition.h: erased bytes are 0xFF), and how many writes and erases it
+//                  had; wipeSpare() erases it and puts the counts back
+//   the firmware   appVersion(): the version the running firmware says it is (esp_app_desc.h); rollbackAsks(): how
+//                  many times going back to the other slot was asked for (esp_ota_ops.h)
 #pragma once
+#include <netinet/in.h>
 #include <deque>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 #include "host_board.h"
@@ -36,18 +51,30 @@ struct TlsPlan {
 };
 struct TlsRequest { std::string host; int port = 0; std::string text; size_t read = 0; };   // read: answer bytes taken
 
+struct Dgram { sockaddr_in6 peer = {}; std::string bytes; };   // a datagram, and where it came from or went to
+struct Service { int port = 0; std::map<std::string, std::string> txt; int adds = 0, sets = 0; };   // on Bonjour (mdns.h)
+struct WifiAp { std::string ssid; int channel = 1, rssi = -50; };   // a Wi-Fi network in range (esp_wifi.h)
+
 struct HubBoard {
-  bool failSafeArmed = false;
+  std::map<std::string, Service> services;
+  std::vector<std::string> removed;
+  std::deque<Dgram> inbox;
+  std::vector<Dgram> sent;
+  std::function<void(const Dgram &)> onSend;
+  bool randomSourceOn = false;
   std::deque<TlsPlan> plans;
   std::vector<TlsRequest> requests;
   std::function<void()> duringRequest;
   size_t largestBlock = 100000;
   int watchStarts = 0, watchStops = 0;
   int open = 0;                                  // connections made and not destroyed
+  std::vector<WifiAp> aps;                       // the Wi-Fi networks in range (esp_wifi.h)
+  bool scanFails = false, scanHidden = false;    // a Wi-Fi scan does not start; the last one asked for hidden ones
+  int wifiDisconnects = 0, wifiConnects = 0;
 };
 inline HubBoard &hubBoard() { static HubBoard b; return b; }
 
-inline void setFailSafe(bool armed) { hubBoard().failSafeArmed = armed; }
+inline const Service *service(const std::string &name) { auto it = hubBoard().services.find(name); return it == hubBoard().services.end() ? nullptr : &it->second; }
 
 // An HTTP answer with this status and body (as iCloud sends it).
 inline std::string httpText(int status, const std::string &body) {
@@ -67,7 +94,17 @@ inline size_t plansLeft() { return hubBoard().plans.size(); }
 inline void duringRequest(std::function<void()> fn) { hubBoard().duringRequest = fn; }
 inline void setLargestBlock(size_t n) { hubBoard().largestBlock = n; }
 
+inline const std::vector<Dgram> &sent() { return hubBoard().sent; }
+inline void onSend(std::function<void(const Dgram &)> fn) { hubBoard().onSend = fn; }
+inline void arrive(const sockaddr_in6 &from, const std::string &bytes) { Dgram d; d.peer = from; d.bytes = bytes; hubBoard().inbox.push_back(d); }
+
 inline void hubRestart() { hubBoard() = HubBoard(); }
+
+struct Spare { std::vector<uint8_t> bytes; int writes = 0, erases = 0; };
+inline Spare &spare() { static Spare s; return s; }
+inline void wipeSpare() { spare() = Spare(); }
+inline std::string &appVersion() { static std::string v = "0.3.4"; return v; }
+inline int &rollbackAsks() { static int n = 0; return n; }
 // Put back by the shared board's restart(), before the test program's own hook (this one is added first).
 inline const bool hooked = (host::onRestart(hubRestart), true);
 

@@ -11,7 +11,8 @@ import UniformTypeIdentifiers
 // The release list and downloads. Installing is FirmwareInstaller (Shared/FirmwareInstaller.swift).
 @MainActor @Observable
 final class FirmwareUpdates {
-    static let shared = FirmwareUpdates()
+    /// A test run asks nothing of the network (Launch).
+    static let shared = Launch.current.testRun ? FirmwareUpdates(fetch: { _ in throw URLError(.notConnectedToInternet) }) : FirmwareUpdates()
     /// Where the release list lives. tools/release_firmware.py writes it; it is uploaded with each release.
     static let defaultSource = "https://github.com/DrakeAnglin/tilt/releases/latest/download/firmware.json"
 
@@ -20,18 +21,32 @@ final class FirmwareUpdates {
     /// The newest Tilt Hub firmware (the hub page offers it).
     private(set) var hub: FirmwareRelease?
     private var checkedAt: Date?
+    /// How a file is read from the network, where the developer settings are, and whether this is a developer build:
+    /// the real ones unless a test gives others.
+    private let fetch: @Sendable (URL) async throws -> (Data, URLResponse)
+    private let defaults: UserDefaults
+    private let developer: Bool
+
+    init(fetch: @escaping @Sendable (URL) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(from: $0) },
+         defaults: UserDefaults = .standard, developer: Bool = developerBuild) {
+        self.fetch = fetch; self.defaults = defaults; self.developer = developer
+    }
 
     var source: URL? {
-        let custom = developerBuild ? UserDefaults.standard.string(forKey: Prefs.firmwareSource) : nil
+        let custom = developer ? defaults.string(forKey: Prefs.firmwareSource) : nil
         return URL(string: (custom?.isEmpty == false ? custom : nil) ?? Self.defaultSource)
     }
     /// The newest release this phone follows (beta only in a developer build).
-    var latest: FirmwareRelease? { developerBuild && UserDefaults.standard.bool(forKey: Prefs.firmwareBeta) ? (beta ?? stable) : stable }
+    var latest: FirmwareRelease? { developer && defaults.bool(forKey: Prefs.firmwareBeta) ? (beta ?? stable) : stable }
 
     /// Is there something newer than `current` to install?
     func newer(than current: String) -> FirmwareRelease? {
         guard let l = latest, Api.version(current).lexicographicallyPrecedes(Api.version(l.version)) else { return nil }
         return l
+    }
+    /// The Tilt Hub firmware newer than `current`, if the list has one.
+    func hubUpdate(from current: String) -> FirmwareRelease? {
+        hub.flatMap { Api.version(current).lexicographicallyPrecedes(Api.version($0.version)) ? $0 : nil }
     }
 
     /// Read the release list (at most once an hour unless `force`).
@@ -39,7 +54,7 @@ final class FirmwareUpdates {
         if !force, let t = checkedAt, Date().timeIntervalSince(t) < 3600 { return }
         guard let url = source else { return }
         struct Listing: Decodable { let stable: FirmwareRelease?; let beta: FirmwareRelease?; let hub: FirmwareRelease? }
-        guard let (d, r) = try? await URLSession.shared.data(from: url), (r as? HTTPURLResponse)?.statusCode == 200,
+        guard let (d, r) = try? await fetch(url), (r as? HTTPURLResponse)?.statusCode == 200,
               let l = try? JSONDecoder().decode(Listing.self, from: d) else { return }
         stable = l.stable; beta = l.beta; hub = l.hub; checkedAt = Date()
     }
@@ -48,7 +63,7 @@ final class FirmwareUpdates {
     func download(_ r: FirmwareRelease) async throws -> Data { try await download(file: r.file, sha: r.sha256) }
     func download(file: String, sha: String) async throws -> Data {
         guard let base = source, let url = URL(string: file, relativeTo: base) else { throw TiltError("The update address is not valid.") }
-        let (d, resp) = try await URLSession.shared.data(from: url)
+        let (d, resp) = try await fetch(url)
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw TiltError("The update could not be downloaded.") }
         guard Data(SHA256.hash(data: d)).hex == sha else { throw TiltError("The downloaded update was damaged. Try again.") }
         return d
@@ -72,9 +87,10 @@ struct FirmwareSection: View {
     private var updates: FirmwareUpdates { .shared }
     var body: some View {
         let v = controller.state?.v ?? ""
-        let next = controller.record.owner ? updates.newer(than: v) : nil
+        let offer = FirmwareOffer(controller: controller, updates: updates, devMode: devMode)
+        let next = offer.next
         Section {
-            let latest = next == nil && updates.newer(than: v) == nil && updates.latest != nil
+            let latest = offer.latest
             HStack {
                 Text("Firmware").lineLimit(1)
                 Spacer(minLength: 8)
@@ -96,12 +112,36 @@ struct FirmwareSection: View {
                 Button("Update to \(next.version)", systemImage: "arrow.down.circle") { job = .release(next) }
                 if let n = next.notes, !n.isEmpty { Text(n).font(.footnote).foregroundStyle(.secondary) }
             }
-            if controller.record.owner && devMode && developerBuild {
+            if offer.fromFile {
                 Button("Install from File\u{2026}", systemImage: "doc.badge.arrow.up") { importing = true }
             }
             if let problem { Label(problem, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(Palette.warning) }
         } header: { Text("About") }
         .task { await updates.check() }
+    }
+}
+
+/// What a controller's About section offers: an update and Install from File are the owners' only.
+@MainActor
+struct FirmwareOffer {
+    /// The update to offer (owners), nil when there is none.
+    let next: FirmwareRelease?
+    /// It runs the newest release the list has.
+    let latest: Bool
+    /// Install from File (owners, in developer mode of a developer build).
+    let fromFile: Bool
+    init(controller: Controller, updates: FirmwareUpdates, devMode: Bool, developer: Bool = developerBuild) {
+        let v = controller.state?.v ?? "", owner = controller.record.owner
+        next = owner ? updates.newer(than: v) : nil
+        latest = updates.newer(than: v) == nil && updates.latest != nil
+        fromFile = owner && devMode && developer
+    }
+}
+
+/// How far an update has got, as the steps of the sheet: download, send, restart, check.
+extension FirmwareStep {
+    var order: Int {
+        switch self { case .downloading: 0; case .sending, .hub: 1; case .restarting: 2; case .confirming: 3; case .done: 4 }
     }
 }
 
@@ -136,11 +176,8 @@ struct FirmwareInstallSheet: View {
         .padding(24)
         .task { await run() }
     }
-    private func order(_ s: FirmwareStep) -> Int {
-        switch s { case .downloading: 0; case .sending, .hub: 1; case .restarting: 2; case .confirming: 3; case .done: 4 }
-    }
     private func row(_ s: FirmwareStep, _ text: String, order n: Int) -> some View {
-        let now = order(step)
+        let now = step.order
         return HStack(spacing: 10) {
             if now == n && problem == nil { SlatLoader(size: 18) } else { Image(systemName: now > n ? "checkmark.circle.fill" : "circle").foregroundStyle(now > n ? Palette.good : Color.secondary) }
             Text(text).foregroundStyle(now >= n ? Color.primary : Color.secondary)
