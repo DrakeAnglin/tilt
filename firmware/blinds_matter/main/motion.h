@@ -187,7 +187,7 @@ void motionBegin() {
     ledcWrite(P_IN2[i], 255);
     analogSetPinAttenuation(P_ANG[i], ADC_11db);
   }
-  pwmSaved = nvs.getUChar("pwm", 0);
+  pwmSaved = nvs.getUChar("pwm", 0);            // to the Ports' bits: schedBegin (storedInRange)
 }
 
 // ---- the watch and Follow: handwatch.h decides, the watch code below is its adapter

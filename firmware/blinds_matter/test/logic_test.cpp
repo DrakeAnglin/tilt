@@ -504,6 +504,26 @@ struct PlaySteady : SteadySensor {
   bool lost() override { return last; }
   bool wait(uint32_t ms) override { waits.push_back(ms); return (int)waits.size() != stopAt; }
 };
+// ---- value ranges (logic.h, wire.h): the one place for each, used by the set path, a restore and a start
+static void testValueRanges() {
+  TuneNums lo = tuneInRange({-5, 0, 0, 0}), in = tuneInRange({8000, 2500, 10, 180}), hi = tuneInRange({65535, 65535, 65535, 65535});
+  CHECK(lo.graceMs == 0 && lo.stallMs == 200 && lo.stallDeg10 == 1 && lo.moveMaxS == 5, "tune under its ranges: each at its low end");
+  CHECK(in.graceMs == 8000 && in.stallMs == 2500 && in.stallDeg10 == 10 && in.moveMaxS == 180, "tune inside its ranges: unchanged");
+  CHECK(hi.graceMs == 30000 && hi.stallMs == 10000 && hi.stallDeg10 == 100 && hi.moveMaxS == 600, "tune over its ranges: each at its high end");
+  CHECK(leadMaxInRange(5) == 20 && leadMaxInRange(80) == 80 && leadMaxInRange(255) == 250, "lead limit: 20, as it is, 250");
+  CHECK(speedInRange(0) == 50 && speedInRange(70) == 70 && speedInRange(255) == 100, "speed: 50, as it is, 100");
+  CHECK(favInRange(-128) == -100 && favInRange(-20) == -20 && favInRange(127) == 100, "favorite: -100, as it is, 100");
+  CHECK(placeOk(NAN, NAN) && placeOk(41.88, -87.63) && placeOk(-90, 180), "no place, Chicago, the far corner: good");
+  CHECK(!placeOk(91, 0) && !placeOk(0, 181) && !placeOk(NAN, 0) && !placeOk(0, NAN) && !placeOk(INFINITY, 0) && !placeOk(0, -INFINITY),
+        "lat 91, lon 181, one NAN alone, an infinite value: not good");
+  WireSlot s = slotInRange({9, 0xFF, 0xFF, 65535, 127, 9, 30000, 255, 77, 0, 0}, 3);
+  CHECK(s.on == 1 && s.days == 0x7F && s.mask == 7 && s.min == 1439 && s.tilt == 100 && s.kind == 4 && s.off == 180 && s.ramp == 60 && s.gid == 77,
+        "a slot with every field over its range: each at its limit, mask to the Ports, days to 7 bits, gid kept");
+  s = slotInRange({0, 0, -1, -5, -128, -3, -30000, -1, 0, 0, 0}, 2);
+  CHECK(s.on == 0 && s.days == 0 && s.mask == 3 && s.min == 0 && s.tilt == -100 && s.kind == 0 && s.off == -180 && s.ramp == 0,
+        "and under: each at its low end, mask to 2 Ports");
+}
+
 static void testSteadyRead() {
   { PlaySteady s; s.ang = {120, 121.5f, 118.5f, 120.5f, 119.5f, 121, 119, 120, 120.2f, 119.8f, 120, 121, 119};
     SteadyResult r = steadyRead(s);
@@ -1399,6 +1419,7 @@ int main() {
   }
 
   testSteadyRead();
+  testValueRanges();
   hubSearchTests();
 
   printf("%d passed, %d failed\n", passed, failed);
