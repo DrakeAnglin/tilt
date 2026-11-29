@@ -1,16 +1,16 @@
 name: App release
 
-# When the app changes on main, this tests it, builds it, uploads it to App Store Connect and sends it to Apple's
-# review, set to release by itself once approved. It waits while another version is with Apple or an app change still
-# has bench-check; the daily run picks it up. How it works: docs/developer/app-store.md, "Automatic releases".
+# Run by hand (Actions, App release, Run workflow): it tests the app, builds it, uploads it to App Store Connect and
+# sends it to Apple's review, set to release by itself once approved. Nothing releases on a merge or on a timer.
+# How it works: docs/developer/app-store.md, "Releasing the app".
 # A pull request that changes the release path builds and signs "to run locally": no key, nothing uploaded.
 on:
-  push:
-    branches: [main]
-    paths: ['app/Tilt/**']
-  schedule:
-    - cron: '17 14 * * *'
   workflow_dispatch:
+    inputs:
+      ignore_bench_check:
+        description: Release even though a merged app change still has bench-check
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/app-release.yml
@@ -49,24 +49,26 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install cryptography==46.0.3
-      - name: Release now or wait
+      - name: Can it release
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          IGNORE_BENCH: ${{ inputs.ignore_bench_check }}
         run: |
           if [ -z "$ASC_KEY_P8" ]; then
-            echo "::notice::No App Store Connect key yet, so nothing is released (docs/developer/app-store.md)."
-            echo "release=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "::error::No App Store Connect key yet (docs/developer/app-store.md, Set up once)."
+            exit 1
           fi
           export ASC_KEY_PATH="$RUNNER_TEMP/asc.p8"
           (umask 077; printf '%s\n' "$ASC_KEY_P8" > "$ASC_KEY_PATH")
-          python3 tools/app_release.py plan > plan.txt
+          if [ "$IGNORE_BENCH" = true ]; then set -- --ignore-bench-check; else set --; fi
+          python3 tools/app_release.py plan "$@" > plan.txt
           cat plan.txt >> "$GITHUB_OUTPUT"
-          echo "::notice::$(sed -n 's/^reason=//p' plan.txt)"
+          # Asked for by hand, so "not now" is a failed run that says why.
+          if grep -q '^release=false' plan.txt; then echo "::error::$(sed -n 's/^reason=//p' plan.txt)"; exit 1; fi
 
   release:
     needs: plan

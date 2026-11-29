@@ -94,6 +94,8 @@ class AppRelease(unittest.TestCase):
         held = reason(sh=fake_shell(held=[(7, 'app/Tilt/Shared/Api.swift'), (8, 'firmware/x.h')]))
         self.assertIn('#7', held)
         self.assertNotIn('#8', held)
+        sh = fake_shell(held=[(7, 'app/Tilt/Shared/Api.swift')])
+        self.assertTrue(app_release.plan(FakeStore(), sh, '1.0', bench=False)['release'])
         self.assertIn('with Apple', reason(FakeStore(versions=(('1.0', 'WAITING_FOR_REVIEW'),))))
         self.assertIn('rejected', reason(FakeStore(versions=(('1.0', 'REJECTED'),))))
         self.assertIn('by hand', reason(FakeStore(versions=(('1.0', 'PREPARE_FOR_SUBMISSION'),))))
@@ -152,7 +154,7 @@ class AppRelease(unittest.TestCase):
     def test_main(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            app_release.main(['plan'], FakeStore(), fake_shell())
+            app_release.main(['plan', '--ignore-bench-check'], FakeStore(), fake_shell())
             store = FakeStore()
             app_release.main(['submit', '--version', '1.0.1', '--build', '5'], store)
         sent = next(b['data']['attributes'] for _, p, b in store.writes if 'Localizations' in p)

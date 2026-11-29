@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The GitHub Action's helpers for an App Store release (.github/workflows/app-release.yml).
 
-  python3 tools/app_release.py plan                              release now or wait; prints release, version, build, reason
+  python3 tools/app_release.py plan [--ignore-bench-check]       can it release now; prints release, version, build, reason
   python3 tools/app_release.py submit --version 1.0.1 --build 5  wait for Apple to process the upload, then send it to review
 
 Both talk to the App Store Connect API with the key in ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_PATH. How a release
@@ -126,14 +126,14 @@ def untested(sh):
     return sorted(pr['number'] for pr in listed if any(in_app(f['path']) for f in pr['files']))
 
 
-def plan(api, sh, in_code):
+def plan(api, sh, in_code, bench=True):
     """What to do now: {'release': bool, 'reason': str, and when releasing 'version' and 'build'}."""
     def wait(reason):
         return {'release': False, 'reason': reason}
 
     if not changed_since_release(sh):
         return wait('the app has not changed since the last release')
-    held = untested(sh)
+    held = untested(sh) if bench else []
     if held:
         return wait('bench-check is still on merged app changes: %s' % ', '.join('#%d' % n for n in held))
     app = app_id(api)
@@ -212,13 +212,13 @@ def release_notes(root=ROOT):
 def main(argv, api=call, sh=run):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest='command', required=True)
-    commands.add_parser('plan')
+    commands.add_parser('plan').add_argument('--ignore-bench-check', action='store_true')
     send = commands.add_parser('submit')
     send.add_argument('--version', required=True)
     send.add_argument('--build', required=True, type=int)
     args = parser.parse_args(argv)
     if args.command == 'plan':
-        decided = plan(api, sh, code_version())
+        decided = plan(api, sh, code_version(), not args.ignore_bench_check)
         decided['release'] = 'true' if decided['release'] else 'false'
         for key, value in decided.items():
             print('%s=%s' % (key, value))

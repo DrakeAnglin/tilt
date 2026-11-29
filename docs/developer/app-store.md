@@ -9,33 +9,38 @@ Connect, and how firmware is published, for the next release.
 in the Resolution Center reply), and a reply to Apple. Waiting for review. The version is set to release automatically
 once approved.
 
-## Automatic releases
+## Releasing the app
 
-The `App release` action (`.github/workflows/app-release.yml`) releases the app by itself. After a change to the app
-reaches `main`, and once a day, it:
+You start it; nothing releases on a merge or on a timer. On GitHub: **Actions, App release, Run workflow** (branch
+`main`). Or:
+
+```bash
+gh workflow run app-release.yml -R DrakeAnglin/tilt
+```
+
+The run:
 
 1. runs the app tests and builds the app,
 2. uploads it to App Store Connect (Apple's cloud signing: no certificate is stored in GitHub),
 3. sends it to Apple's review, set to release by itself once approved,
 4. tags the commit `app-v<version>`.
 
-It waits, and the daily run tries again, while:
+The run fails at once, saying why, when:
 
+- the app has not changed since the last release,
+- a merged change to the app still has `bench-check` (staging, `docs/agents/review-policy.md`). Check it on the real
+  devices and take the label off, or tick **ignore_bench_check** to release anyway,
 - another version is with Apple (only one can be at a time),
-- a merged change to the app still has `bench-check` (staging, `docs/agents/review-policy.md`): check it on the real
-  devices and take the label off,
 - Apple rejected a version: answer that in App Store Connect first,
 - no version is on the App Store yet (the first one is sent by hand).
 
-The action takes over a version or an unsent review submission started by hand, and sends again a version you pulled
-from review once the app changes. Disable the workflow before doing any of that by hand.
+It takes over a version or an unsent review submission started by hand in App Store Connect.
 
 The version goes up by a patch each time (1.0.1, 1.0.2). For a bigger step, raise `MARKETING_VERSION` in the Xcode
-project. The "What's New" text is `app/Tilt/whats-new.txt`: change it with a change people will notice. The description,
-promotional text and keywords are sent from `app/Tilt/listing/` with each version.
+project. The "What's New" text is `app/Tilt/whats-new.txt`: change it before a release people will notice. The
+description, promotional text and keywords are sent from `app/Tilt/listing/` with each version.
 
-The action does not look at firmware releases. An app change that needs new firmware carries `bench-check` and keeps it
-until that firmware release is published (`docs/agents/review-policy.md`, "Staging").
+It does not look at firmware releases: publish any firmware the app needs first.
 
 ### Set up once (owner)
 
@@ -57,8 +62,7 @@ gh secret set ASC_ISSUER_ID --env app-store -R DrakeAnglin/tilt
 gh secret set ASC_KEY_P8 --env app-store -R DrakeAnglin/tilt < ~/Downloads/AuthKey_XXXXXXXXXX.p8
 ```
 
-Until then the action does nothing. To try it at once: Actions, App release, Run workflow.
-To stop automatic releases: Actions, App release, Disable workflow.
+Until then a run fails and says the key is missing.
 
 ## Account steps (owner only)
 1. ~~App Store Connect record~~ done 2026-11-21: "Tilt: Smart Blinds" (the name Tilt was taken), bundle ID `app.tilt.blinds`, SKU TILT001. The home-screen name stays Tilt.
