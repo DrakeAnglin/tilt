@@ -1292,6 +1292,21 @@ static void testEnvironments() {
         fieldOf(requests()[2], "n") == "1" && fieldOf(requests()[3], "n") == "2", "two alerts waiting: the lower number first in each environment");
 }
 
+// Long uptime: an environment backing off is tried again once its wait is over, however long the hub has been up.
+static void testEnvironmentsLongUptime() {
+  cloudFirstStart();
+  raiseAlert();
+  hubhost::answer(400, "");
+  hubhost::answer(200, OK_BODY);
+  cloudPass();
+  CHECK(cloudRun.fails[0] == 1 && alertsWaiting() == 1, "development failed once: it backs off");
+  size_t before = requests().size();
+  host::advanceMs((1LL << 31) + 31000);
+  hubhost::answer(200, OK_BODY);
+  cloudPass();
+  CHECK(requests().size() == before + 1 && alertsWaiting() == 0, "2^31 ms after its wait ran out: development tried again, the alert sent");
+}
+
 static void testNothingSent() {
   cloudFirstStart();
   raiseAlert();
@@ -1960,6 +1975,19 @@ static void testWindowCare() {
   CHECK(fm().open, "the owner asked within 15 minutes: the window opens again");
 }
 
+// Long uptime (issue #234): the automatic window is for a hub's first 15 minutes and 15 minutes after the owner asks,
+// however long it has been up. The old 32-bit compare read "never asked" as asked from day 24.9 to day 49.7.
+static void testWindowCareLongUptime() {
+  const int64_t B31 = 1LL << 31, B32 = 1LL << 32;
+  homeStart();
+  host::advanceMs(B31 + 1000 - host::nowUs() / 1000);
+  homeWindowCare();
+  CHECK(fm().work.empty(), "in no home, never asked, 2^31 ms + 1 s up: no automatic window");
+  host::advanceMs(B32 + 1000 - host::nowUs() / 1000);
+  homeWindowCare();
+  CHECK(fm().work.empty(), "in no home, never asked, 2^32 ms + 1 s up: no automatic window");
+}
+
 static void testHomeCodeAsk() {
   homeStart();
   homeManual = "1234-567-8901"; homeQr = "MT:HUB";
@@ -2065,6 +2093,7 @@ int main(int argc, char **argv) {
   testAnswer();
   testLookFirst();
   testEnvironments();
+  testEnvironmentsLongUptime();
   testNothingSent();
   testCloudJson();
   testMemos();
@@ -2083,6 +2112,7 @@ int main(int argc, char **argv) {
   testHomesJson();
   testMatterEvents();
   testWindowCare();
+  testWindowCareLongUptime();
   testHomeCodeAsk();
   testShareCode();
   failed += host::takeFaults();

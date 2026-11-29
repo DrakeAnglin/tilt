@@ -4502,6 +4502,32 @@ static void testPassWaits() {
   CHECK(passOnce() == 500 && host::takeFaults() == 0, "15 s after: dozing; no board fault (no release without an acquire)");
 }
 
+// Long uptime (issue #215): a stay-awake that was never asked for, or that ran out, stays out. The old 32-bit compare
+// read it as asked for again from day 24.9 to day 49.7.
+static void testPassWaitsLongUptime() {
+  const int64_t B31 = 1LL << 31, B32 = 1LL << 32;
+  passStart();
+  blind(0, 290);
+  passFor(61000 - millis());
+  lastWeb = 0;                                     // no web request: only the stay-awake ask is under test
+  host::advanceMs(B31 + 1000 - (int64_t)uptimeMs());
+  CHECK(passOnce() == 500, "never asked to stay awake, 2^31 ms + 1 s up: dozing");
+  host::advanceMs(B32 + 1000 - (int64_t)uptimeMs());
+  CHECK(passOnce() == 500, "never asked to stay awake, 2^32 ms + 1 s up: dozing");
+  host::advanceMs(B32 + 120000 - (int64_t)uptimeMs());
+  CHECK(passOnce() == 500, "2^32 ms + 2 min up: no first-minute stay-awake again");
+  Room r;
+  roomStart(r);
+  host::setMilliVolts(PIN_VBAT, 1950);
+  lastWeb = 0;
+  passFor(61000 - millis());
+  CHECK(send(r.o, "/api/awake?min=5").out == OK, "asked to stay awake for 5 minutes");
+  lastWeb = 0;
+  CHECK(passOnce() == 20, "asked: awake");
+  host::advanceMs(300000 + B31);
+  CHECK(passOnce() == 500, "5 minutes + 2^31 ms later: dozing");
+}
+
 static void testUiActive() {
   passStart();
   nobodyLooking();
@@ -4765,6 +4791,7 @@ int main(int argc, char **argv) {
   testHomeBattery();
   testPassTimers();
   testPassWaits();
+  testPassWaitsLongUptime();
   testUiActive();
   testPassRestart();
   testLetters();
