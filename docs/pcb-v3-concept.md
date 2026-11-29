@@ -205,6 +205,12 @@ joined to the board by a 19 mm neck with a printed **cut line**.
   The copper stays 0.5 mm back from the cut line.
 - **For two blinds:** keep the section, fit one port's parts. Same box as three.
 - **A factory-built board** can be ordered in either outline: with the section, or without it.
+- **The board can tell whether the section is there.** The enable pins of ports 2 and 3 (GPIO5 and GPIO1) each run
+  across the neck to a 100 kΩ pull-up on the section. With the pin's own pull-down switched on, the pin reads about
+  1 V if its port is there and 0 V if the section is sawn off (or that port's parts are left out). So the firmware
+  knows how many ports the board has, port by port, and the hub and the app need never offer more blinds than
+  that. It is a hard-wired marker with no added part and no extra pin. The one spare pin (GPIO15) is not used for
+  it: it also drives a light on the ESP board, which would blur the reading. Not built or tested yet.
 ### 8. No power monitor chip; three sense lines instead
 | Signal | Pin | Tells the firmware |
 |---|---|---|
@@ -248,7 +254,7 @@ a panel's current is taken as following the light. Six panels in direct sun are 
   1.2 mA off the total for all panels, multiply by the hours of that light, and compare with the 15 to 22 mAh.
 - **The panel must also hold 4.4 V.** A 6 V panel (12 cells) does down to roughly 1 to 2 % of full sun. Below
   that it gives nothing, whatever its current. This is an estimate from published cell data, not measured.
-- **What the board does to keep the power coming:** it takes only 0.2 mA for itself; a 100 kΩ resistor lets the
+- **What the board does to keep the power coming:** it takes only 0.2 mA for itself, and its charge light 0.06 mA; a 100 kΩ resistor lets the
   chip's input fall to zero in the dark, which resets the chip's safety timer every night (in weak light the timer
   runs for 20 hours); in weak light the cell is held near 4.1 V, not 4.2 V, because the chip calls the charge done
   under 54 mA.
@@ -259,6 +265,26 @@ a panel's current is taken as following the light. Six panels in direct sun are 
 ### 10. No capacitor for the tilter on this board
 A capacitor only helps a motor driver if it sits next to the driver, and the driver is at the other end of the cord.
 The controller carries the reservoir for motor starts: the 470 µF on battery +.
+
+### 11. Test holes, spare holes, a surge diode, one light
+- **Five test holes in a row** (2.54 mm apart, nothing fitted): ground, the battery line, 3.3 V, the charger chip's
+  input, the jack. They are reached from the floor side with the tray off. A meter's probes fit them, and so do the
+  spring pins of a test jig, if boards are ever made in numbers. The ports are tested through their own jacks.
+  To measure what the board draws from the cell, put the meter in the lead of a cell with a plug.
+- **Four spare holes:** 3.3 V, ground and the ESP's two unused pins (GPIO15 and GPIO9). Two pins are enough for
+  an I2C part (a light or temperature sensor, say). GPIO9 is the ESP's BOOT pin: whatever is added must leave it
+  high at start-up, which I2C's pull-ups do. GPIO15 also drives a light on the ESP board.
+- **A surge diode across the jack** (P6KE27CA, 27 V, both directions). The input transistor is rated 30 V; a spike
+  on a long panel lead or from a poor charger is clamped under that. It passes nothing at 24 V either way round,
+  so the wrong-charger and backwards-plug cases stay as simulated. Surges from the mains are the charger's job:
+  it is an isolated supply. The port lines already have a capacitor and a resistor each against static.
+- **One light, the charge light,** on while the chip is charging. Its resistor is 22 kΩ (60 µA), not 1 kΩ: at
+  1.3 mA it would have used up a weak panel's whole charge. A second light for "power is there" is left out for
+  the same reason: with one panel in a dim window it would take most of what the panel gives. The app shows the
+  battery level and whether it is charging.
+- **No clock crystal.** A 32 kHz crystal needs the two ESP pins that the jack's sense line and port 3 use, and the
+  SuperMini has no place for one. The time for schedules comes from the hub. A clock chip would need two pins and
+  only the two spare ones are left. To look at again if a later board carries the bare ESP chip.
 
 ## The circuit
 
@@ -438,7 +464,7 @@ It is not a print file yet.
 | Check, both lengths | Result |
 |---|---|
 | Box | 137.8 mm (3 ports) or 104.1 mm (1 port) × 51.8 × 23.0 mm, on 2 mm pads. v2.2 is 157.4 mm long |
-| Every part has a place | 89 small parts (61 for one port) plus the connectors: none off the board, none overlapping, none too tall for the room above it |
+| Every part has a place | 92 small parts and places (64 for one port) plus the connectors: none off the board, none overlapping, none too tall for the room above it |
 | Parts against each other, the floor tray and the housing | no collisions (129 bodies; 97 for one port) |
 | Nothing outside the box's outside shape | none |
 | Rod groove | the square rod's corners clear it by 1.8 mm with the box on its pads |
@@ -470,7 +496,8 @@ rev 5's study; this box has not had one yet.
 4. A printed box and a printed dummy board, tried in a real headrail.
 5. An outside review of the schematic, the board and the fit, as was done for this design (three rounds, by a
    reviewer with no part in writing it, until both sides agreed). Changes agreed there go in.
-6. Firmware: EN low = on, the new sense pins, a v3 line in the pin table.
+6. Firmware: EN low = on, the new sense pins, a v3 line in the pin table, and the port count read from the
+   section's markers at start-up (reported to the hub and the app).
 7. Then the order.
 
 ## First-board checks

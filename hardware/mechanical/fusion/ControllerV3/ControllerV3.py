@@ -317,6 +317,11 @@ def comps(c=None):
             _p('U2 regulator RT9080', 1.5, e1 + 38.0, SOT23, shape='chip'),
             _p('C 10u (regulator in)', 7.0, e1 + 37.8, CB, 'x', 'cap'), _p('C 22u (regulator out)', 7.0, e1 + 42.0, CB, 'x', 'cap'),
             _p('R EN pull-up', 7.0, e1 + 46.2, along='x')]
+    # --- a surge diode across the DC jack, beside the cell's - contact; a row of five test holes at the cell's edge
+    # and four spare holes at end B (both left empty: they are reached from the floor side with the tray off)
+    out += [_p('D jack surge P6KE27CA', 42.4, 8.5, DV, shape='stand'),
+            ('Test holes (5)', 20.4, 24.0, e1 + 28.5, e1 + 42.3, 0.5, 'box'),
+            ('Spare holes (4)', 13.0, 24.3, ml - 7.3, ml - 3.7, 0.5, 'box')]
     if c['ports'] > 1:
         # --- the two wire links to the end section, at the main board's end
         out += [_p(LINKS[0], 14.6, ml - 3.5, along='x'), _p(LINKS[1], 27.6, ml - 3.5, along='x')]

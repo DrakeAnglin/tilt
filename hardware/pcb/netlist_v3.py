@@ -50,6 +50,8 @@ FP = {
     'FUSE4A': 'Fuse:Fuse_Bourns_MF-RG400',
     'HOLE': 'MountingHole:MountingHole_3.2mm_M3',
     'LINK': 'Resistor_THT:R_Axial_DIN0207_L6.3mm_D2.5mm_P2.54mm_Vertical',      # a wire staple, 2.54 mm
+    'HDR5': 'Connector_PinHeader_2.54mm:PinHeader_1x05_P2.54mm_Vertical',        # holes only: nothing is fitted
+    'HDR4': 'Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical',
     'FUSE1A': 'Tilt:Fuse_Bourns_MF-R110',
     'DCJACK': 'Tilt:BarrelJack_SameSky_PJ-007',
     'BAT+': 'Tilt:Keystone_596_TwoLegs',
@@ -62,8 +64,10 @@ ESP_NET = {'GND': 'GND', '3V3': '+3V3',
            'GPIO14': 'P1_IN1_E', 'GPIO18': 'P1_IN2_E', 'GPIO7': 'P1_EN_E', 'GPIO6': 'P1_ADC',
            'GPIO19': 'P2_IN1_E', 'GPIO20': 'P2_IN2_E', 'GPIO5': 'P2_EN_E', 'GPIO4': 'P2_ADC',
            'GPIO16': 'P3_IN1_E', 'GPIO17': 'P3_IN2_E', 'GPIO1': 'P3_EN_E', 'GPIO2': 'P3_ADC',
-           'GPIO3': 'VDIV', 'GPIO0': 'DC_SENSE', 'GPIO8': 'CHG'}
-# left empty on purpose: 5V (the board feeds the 3V3 pin), GPIO9 (BOOT: nothing may pull it low) and GPIO15 (spare)
+           'GPIO3': 'VDIV', 'GPIO0': 'DC_SENSE', 'GPIO8': 'CHG',
+           'GPIO15': 'IO15', 'GPIO9': 'IO9'}     # the two spare pins: to the spare holes only
+# left empty on purpose: 5V (the board feeds the 3V3 pin). GPIO9 is the BOOT pin: whatever is added on the spare
+# holes must leave it high at start-up (an I2C part with its pull-ups does)
 
 PARTS = []        # dicts: ref, value, fp (key of FP), pads {pad: net}, study (the mock-up part's name), note
 
@@ -81,6 +85,11 @@ _add('J5', 'Cell with a lead (JST-XH 2-pin)', 'XH2', {1: 'GND', 2: 'CELL+'}, 'JS
 _add('BT1', 'Keystone 596 (cell +)', 'BAT+', {1: 'CELL+'}, note='middle leg clipped')
 _add('BT2', 'Keystone 590 (cell -)', 'BAT-', {1: 'GND'}, note='middle leg clipped')
 _add('SW1', 'Reset (C&K PTS645VL39-2 LFS)', 'BTN', {1: 'REG_EN', 2: 'GND'}, note='holds the regulator off')
+_add('D7', 'P6KE27CA (27 V, both ways)', 'DV', {1: 'DCIN', 2: 'GND'}, 'D jack surge P6KE27CA', 'clamps a spike at the jack under the AO4805\'s 30 V; passes nothing at 24 V either way round')
+_add('J9', 'Test holes: GND, battery line, 3.3 V, charger input, jack', 'HDR5', {1: 'GND', 2: 'VBAT', 3: '+3V3', 4: 'CHG_IN', 5: 'VPROT'},
+     'Test holes (5)', 'for a meter or a test jig\'s spring pins, from the floor side; nothing is fitted')
+_add('J10', 'Spare holes: 3.3 V, GND, GPIO15, GPIO9', 'HDR4', {1: '+3V3', 2: 'GND', 3: 'IO15', 4: 'IO9'},
+     'Spare holes (4)', 'for something not thought of yet (two pins: enough for an I2C part); nothing is fitted')
 
 # ------------------------------------------------------------------------------------------------ one jack: the input
 # Simulated in sim_v3_input.py. AO4805 (datasheet p. 1): 1 S2, 2 G2, 3 S1, 4 G1, 5-6 D1, 7-8 D2.
@@ -118,7 +127,7 @@ _add('C2', '1uF', 'C', {1: 'VBAT', 2: 'GND'}, 'C charger out 1u')
 _add('R10', '1.0k', 'R', {1: 'TS', 2: 'NTC'}, 'R TS 1.0k', 'in series with the sensor')
 _add('R11', '237k 1%', 'R', {1: 'TS', 2: 'GND'}, 'R TS 237k', 'a broken sensor lead cannot switch the timer off')
 _add('TH1', '10k NTC (Vishay NTCLE100E3103JB0)', 'NTC', {1: 'NTC', 2: 'GND'}, 'Temperature sensor NTC', 'bead bent over to the cell')
-_add('R12', '1k', 'R', {1: '+3V3', 2: 'LED_A'}, 'R charge light')
+_add('R12', '22k', 'R', {1: '+3V3', 2: 'LED_A'}, 'R charge light', '60 uA: it must not eat a weak panel\'s charge')
 _add('D5', 'LED 3 mm', 'LED', {1: 'CHG', 2: 'LED_A'}, 'Charge light', 'pad 1 = cathode (short leg)')
 
 # ------------------------------------------------------------------------------------------------ sense lines
@@ -210,7 +219,7 @@ for _k, (_hx, _hy) in enumerate(STUDY.board_holes(C)):
 
 # Small parts: the middle of the study's footprint. Turn: degrees added to the part's lying direction, to bring the
 # right pad to the right side for the copper.
-TURN = {}
+TURN = {'J9': -90, 'J10': 90}       # a pin header's footprint runs down the screen; the resistors' run across
 
 
 def study_places():
