@@ -189,7 +189,7 @@ static std::string replaceJson(const char *o, const char *n2) {
   if (matterUp) matterChip().lock();             // the new controller's own tiles go (Matter not running: none made)
   xSemaphoreTake(stateMx, portMAX_DELAY);
   int a = findCtrl(o), b = findCtrl(n2);
-  const char *why = a < 0 || b < 0 || a == b ? "unknown controller" : !ctrls[b].firstSeen || ms() - ctrls[b].firstSeen > 900000 ? "only just after setup" : nullptr;
+  const char *why = a < 0 || b < 0 || a == b ? "unknown controller" : !ctrls[b].justMet.open(uptimeMs()) ? "only just after setup" : nullptr;
   if (!why) {
     for (int p = 0; p < PORTS; p++) {
       if (ctrls[b].s.ep[p] && matterUp) matterChip().tileDrop(ctrls[b].s.ep[p]);

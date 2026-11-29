@@ -2539,7 +2539,7 @@ static void testPushFields(const std::string &wireDir) {
   sockaddr_in6 a = addrAt(0x0c01);
   CHECK(take(a, "S" + std::string(2, '\0') + fix).empty(), "from a controller that never let the hub in: no time sent back");
   int c = findCtrl("6055f9aabb0c");
-  CHECK(c == 0 && ctrls[0].used && sameAddr(ctrls[0].addr, a) && ctrls[0].seen && ctrls[0].firstSeen, "a new controller: a place, its address, heard from");
+  CHECK(c == 0 && ctrls[0].used && sameAddr(ctrls[0].addr, a) && ctrls[0].seen && ctrls[0].met && ctrls[0].justMet.open(uptimeMs()), "a new controller: a place, its address, heard from");
   const Ctrl &k = ctrls[0];
   CHECK(!strcmp(k.name, "Den \"Caf\xc3\xa9\"") && !strcmp(k.fw, "2.3.0"), "its name as typed, its firmware");
   CHECK(k.pct == 64 && k.low == 0 && k.chg == 1 && k.src == 2 && k.closeUp == 1, "battery, under the cut-off, charging, Power source, close up");
@@ -3743,11 +3743,11 @@ static void testReplace() {
   CHECK(field(cmdOf(o, "/api/replace?old=ffffffffffff&new=0011223344ff"), "err") == "unknown controller", "an unknown old one: refused");
   CHECK(field(cmdOf(o, "/api/replace?old=0011223344ff&new=0011223344ff"), "err") == "unknown controller", "the same one twice: refused");
   CHECK(field(cmdOf(o, "/api/replace?old=a0b1c2d3e4f5&new=0011223344ff"), "err") == "only just after setup", "the new one never heard since the start: refused");
-  ctrls[1].firstSeen = ms();
+  ctrls[1].justMet.openFor(uptimeMs(), 900000);
   host::advanceMs(900001);
   CHECK(field(cmdOf(o, "/api/replace?old=a0b1c2d3e4f5&new=0011223344ff"), "err") == "only just after setup", "first heard over 15 minutes ago: refused");
   CHECK(ctrls[0].used && ctrls[1].s.ep[0] == newTile && fm().dropped.empty() && !fm().locked, "refused: nothing changed, the Matter lock free");
-  ctrls[1].firstSeen = ms();
+  ctrls[1].justMet.openFor(uptimeMs(), 900000);
   int lifts = fm().tiles[oldTile].lifts;
   CHECK(cmdOf(o, "/api/replace?old=a0b1c2d3e4f5&new=0011223344ff") == "{\"ok\":1}", "the new one met in the last 15 minutes: done");
   CHECK(fm().dropped == std::vector<uint16_t>{newTile} && ctrls[1].s.ep[0] == oldTile && ctrls[1].s.sep == 0 && ctrls[1].tileLift[0] == -1 && !ctrls[1].tileLabel[0][0],
@@ -3760,9 +3760,15 @@ static void testReplace() {
 
   matterUp = false;                              // Matter not running: no tiles to drop, no lock to take
   plugIn(0, "a0b1c2d3e4f6", 0, 1).s.ep[0] = 9;
-  ctrls[0].firstSeen = ms();
+  ctrls[0].justMet.openFor(uptimeMs(), 900000);
   CHECK(cmdOf(o, "/api/replace?old=0011223344ff&new=a0b1c2d3e4f6") == "{\"ok\":1}" && fm().dropped.size() == 1 && ctrls[0].s.ep[0] == oldTile,
         "Matter not running: the tiles move, none dropped");
+
+  plugIn(1, "0011223344fe", 0, 1);               // a long uptime: the 15 minutes that ran out stay out
+  ctrls[1].justMet.openFor(uptimeMs(), 900000);
+  host::advanceMs((1LL << 32) + 1000);
+  CHECK(field(cmdOf(o, "/api/replace?old=a0b1c2d3e4f6&new=0011223344fe"), "err") == "only just after setup" && ctrls[0].used,
+        "first heard 2^32 ms + 1 s ago: refused, nothing moved");
 }
 
 // The web server: its settings and routes, and every route sent a request.
