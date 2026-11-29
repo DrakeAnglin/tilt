@@ -1,12 +1,13 @@
 // Tests for the Tilt Hub's own code on the host board (firmware/blinds_matter/test/host_esp/host_board.h, with the
 // hub's own stand-ins in test/host_esp): main/hub_store.h, main/hub_pair.h, main/cloud.h, main/hub_alerts.h,
-// main/hub_matter.h, main/hub_ctrl.h, main/hub_care.h and main/hub_update.h, run on the Mac with real mbedtls, the real
-// cJSON (tools/host_cjson.py), a fake iCloud (test/host_esp/esp_tls.h), a fake Matter (FakeMatter, behind
-// hub_matter.h's MatterChip), a fake Thread and Bluetooth (FakeThread and FakeBle, behind hub_care.h's ThreadChip and
-// BleChip) and fake controllers on the stand-in UDP socket (FakeCtl, test/host_esp/lwip/sockets.h):
-// tools/firmware_tests.sh. The real files run unchanged; the include path picks the stand-in SDK headers. Each part
-// includes what it uses, so the test program includes them in its own order (store, pair, cloud, alerts, matter, ctrl,
-// care, update); later parts add theirs here.
+// main/hub_matter.h, main/hub_ctrl.h, main/hub_care.h, main/hub_update.h, main/hub_status.h and main/hub_api.h, run on
+// the Mac with real mbedtls, the real cJSON (tools/host_cjson.py), a fake iCloud (test/host_esp/esp_tls.h), a fake
+// Matter (FakeMatter, behind hub_matter.h's MatterChip), a fake Thread and Bluetooth (FakeThread and FakeBle, behind
+// hub_care.h's ThreadChip and BleChip), a fake color light (rgbSet: lights.h is chip-only) and fake controllers on
+// the stand-in UDP socket (FakeCtl, test/host_esp/lwip/sockets.h): tools/firmware_tests.sh. The real files run
+// unchanged; the include path picks the stand-in SDK headers. Each part includes what it uses, so the test program
+// includes them in its own order (store, pair, cloud, alerts, matter, ctrl, care, update, status, api). hub.cpp, the
+// start and the task loops, is chip-only: start() below does what its app_main does, as far as the tests need.
 //   hub_board_test <link.json>   (firmware/blinds_matter/test/wire/link.json: the sealed-command vector)
 // Run from firmware/tilt_hub/test: the update files are read from files/ (made by make_files.sh with a test key).
 #include <cstdint>
@@ -45,6 +46,8 @@ static uint8_t FW_SIGN_PUB[65];
 #include "../main/hub_ctrl.h"
 #include "../main/hub_care.h"
 #include "../main/hub_update.h"
+#include "../main/hub_status.h"
+#include "../main/hub_api.h"
 #include <nvs_flash.h>
 #include <mbedtls/asn1.h>
 #include "../../blinds_matter/test/sim_phone.h"
@@ -52,11 +55,11 @@ static uint8_t FW_SIGN_PUB[65];
 static int passed = 0, failed = 0;
 #define CHECK(cond, what) do { if (cond) passed++; else { failed++; printf("FAIL line %d: %s\n", __LINE__, what); } } while (0)
 
-// Until their files join the test program: hub_api.h's netUp (#277), and hub.cpp's iCloud task loop (the tests call
-// cloudPass themselves).
-static bool wifiUp = true;
-static bool netUp() { return wifiUp; }
+// hub.cpp's iCloud task loop, which is chip-only (the tests call cloudPass themselves).
 static void cloudTask(void *) {}
+// lights.h's color light, which is chip-only (the RMT pulse hardware): each color sent, in order (0xRRGGBB).
+static std::vector<uint32_t> colors;
+static void rgbSet(uint8_t r, uint8_t g, uint8_t b) { colors.push_back((uint32_t)r << 16 | g << 8 | b); }
 // What the fake controllers (FakeCtl, below) were asked: each sealed command opened (its place, the command; the
 // answer each gives: ctrlAnswer) and each Join request (askStatus and askAnswer: what each answers; the place, the
 // type and body).
@@ -66,21 +69,6 @@ static std::string ctrlGot, ctrlAnswer;
 static int askCalls = 0, askSlot = -1, askStatus = 200;
 static std::string askGot, askAnswer;
 
-// hub_api.h's hubCommand, until that file joins (#277): it records the command and gives a set answer.
-static int cmdCalls = 0, cmdSlot = -1;
-static std::string cmdGot, cmdAnswer = "{\"ok\":1}";
-static std::string hubCommand(int slot, const std::string &cmd) {
-  cmdCalls++;
-  cmdSlot = slot;
-  cmdGot = cmd;
-  return cmdAnswer;
-}
-
-// hub_api.h's hubIp and announce, until that file joins (#277): a set address, and the controllers announced.
-static std::string ipNow = "10.0.0.5";
-static std::vector<int> announced;
-static std::string hubIp() { return ipNow; }
-static void announce(int c) { announced.push_back(c); }
 
 // ---- hub_matter.h's chip side (MatterChip), as a fake: the Window coverings by endpoint and what each shows, the
 // homes, the Commissioning window, and the work waiting for the Matter thread (runMatter runs it). Every call that
@@ -351,6 +339,14 @@ static FakeCtl &onLink(int c, const char *id) {
   return f;
 }
 
+// The controllers on Bonjour through the hub (announce): their places, in order.
+static std::string viaHub(const char *id) { std::string n = id; for (auto &ch : n) ch = toupper(ch); return n + " via Tilt Hub._tilt._tcp"; }
+static std::vector<int> announcedOnes() {
+  std::vector<int> v;
+  for (int c = 0; c < MAX_CTRL; c++) if (ctrls[c].used && hubhost::service(viaHub(ctrls[c].s.id))) v.push_back(c);
+  return v;
+}
+
 // A restart puts every global of the hub's parts back to its start value, as the chip does; flash stays.
 static void hubStartValues() {
   for (auto &c : ctrls) c = Ctrl();
@@ -370,7 +366,6 @@ static void hubStartValues() {
   keyMx = nullptr;
   memset(setupPin, 0, sizeof setupPin);
   hubIdKept.clear();
-  cmdCalls = 0; cmdSlot = -1; cmdGot.clear(); cmdAnswer = "{\"ok\":1}";
   memset(alertq, 0, sizeof alertq);
   alertN = 0;
   alertMx = nullptr;
@@ -385,7 +380,6 @@ static void hubStartValues() {
   cloudRun = CloudRun{};
   memset(memos, 0, sizeof memos);
   topicAsk = TopicAsk{};
-  wifiUp = true;
   stage = nullptr; stageSize = 0; stageDelta = false;
   pieceBytes = 480; piecesInFlight = 6;
   memset(uploadUntil, 0, sizeof uploadUntil);
@@ -410,8 +404,13 @@ static void hubStartValues() {
   moves = nullptr;
   homeCode = HomeCode();
   fakeMatter = FakeMatter();
-  ipNow = "10.0.0.5";
-  announced.clear();
+  hubhost::setIp("10.0.0.5");
+  colors.clear();
+  lightTestUntil = 0;
+  resetHeld = 0;
+  windowSeen = addingSeen = false;
+  statusSeen = StatusSeen();
+  bootHeld = 0;
 }
 // A start of the hub as app_main does it, as far as these parts go: the UDP socket is open (hub.cpp), and the UDP task
 // takes what has arrived whenever another task waits (udpTask, on the stand-in board).
@@ -774,10 +773,9 @@ static void testFirstPhone() {
   CHECK(!strcmp(people.keys[slot].name, "Ann's iPhone"), "the phone's name as typed");
   CHECK(!hubOwned(), "no Owner until its first command opens");
   std::string frame = p.seal("/api/info", hboot), resp;
-  cmdAnswer = "{\"ok\":1,\"name\":\"Tilt Hub\"}";
   CHECK(sec(frame, resp, "secDo (first command): the lock is free") == 200, "its first sealed command opens: 200");
-  CHECK(cmdCalls == 1 && cmdGot == "/api/info" && cmdSlot == slot, "hubCommand gets the command and the phone's place");
-  CHECK(p.open(frame, resp) == "{\"ok\":1,\"name\":\"Tilt Hub\"}", "the answer is sealed with the phone's key");
+  std::string info = p.open(frame, resp);
+  CHECK(field(info, "hub") == "tilt" && field(info, "topic") == hexOf(htopic, 16), "hubCommand gets /api/info from an Owner's place (it has the alert topic); the answer is sealed with the phone's key");
   CHECK(people.keys[slot].used == HK_IN && hubOwned(), "it is the Owner");
   CHECK(host::lastLog() == "I hub: Ann's iPhone connected (owner)", "the log says so");
   CHECK(host::flashBlob("hub", "hkeys").size() == sizeof people.keys, "the people are saved");
@@ -792,7 +790,7 @@ static void testWrongSetupCode() {
     char what[80];
     snprintf(what, sizeof what, "wrong setup code %d: its first command is refused with 401", i);
     CHECK(st == 401 && field(resp, "err") == "wrong setup code", what);
-    CHECK(slotOf(p) < 0 && cmdCalls == 0, "a wrong setup code: the place is gone, no command");
+    CHECK(slotOf(p) < 0 && hubhost::hubBoard().apAsks == 0, "a wrong setup code: the place is gone, no command");
   }
   CHECK(host::lastLog() == "W hub: five wrong setup codes: connecting closed for 5 minutes", "the fifth: the log says connecting is closed");
   SimPhone p;
@@ -895,10 +893,10 @@ static void testSealedRefused() {
   o.ctr += 10;
   std::string bent = o.seal("/api/info", hboot);
   bent[22] ^= 0x40;
-  int calls = cmdCalls;
+  int calls = hubhost::hubBoard().apAsks;
   CHECK(sec(bent, resp, "secDo (bad key): the lock is free") == 401 && field(resp, "err") == "bad key", "one byte changed: 401 bad key");
   CHECK(slotOf(o) >= 0 && people.keys[slotOf(o)].used == HK_IN && hubOwned(), "one byte changed: the phone is still in");
-  CHECK(cmdCalls == calls, "a refused frame never reaches hubCommand");
+  CHECK(hubhost::hubBoard().apAsks == calls, "a refused frame never reaches hubCommand");
   CHECK(sec(o.seal("/api/info", hboot), resp, "secDo (after a bad one): the lock is free") == 200, "its next good frame: 200");
 }
 
@@ -925,12 +923,21 @@ static void testLinkVector(const char *path) {
   stateMx = xSemaphoreCreateMutex();
   keysBegin();
   CHECK(hexOf(hboot, 4) == s("boot"), "the hub's boot id is the vector's");
-  cmdAnswer = s("replyOut");
-  host::queueRandom(bytesOf(s("replyRnd")));
+  // The vector's reply seals its replyOut; the hub answers the vector's command with its own words, sealed the same way.
+  uint8_t key[32], cid[8], nonce[12];
+  unhex(s("key"), key, 32);
+  unhex(s("cid"), cid, 8);
+  std::string fr = strOf(s("frame"));
+  memcpy(nonce, fr.data() + 8, 12);
+  std::vector<uint8_t> rnd = bytesOf(s("replyRnd"));
+  std::string vecReply = replySeal(key, cid, nonce, rnd.data(), s("replyOut"));
+  CHECK(hexOf((const uint8_t *)vecReply.data(), (int)vecReply.size()) == s("reply"), "replySeal makes the vector's reply, byte for byte");
+  host::queueRandom(rnd);
   std::string resp;
-  CHECK(sec(strOf(s("frame")), resp, "secDo (vector): the lock is free") == 200, "the vector's frame: 200");
-  CHECK(cmdGot == s("cmd") && cmdSlot == 0, "hubCommand gets the vector's command");
-  CHECK(hexOf((const uint8_t *)resp.data(), (int)resp.size()) == s("reply"), "the answer is the vector's reply, byte for byte");
+  CHECK(sec(fr, resp, "secDo (vector): the lock is free") == 200, "the vector's frame: 200");
+  std::string want = hubCommand(0, s("cmd"));
+  CHECK(want == "{\"ok\":0,\"err\":\"unknown command\"}", "the vector's command is a controller's: the hub does not know it");
+  CHECK(resp == replySeal(key, cid, nonce, rnd.data(), want), "the answer: hubCommand's for the vector's command, sealed with the vector's key and random bytes");
   CHECK(host::randomQueued() == 0, "the reply took the vector's random bytes");
   cJSON_Delete(v);
 }
@@ -942,13 +949,13 @@ static void testWaitingPhone() {
   host::advanceMs(5000);                         // the hub has been up a while
   CHECK(claim(o, "24681357", resp) == 200, "an Owner is in");
   CHECK(pair(w.body("Kid"), out, true, "pairDo (ask): the lock is free") == 200 && w.finish(out, ""), "a phone asks to join");
-  int calls = cmdCalls;
+  int calls = hubhost::hubBoard().apAsks;
   CHECK(sec(w.seal("/api/info", hboot), resp, "secDo (waiting): the lock is free") == 403 && field(resp, "err") == "waiting",
         "a phone that waits sends /api/info: 403 waiting");
-  CHECK(cmdCalls == calls, "a phone that waits: hubCommand is not called");
+  CHECK(hubhost::hubBoard().apAsks == calls, "a phone that waits: hubCommand is not called");
   CHECK(sec(w.seal("/api/leave", hboot), resp, "secDo (leave): the lock is free") == 401 && field(resp, "err") == "not paired",
         "a phone that waits sends /api/leave: 401 not paired");
-  CHECK(slotOf(w) < 0 && cmdCalls == calls, "its Join request is gone");
+  CHECK(slotOf(w) < 0 && hubhost::hubBoard().apAsks == calls, "its Join request is gone");
 
   host::advanceMs(10000);
   CHECK(pair(w2.body("Guest"), out, true, "pairDo (ask again): the lock is free") == 200 && w2.finish(out, ""), "another phone asks");
@@ -957,9 +964,9 @@ static void testWaitingPhone() {
   xSemaphoreGive(keyMx);
   CHECK(r.err == nullptr, "an Owner approves the waiting phone");
   std::string frame = w2.seal("/api/info", hboot);
-  CHECK(sec(frame, resp, "secDo (approved): the lock is free") == 200 && cmdGot == "/api/info" && cmdSlot == slotOf(w2),
-        "the approved phone's command goes through: 200");
-  CHECK(w2.open(frame, resp) == "{\"ok\":1}", "the answer opens with its key");
+  CHECK(sec(frame, resp, "secDo (approved): the lock is free") == 200, "the approved phone's command goes through: 200");
+  std::string info = w2.open(frame, resp);
+  CHECK(field(info, "hub") == "tilt" && field(info, "topic").empty(), "the answer opens with its key: the hub's info, as a Guest sees it (no alert topic)");
 
   // a restart: the people back from flash, the old boot id's frames stale
   uint8_t oldBoot[4];
@@ -1508,7 +1515,7 @@ static void testNothingSent() {
   CHECK(cloudPass() == 30000 && requests().empty() && alertsWaiting() == 1, "no key: no connection, still queued, 30 s");
   cloudFirstStart();
   raiseAlert();
-  wifiUp = false;
+  hubhost::setIp("0.0.0.0");
   CHECK(cloudPass() == 30000 && requests().empty() && alertsWaiting() == 1, "no Wi-Fi: no connection, still queued, 30 s");
   cloudFirstStart(false);
   raiseAlert();
@@ -2114,10 +2121,10 @@ static void testMatterEvents() {
   fm().hs.push_back({1, 4996, 1, "Home"});
   onMatterThread(onHomeRemoved);
   CHECK(inHome, "a home gone, another kept: still in a home");
-  ipNow = "0.0.0.0";
+  hubhost::setIp("0.0.0.0");
   onWifiUp();
   CHECK(!hubhost::service("Tilt Hub._tilthub._tcp"), "no address yet: the hub is not announced");
-  ipNow = "10.0.0.5";
+  hubhost::setIp("10.0.0.5");
   plugIn(0, "a0b1c2d3e4f5", 0, 1);
   plugIn(2, "0011223344ff", 0, 1).addrOk = false;
   ctrls[0].announced = ctrls[2].announced = true;
@@ -2125,7 +2132,7 @@ static void testMatterEvents() {
   onWifiUp();
   const hubhost::Service *s = hubhost::service("Tilt Hub._tilthub._tcp");
   CHECK(s && s->port == 80 && s->txt.at("ip") == "10.0.0.5" && s->txt.at("id") == hubId() && s->txt.at("owned") == "0", "on Wi-Fi: the hub announced, with its address and id, no owner yet");
-  CHECK(announced == std::vector<int>{0}, "on Wi-Fi: each controller in use with an address is announced again");
+  CHECK(announcedOnes() == std::vector<int>{0}, "on Wi-Fi: each controller in use with an address is announced again");
   CHECK(!ctrls[2].announced, "on Wi-Fi: every controller to be announced again");
   CHECK(host::lastLog().find("10.0.0.5") != std::string::npos, "on Wi-Fi: logged");
   onWifiUp();
@@ -2528,17 +2535,20 @@ static void testPushFields(const std::string &wireDir) {
   CHECK(!strcmp(k.b[0].name, "Left") && k.b[0].hid == 0 && k.b[0].ok == 1 && k.b[0].tilt == 42 && k.b[0].tgt == -50 && k.b[0].mov == 1, "the first blind");
   CHECK(!strcmp(k.b[1].name, "Middle") && k.b[1].hid == 1 && k.b[1].ok == 0 && k.b[1].tilt == INT32_MIN && k.b[1].tgt == INT32_MIN && k.b[1].mov == 0, "the second: tilt and target not known");
   CHECK(!strcmp(k.b[2].name, "Right") && k.b[2].tilt == -100 && k.b[2].tgt == INT32_MIN, "the third");
-  CHECK(announced == std::vector<int>{0} && host::lastLog().find("on Thread") != std::string::npos, "announced, logged");
+  CHECK(announcedOnes() == std::vector<int>{0} && ctrls[0].announced, "announced");
+  CHECK(host::lastLog() == "I hub: announced 6055F9AABB0C via Tilt Hub as 10.0.0.5/c/6055f9aabb0c: ESP_OK", "logged");
   // What is not said: "not said" for charging and the source, one tile for all.
   take(a, pushOf("6055f9aabb0c", "a1b2c3d4", ",\"own\":1,\"b\":[]"));
   CHECK(k.chg == -1 && k.src == -1 && k.sep == 0 && !strcmp(k.name, "Den \"Caf\xc3\xa9\""), "a push without them: not said, one tile; the name kept");
-  ctrls[0].announced = true;
+  const hubhost::Service *sv = hubhost::service(viaHub("6055f9aabb0c"));
+  int sets = sv ? sv->sets : -1;
   ctrls[0].hello = "{}";
   take(a, pushOf("6055f9aabb0c", "a1b2c3d4", ",\"own\":0,\"name\":\"Den\""));
-  CHECK(!ctrls[0].announced && ctrls[0].hello.empty() && k.own == 0 && !strcmp(k.name, "Den"), "a new owner state or name: announced again, its hello asked again");
-  ctrls[0].announced = true;
+  sv = hubhost::service(viaHub("6055f9aabb0c"));
+  CHECK(sv && sv->sets == sets + 1 && sv->txt.at("owned") == "0" && sv->txt.at("name") == "Den" && ctrls[0].hello.empty() && k.own == 0 && !strcmp(k.name, "Den"),
+        "a new owner state or name: announced again with them, its hello asked again");
   take(a, pushOf("6055f9aabb0c", "a1b2c3d4", ",\"own\":0,\"name\":\"Den\""));
-  CHECK(ctrls[0].announced, "the same again: not announced again");
+  CHECK(ctrls[0].announced && sv->sets == sets + 1, "the same again: not announced again");
   const char *bad[5] = {"S00not json", "S00{\"boot\":\"a1b2c3d4\"}", "S00{\"id\":\"short\",\"boot\":\"a1b2c3d4\"}", "S00{\"id\":\"ffffffffffff\"}", "S00{\"id\":\"ffffffffffff\",\"boot\":\"zz\"}"};
   for (const char *b : bad) take(a, b);
   CHECK(findCtrl("ffffffffffff") < 0 && !ctrls[1].used, "not JSON, no id or a short one, no boot id or a bad one: nothing");
@@ -2593,6 +2603,7 @@ static void testProvenPushes(const char *path) {
 // A place for a new controller: a free one, else one that never let the hub in and has been quiet for 10 minutes.
 static void testNewPlaces() {
   firstStart();
+  hubhost::setIp("0.0.0.0");                     // off Wi-Fi: none is announced on its own
   host::advanceMs(1000);
   const char *ids[MAX_CTRL] = {"000000000001", "000000000002", "000000000003", "000000000004"};
   for (int i = 0; i < MAX_CTRL; i++) take(addrAt(0x10 + i), pushOf(ids[i], "0a0b0c0d"));
@@ -3105,13 +3116,13 @@ static void testTrial() {
   carePass();
   CHECK(!hubTrial && host::slots().state == host::SLOT_KEPT && hubhost::rollbackAsks() == 0, "up for over a minute: kept");
   host::advanceMs(400000);
-  ipNow = "0.0.0.0";
+  hubhost::setIp("0.0.0.0");
   carePass();
   CHECK(host::slots().state == host::SLOT_KEPT && hubhost::rollbackAsks() == 0, "kept: Wi-Fi gone later changes nothing");
 
   trialStart(true);
   matterUp = true;
-  ipNow = "0.0.0.0";                             // Apple Home up, Wi-Fi not
+  hubhost::setIp("0.0.0.0");                             // Apple Home up, Wi-Fi not
   host::advanceMs(300000);
   carePass();
   CHECK(hubTrial && hubhost::rollbackAsks() == 0, "5 minutes exactly: still waiting");
@@ -3214,7 +3225,7 @@ static void testCareControllers() {
   ctrls[0].seen = ms() - 1199999;
   ctrlAnswer = "{\"ok\":1}";
   carePass();
-  CHECK(announced == std::vector<int>{0}, "heard in the last 20 minutes, not announced: announced");
+  CHECK(announcedOnes() == std::vector<int>{0}, "heard in the last 20 minutes, not announced: announced");
   ctrls[0].announced = true;
   ctrls[0].seen = ms();
   hubhost::hubBoard().services["A0B1C2D3E4F5 via Tilt Hub._tilt._tcp"] = hubhost::Service();
@@ -3224,7 +3235,7 @@ static void testCareControllers() {
   host::advanceMs(2);
   carePass();
   CHECK(!ctrls[0].announced && hubhost::hubBoard().removed == std::vector<std::string>{"A0B1C2D3E4F5 via Tilt Hub._tilt._tcp"}, "quiet for longer: no longer announced on Bonjour");
-  CHECK(host::lastLog() == "I hub: a0b1c2d3e4f5 quiet: no longer announced" && announced.size() == 1, "logged; too quiet to be announced again");
+  CHECK(host::lastLog() == "I hub: a0b1c2d3e4f5 quiet: no longer announced" && announcedOnes().empty(), "logged; too quiet to be announced again");
 
   firstStart();
   FakeCtl &f = onLink(2, "0011223344ff");
@@ -3282,16 +3293,561 @@ static void testCareFirst() {
   careFirst();
   CHECK(ms() == 20000 && hubhost::hubBoard().wifiDisconnects == 0 && hubhost::hubBoard().wifiConnects == 0, "Wi-Fi up after 20 s: nothing");
   firstStart();
-  ipNow = "0.0.0.0";
+  hubhost::setIp("0.0.0.0");
   for (int i = 0; i < 21; i++) hubhost::hubBoard().aps.push_back(hubhost::WifiAp{"net" + std::to_string(i), 1 + i % 11, -40 - i});
   careFirst();
   CHECK(hubhost::hubBoard().wifiDisconnects == 1 && hubhost::hubBoard().wifiConnects == 1 && hubhost::hubBoard().scanHidden, "no Wi-Fi: let go, a scan with hidden networks, joined again");
   CHECK(host::lastLog() == "W hub:   'net19' channel 9 -59 dBm", "each network logged, the first 20");
   firstStart();
-  ipNow = "0.0.0.0";
+  hubhost::setIp("0.0.0.0");
   hubhost::hubBoard().scanFails = true;
   careFirst();
   CHECK(host::lastLog() == "W hub: no Wi-Fi, and the scan did not start" && hubhost::hubBoard().wifiConnects == 1, "a scan that does not start: logged, joined again");
+}
+
+// ---- what the app asks the hub (hub_api.h)
+// A request as the web server hands it to a handler: its method, URL and body.
+static httpd_req_t reqOf(int method, const std::string &uri, const std::string &body = "") {
+  httpd_req_t r = requestOf(body);
+  r.method = method;
+  strlcpy(r.uri, uri.c_str(), sizeof r.uri);
+  return r;
+}
+static std::string wireFile(const std::string &dir, const char *name) {
+  std::ifstream f(dir + "/" + name);
+  std::stringstream ss;
+  ss << f.rdbuf();
+  return ss.str();
+}
+// What the fixture x says is in y: every key of an object with the same value (more keys in y are fine: what the
+// hub adds), every item of a list in order, any other value the same. Where it is not, or "" if it is.
+static std::string notIn(const cJSON *x, const cJSON *y, const std::string &at) {
+  if (!y) return at + ": missing";
+  if (cJSON_IsObject(x)) {
+    if (!cJSON_IsObject(y)) return at + ": not an object";
+    for (const cJSON *k = x->child; k; k = k->next) {
+      std::string bad = notIn(k, cJSON_GetObjectItemCaseSensitive(y, k->string), at + "." + k->string);
+      if (!bad.empty()) return bad;
+    }
+    return "";
+  }
+  if (cJSON_IsArray(x)) {
+    if (!cJSON_IsArray(y) || cJSON_GetArraySize(x) != cJSON_GetArraySize(y)) return at + ": not a list of the same length";
+    for (int i = 0; i < cJSON_GetArraySize(x); i++) {
+      std::string bad = notIn(cJSON_GetArrayItem(x, i), cJSON_GetArrayItem(y, i), at + "[" + std::to_string(i) + "]");
+      if (!bad.empty()) return bad;
+    }
+    return "";
+  }
+  char *px = cJSON_PrintUnformatted(x), *py = cJSON_PrintUnformatted(y);
+  std::string bad = strcmp(px, py) ? at + ": " + px + " / " + py : "";
+  free(px);
+  free(py);
+  return bad;
+}
+// The fixture `fix` is all in `got` (both JSON; notIn): where it is not, or "" if it is.
+static std::string firstDiffering(const std::string &fix, const std::string &got) {
+  cJSON *a = cJSON_Parse(fix.c_str()), *b = cJSON_Parse(got.c_str());
+  std::string bad = !a ? "(the fixture is not JSON)" : !b ? "(the answer is not JSON)" : notIn(a, b, "");
+  if (a) cJSON_Delete(a);
+  if (b) cJSON_Delete(b);
+  return bad;
+}
+// A sealed command from phone p, the way the app sends it (secDo): the answer opened, or the refusal as it came.
+static std::string cmdOf(SimPhone &p, const std::string &cmd, int *status = nullptr) {
+  std::string frame = p.seal(cmd, hboot), resp;
+  int st = sec(frame, resp, "secDo (a command): the lock is free");
+  if (status) *status = st;
+  return st == 200 ? p.open(frame, resp) : resp;
+}
+// A hub with alerts running (as app_main starts it), an Owner (o) and a Guest (g) let in to every controller.
+static void ownerAndGuest(SimPhone &o, SimPhone &g) {
+  cloudFirstStart();
+  host::advanceMs(5000);
+  std::string out, resp;
+  CHECK(claim(o, "24681357", resp) == 200, "an Owner is in");
+  CHECK(pair(g.body("Guest"), out, true, "pairDo (a Guest asks): the lock is free") == 200 && g.finish(out, ""), "a phone asks to join");
+  xSemaphoreTake(keyMx, portMAX_DELAY);
+  PeopleResult r = people.apply(PO_APPROVE, slotOf(o), g.cid);
+  xSemaphoreGive(keyMx);
+  CHECK(r.err == nullptr && people.role(slotOf(g)) == HUB_GUEST, "the Owner lets it in: a Guest");
+}
+
+// The relay to a controller: which paths go through, the hello from memory, the status passed back.
+static void testRelay() {
+  firstStart();
+  FakeCtl &f = onLink(0, "a0b1c2d3e4f5");
+  httpd_req_t r = reqOf(HTTP_GET, "/c/ffffffffffff/x/hello");
+  CHECK(hRelay(&r) == ESP_OK && r.status == "410 Gone" && field(r.sent, "err") == "not on this hub", "an id the hub does not know: 410");
+  ctrls[1].used = true;
+  strlcpy(ctrls[1].s.id, "001122334455", sizeof ctrls[1].s.id);
+  r = reqOf(HTTP_GET, "/c/001122334455/x/hello");
+  hRelay(&r);
+  CHECK(r.status == "504 Gateway Timeout" && field(r.sent, "err") == "the controller has not checked in yet", "known, not heard since the start: 504");
+  r = reqOf(HTTP_POST, "/c/a0b1c2d3e4f5/x/pair", "{}");
+  hRelay(&r);
+  CHECK(r.status == "404 Not Found" && field(r.sent, "err") == "not through the hub", "/x/pair: not through the hub (Bluetooth only), 404");
+  r = reqOf(HTTP_GET, "/c/a0b1c2d3e4f5/x");
+  hRelay(&r);
+  CHECK(r.status == "404 Not Found", "/x by GET: 404");
+  size_t sentBefore = hubhost::sent().size();
+  r = reqOf(HTTP_POST, "/c/a0b1c2d3e4f5/x", std::string(2201, 'x'));
+  hRelay(&r);
+  CHECK(r.status == "400 Bad Request" && field(r.sent, "err") == "too big", "a body over 2200 bytes: 400");
+  r = reqOf(HTTP_POST, "/c/a0b1c2d3e4f5/x", "short");
+  r.content_len = 100;
+  CHECK(hRelay(&r) == ESP_FAIL && r.sends == 0, "the connection closes before the body is in: the request fails");
+  CHECK(hubhost::sent().size() == sentBefore, "none of those reached the controller");
+  r = reqOf(HTTP_POST, "/c/a0b1c2d3e4f5/api/update", "");
+  hRelay(&r);
+  CHECK(r.status == "403 Forbidden" && r.sent.find("has to allow this update first") != std::string::npos, "POST /api/update: the firmware upload (hUpload)");
+
+  SimPhone p;
+  memcpy(p.key, f.key, 32);
+  memcpy(p.cid, f.cid, 8);
+  std::string frame = p.seal("/api/state", f.boot);
+  ctrlAnswer = "{\"ok\":1,\"pct\":80}";
+  r = reqOf(HTTP_POST, "/c/a0b1c2d3e4f5/x?t=1", frame);
+  r.timeouts = 1;
+  r.piece = 10;
+  CHECK(hRelay(&r) == ESP_OK && r.status == "200 OK" && r.type == "application/octet-stream" && r.headers["Cache-Control"] == "no-store",
+        "a sealed command: passed on, its sealed answer back as it came (a slow body, a query on the URL)");
+  CHECK(!f.got.empty() && f.got.back() == "X/api/state" && p.open(frame, r.sent) == ctrlAnswer, "the controller opens it; the phone opens the answer");
+  f.status = 401;
+  f.text = "{\"err\":\"not paired\"}";
+  r = reqOf(HTTP_POST, "/c/a0b1c2d3e4f5/x", p.seal("/api/state", f.boot));
+  hRelay(&r);
+  CHECK(r.status == "401 Unauthorized" && r.type == "application/json" && r.sent == f.text, "the controller's refusal: its status and words passed back");
+  f.status = 200;
+
+  size_t asked = f.got.size();
+  r = reqOf(HTTP_GET, "/c/a0b1c2d3e4f5/x/hello");
+  hRelay(&r);
+  CHECK(f.got.size() == asked + 1 && f.got.back() == "H" && r.status == "200 OK" && r.sent == helloOf(f) && r.type == "application/json",
+        "a hello with none in memory: the controller's own");
+  Ctrl &k = ctrls[0];
+  k.hello = "{\"id\":\"a0b1c2d3e4f5\",\"mem\":1}";
+  strlcpy(k.pushBoot, "b0000000", sizeof k.pushBoot);
+  strlcpy(k.helloBoot, "b0000000", sizeof k.helloBoot);
+  k.seen = ms();
+  asked = f.got.size();
+  r = reqOf(HTTP_GET, "/c/a0b1c2d3e4f5/x/hello?again=1");
+  hRelay(&r);
+  CHECK(f.got.size() == asked && r.sent == k.hello && r.type == "application/json" && r.headers["Cache-Control"] == "no-store", "a hello in memory, the same start of the controller: from memory");
+  strlcpy(k.pushBoot, "b0000001", sizeof k.pushBoot);
+  r = reqOf(HTTP_GET, "/c/a0b1c2d3e4f5/x/hello");
+  hRelay(&r);
+  CHECK(f.got.size() == asked + 1 && r.sent == helloOf(f), "the controller started again since: asked");
+  strlcpy(k.pushBoot, "b0000000", sizeof k.pushBoot);
+  k.seen = ms();
+  host::advanceMs(1200000);
+  r = reqOf(HTTP_GET, "/c/a0b1c2d3e4f5/x/hello");
+  hRelay(&r);
+  CHECK(f.got.size() == asked + 2, "not heard for 20 minutes: asked");
+
+  askAnswer = "{\"ok\":1,\"wait\":1}";
+  r = reqOf(HTTP_POST, "/c/a0b1c2d3e4f5/x/ask", "{\"pub\":\"x\"}");
+  hRelay(&r);
+  CHECK(askGot == "A{\"pub\":\"x\"}" && r.status == "200 OK" && r.sent == askAnswer && r.type == "application/json", "/x/ask: a Join request passed on");
+  f.answers['R'] = {403, "{\"err\":\"not now\"}"};
+  r = reqOf(HTTP_POST, "/c/a0b1c2d3e4f5/x/recover", "{}");
+  hRelay(&r);
+  CHECK(f.got.back() == "R{}" && r.status == "403 Forbidden" && r.sent == "{\"err\":\"not now\"}", "/x/recover: passed on, its status back");
+  f.answers['Q'] = {200, "{\"turn\":1}"};
+  r = reqOf(HTTP_GET, "/c/a0b1c2d3e4f5/x/recstate");
+  hRelay(&r);
+  CHECK(f.got.back() == "Q" && r.sent == "{\"turn\":1}", "/x/recstate: passed on");
+
+  f.quiet = 2;
+  uint32_t t0 = ms();
+  r = reqOf(HTTP_POST, "/c/a0b1c2d3e4f5/x/ask", "{}");
+  hRelay(&r);
+  CHECK(r.status == "504 Gateway Timeout" && field(r.sent, "err") == "the controller did not answer through the hub", "no answer: 504");
+  CHECK(ms() - t0 >= 8000, "a Join request waits 4 seconds for each of two tries");
+  f.quiet = 2;
+  t0 = ms();
+  r = reqOf(HTTP_POST, "/c/a0b1c2d3e4f5/x", p.seal("/api/state", f.boot));
+  hRelay(&r);
+  CHECK(r.status == "504 Gateway Timeout" && ms() - t0 >= 5000 && ms() - t0 < 8000, "a command waits 2.5 seconds for each try");
+}
+
+// What the hub tells its people: /api/info, as the app reads it (firmware/blinds_matter/test/wire/hub_info.json).
+static void testInfo(const std::string &wireDir) {
+  std::string fix = wireFile(wireDir, "hub_info.json");
+  CHECK(!fix.empty(), "wire/hub_info.json reads");
+  SimPhone o, g;
+  ownerAndGuest(o, g);
+  std::string keepVersion = hubhost::appVersion();
+  hubhost::appVersion() = "0.3.5";
+  hubhost::setIp("192.168.1.40");
+  hubhost::hubBoard().apRssi = -52;
+  matterUp = true;
+  inHome = true;
+  fm().hs = {{1, 4937, 0x12345678, "Home"}};
+  host::advanceMs(5321400 - ms());
+  FakeCtl &f = onLink(0, "a1b2c3d4e5f6");
+  (void)f;
+  Ctrl &a = ctrls[0];
+  strlcpy(a.name, "Den \"Caf\xc3\xa9\"", sizeof a.name);
+  strlcpy(a.fw, "2.2.1", sizeof a.fw);
+  unhex("0011223344556677", a.s.cid, 8);
+  a.seen = ms() - 4000;
+  a.pct = 82; a.low = 0; a.otaSt = OTA_NONE; a.otaPct = 0; a.chg = 1; a.src = 2; a.own = 1;
+  a.s.ep[0] = 2; a.s.ep[1] = 3; a.s.ep[2] = 4;
+  ThreadChild kid = {};
+  memcpy(kid.ext, (const uint8_t *)&a.addr.sin6_addr + 8, 8);
+  kid.ext[0] ^= 0x02;
+  kid.avgRssi = -61; kid.lqiIn = 3;
+  ThreadChild other = kid;
+  other.ext[7] ^= 1; other.avgRssi = -90; other.lqiIn = 1;
+  fakeThread.now.channel = 15;
+  fakeThread.now.kids = {other, kid};
+  Ctrl &b = ctrls[1];
+  b.used = true;
+  strlcpy(b.s.id, "0a0b0c0d0e0f", sizeof b.s.id);
+  strlcpy(b.name, "Den", sizeof b.name);
+  strlcpy(b.fw, "2.2.0", sizeof b.fw);
+  b.s.keyState = KEY_NONE; b.seen = 0; b.pct = 0; b.low = 0; b.addrOk = false;
+  b.otaSt = OTA_FAILED; b.otaPct = 37;
+  strlcpy(b.otaErr, "the controller stopped answering", sizeof b.otaErr);
+  b.chg = -1; b.src = -1; b.own = 0;
+  const uint8_t ble[6] = {0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa};
+  memcpy(newOnes[0].addr, ble, 6);
+  newOnes[0].rssi = -70; newOnes[0].seen = ms() - 12000;
+  memcpy(newOnes[1].addr, ble, 6);
+  newOnes[1].addr[0] = 0x11; newOnes[1].rssi = -60; newOnes[1].seen = ms() - 300001;   // heard over 5 minutes ago
+  std::string info = cmdOf(o, "/api/info");
+  std::string diff = firstDiffering(fix, info);
+  CHECK(diff.empty(), ("/api/info as an Owner: every field of wire/hub_info.json, the same " + diff).c_str());
+  CHECK(field(info, "topic") == hexOf(htopic, 16) && numField(info, "heap") == 180000 && numField(info, "heapMin") == 150000,
+        "an Owner also gets the hub's alert topic, and the free memory");
+  CHECK(!fakeThread.now.kids.empty() && !fm().locked, "the Matter lock free again");
+
+  std::string guest = cmdOf(g, "/api/info");
+  CHECK(guest.find("\"c\":[{\"id\":\"a1b2c3d4e5f6\"") != std::string::npos && guest.find("0a0b0c0d0e0f") != std::string::npos &&
+        guest.find("\"new\":[]") != std::string::npos && field(guest, "topic").empty(), "a Guest let in to every controller: all of them; no new ones nearby, no alert topic");
+  Rooms one;
+  one.all = false; one.n = 1;
+  strlcpy(one.ids[0], "a1b2c3d4e5f6", sizeof one.ids[0]);
+  people.setRooms(slotOf(g), one);
+  guest = cmdOf(g, "/api/info");
+  CHECK(guest.find("a1b2c3d4e5f6") != std::string::npos && guest.find("0a0b0c0d0e0f") == std::string::npos, "a Guest with one controller: only that one");
+  hubhost::hubBoard().joined = false;
+  hubhost::setIp("0.0.0.0");
+  info = cmdOf(o, "/api/info");
+  CHECK(numField(info, "wifi") == 0 && field(info, "ip") == "0.0.0.0", "off Wi-Fi: no signal, no address");
+  hubhost::hubBoard().noStation = true;
+  CHECK(field(cmdOf(o, "/api/info"), "ip") == "0.0.0.0", "no Wi-Fi interface at all: no address");
+  hubhost::appVersion() = keepVersion;
+}
+
+// The people list, as the app reads it (firmware/blinds_matter/test/wire/keys.json): an Owner, a Guest and a phone
+// that waits, asked by the Owner.
+static void testPeopleList(const std::string &wireDir) {
+  std::string fix = wireFile(wireDir, "keys.json");
+  CHECK(!fix.empty(), "wire/keys.json reads");
+  HubKey keys[HUB_KEYS] = {};
+  const char *ids[3] = {"0102030405060708", "a1b2c3d4e5f60718", "ffeeddccbbaa9988"};
+  const char *names[3] = {"Mom\xe2\x80\x99s \"caf\xc3\xa9\"", "Den\\Kid", "Guest"};
+  for (int i = 0; i < 3; i++) {
+    keys[i].used = i == 2 ? HK_ASKED : HK_IN;
+    keys[i].role = i == 0;
+    unhex(ids[i], keys[i].id, 8);
+    strlcpy(keys[i].name, names[i], sizeof keys[i].name);
+    for (int b = 0; b < 32; b++) keys[i].key[b] = (uint8_t)(i * 50 + b);
+  }
+  for (uint32_t n = 0; askCode(keys[2].key) != "0427" && n < 1000000; n++) memcpy(keys[2].key, &n, 4);   // the waiting phone's code
+  CHECK(askCode(keys[2].key) == "0427", "a key whose 4-digit code is the fixture's");
+  host::wipeFlash();
+  host::putFlashBlob("hub", "hkeys", keys, sizeof keys);
+  start();
+  SimPhone mom;
+  memcpy(mom.cid, keys[0].id, 8);
+  memcpy(mom.key, keys[0].key, 32);
+  std::string list = cmdOf(mom, "/api/keys");
+  CHECK(firstDiffering(fix, list).empty(), ("/api/keys: the same as wire/keys.json " + firstDiffering(fix, list)).c_str());
+}
+
+// Every command in hubCommand, as an Owner and as a Guest.
+static void testHubCommands() {
+  SimPhone o, g;
+  ownerAndGuest(o, g);
+  onLink(1, "a0b1c2d3e4f5");
+  const char *ownerOnly[] = {"/api/light?l=15&v=1", "/api/net", "/api/mem", "/api/testalert", "/api/hubupdate", "/api/upload?id=a0b1c2d3e4f5",
+                             "/api/homecode", "/api/sharecode", "/api/backups", "/api/backup?id=a0b1c2d3e4f5", "/api/replace?old=a&new=b",
+                             "/api/resetpeople", "/api/nosuch"};
+  int waiting = alertsWaiting();
+  for (const char *c : ownerOnly) {
+    int st = 0;
+    std::string a = cmdOf(g, c, &st);
+    CHECK(st == 200 && field(a, "err") == "only the hub's owner can do that", (std::string("a Guest: ") + c + " refused").c_str());
+  }
+  CHECK(!lightTestUntil && !hubUpdUntil && !uploadUntil[1] && alertsWaiting() == waiting && hubOwned(), "a Guest's refused commands: nothing done");
+  CHECK(cmdOf(g, "/api/keys").find("\"keys\":[") != std::string::npos, "a Guest may list the hub's people (hub_people.h)");
+  const char *OK = "{\"ok\":1}";
+
+  // the lights, by hand for a minute
+  CHECK(cmdOf(o, "/api/light?l=15&v=1") == OK && host::board().level[15] == 1 && lightTestUntil == ((ms() + 60000) | 1), "/api/light l=15 v=1: the one-color LED on, the light test for a minute");
+  CHECK(cmdOf(o, "/api/light?l=15&v=0") == OK && host::board().level[15] == 0, "l=15 v=0: off");
+  CHECK(cmdOf(o, "/api/light?l=8&r=255&g=16&b=1") == OK && !colors.empty() && colors.back() == 0xFF1001, "l=8: the color light set");
+  CHECK(field(cmdOf(o, "/api/light?l=3"), "err") == "l=15&v=0|1 or l=8&r=&g=&b=", "another light: how to ask");
+  // the Thread network
+  CHECK(field(cmdOf(o, "/api/net"), "err") == "no Thread network", "/api/net with no Thread network: said so");
+  fakeThread.ds = {0x0e, 0x08, 0x00, 0x01};
+  CHECK(field(cmdOf(o, "/api/net"), "ds") == "0e080001", "/api/net: the active dataset, in hex");
+  // the memory
+  hubhost::hubBoard().heap = hubhost::HeapInfo{111, 22, 333, 44, 5};
+  std::string mem = cmdOf(o, "/api/mem");
+  CHECK(numField(mem, "free") == 111 && numField(mem, "big") == 22 && numField(mem, "used") == 333 && numField(mem, "min") == 44 && numField(mem, "blocks") == 5,
+        "/api/mem: free, the biggest block, used, the low point, blocks");
+  CHECK(mem.find("\"tasks\":{\"cloud\":4096}") != std::string::npos, "and each task's stack low point");
+  // a test alert, the hub's own update, a controller's
+  CHECK(cmdOf(o, "/api/testalert") == OK && alertsWaiting() == waiting + 1, "/api/testalert: an alert to the hub's owners, queued");
+  CHECK(cmdOf(o, "/api/hubupdate") == OK && hubUpdUntil == ((ms() + 300000) | 1), "/api/hubupdate: one hub update, for 5 minutes");
+  CHECK(cmdOf(o, "/api/upload?id=a0b1c2d3e4f5") == OK && uploadUntil[1] == ((ms() + 300000) | 1), "/api/upload: one upload for that controller, for 5 minutes");
+  CHECK(field(cmdOf(o, "/api/upload?id=ffffffffffff"), "err") == "no such controller", "/api/upload for an unknown id: said so");
+  // the codes for the home apps (hub_matter.h)
+  homeManual = "1234-567-8901";
+  CHECK(field(cmdOf(o, "/api/homecode"), "code") == "1234-567-8901", "/api/homecode: the hub's own code (hub_matter.h homeCodeJson)");
+  CHECK(field(cmdOf(o, "/api/sharecode"), "err") == "the hub's Matter is not running yet: try again in a minute", "/api/sharecode: a one-time code (hub_matter.h shareCodeJson)");
+  // backups
+  CHECK(cmdOf(o, "/api/backups") == "{\"ok\":1,\"b\":[]}", "/api/backups: none yet");
+  BackupMeta m = {};
+  strlcpy(m.id, "a0b1c2d3e4f5", sizeof m.id);
+  strlcpy(m.name, "Den \"1\"", sizeof m.name);
+  m.when = 1795319000;
+  nvs_set_blob(nv, "bm0", &m, sizeof m);
+  const uint8_t blob[3] = {1, 2, 0xab};
+  nvs_set_blob(nv, "bk0", blob, sizeof blob);
+  BackupMeta m2 = m;
+  strlcpy(m2.id, "0011223344ff", sizeof m2.id);
+  memset(m2.name, 'x', sizeof m2.name);          // not ended in flash: cut at 32
+  nvs_set_blob(nv, "bm2", &m2, sizeof m2);
+  nvs_set_blob(nv, "bm3", &m, 5);                // another size: not a backup
+  std::string bl = cmdOf(o, "/api/backups");
+  CHECK(bl == "{\"ok\":1,\"b\":[{\"id\":\"a0b1c2d3e4f5\",\"name\":\"Den \\\"1\\\"\",\"when\":1795319000},{\"id\":\"0011223344ff\",\"name\":\"" + std::string(32, 'x') + "\",\"when\":1795319000}]}",
+        "/api/backups: each one's id, name and time");
+  CHECK(cmdOf(o, "/api/backup?id=a0b1c2d3e4f5") == "{\"ok\":1,\"d\":\"0102ab\"}", "/api/backup: its blob, in hex");
+  CHECK(field(cmdOf(o, "/api/backup?id=0011223344ff"), "err") == "no backup", "a backup with no blob: said so");
+  CHECK(field(cmdOf(o, "/api/backup?id=ffffffffffff"), "err") == "no backup of that controller", "no backup of that controller: said so");
+  CHECK(field(cmdOf(o, "/api/nosuch"), "err") == "unknown command", "anything else: unknown command");
+
+  // the people: a Guest leaves, then every phone is forgotten (the hub says on Bonjour it has no owner)
+  announceHub();
+  const hubhost::Service *s = hubhost::service("Tilt Hub._tilthub._tcp");
+  int sets = s ? s->sets : -1;
+  CHECK(cmdOf(g, "/api/leave") == OK && slotOf(g) < 0, "/api/leave: the Guest is gone (hub_people.h)");
+  s = hubhost::service("Tilt Hub._tilthub._tcp");
+  CHECK(s && s->sets == sets + 1 && s->txt.at("owned") == "1", "a leave: the hub announced again, still owned");
+  CHECK(cmdOf(o, "/api/resetpeople") == OK && !hubOwned(), "/api/resetpeople: no one left");
+  s = hubhost::service("Tilt Hub._tilthub._tcp");
+  CHECK(s && s->sets == sets + 2 && s->txt.at("owned") == "0", "announced again: no owner");
+}
+
+// A new controller takes an old one's place: the old one's Home tiles move over.
+static void testReplace() {
+  homeStart();
+  SimPhone o;
+  std::string resp;
+  CHECK(claim(o, "24681357", resp) == 200, "an Owner is in");
+  plugIn(0, "a0b1c2d3e4f5", 0, 1);
+  show(0);
+  uint16_t oldTile = ctrls[0].s.ep[0];
+  plugIn(1, "0011223344ff", 0, 1);
+  show(1);
+  uint16_t newTile = ctrls[1].s.ep[0];
+  CHECK(oldTile && newTile && oldTile != newTile, "each has its own tile");
+  CHECK(field(cmdOf(o, "/api/replace?old=ffffffffffff&new=0011223344ff"), "err") == "unknown controller", "an unknown old one: refused");
+  CHECK(field(cmdOf(o, "/api/replace?old=0011223344ff&new=0011223344ff"), "err") == "unknown controller", "the same one twice: refused");
+  CHECK(field(cmdOf(o, "/api/replace?old=a0b1c2d3e4f5&new=0011223344ff"), "err") == "only just after setup", "the new one never heard since the start: refused");
+  ctrls[1].firstSeen = ms();
+  host::advanceMs(900001);
+  CHECK(field(cmdOf(o, "/api/replace?old=a0b1c2d3e4f5&new=0011223344ff"), "err") == "only just after setup", "first heard over 15 minutes ago: refused");
+  CHECK(ctrls[0].used && ctrls[1].s.ep[0] == newTile && fm().dropped.empty() && !fm().locked, "refused: nothing changed, the Matter lock free");
+  ctrls[1].firstSeen = ms();
+  int lifts = fm().tiles[oldTile].lifts;
+  CHECK(cmdOf(o, "/api/replace?old=a0b1c2d3e4f5&new=0011223344ff") == "{\"ok\":1}", "the new one met in the last 15 minutes: done");
+  CHECK(fm().dropped == std::vector<uint16_t>{newTile} && ctrls[1].s.ep[0] == oldTile && ctrls[1].s.sep == 0 && ctrls[1].tileLift[0] == -1 && !ctrls[1].tileLabel[0][0],
+        "the new one's own tile gone; it has the old one's tile and tile setting, shown afresh");
+  CHECK(!ctrls[0].used && !ctrls[0].addrOk && findCtrl("a0b1c2d3e4f5") < 0 && !fm().locked, "the old one's place freed; the Matter lock free");
+  CHECK(flashSaved(1).ep[0] == oldTile, "saved");
+  CHECK(host::lastLog() == "I hub: 0011223344ff replaces a0b1c2d3e4f5 (Home tiles moved)", "logged");
+  runMatter();
+  CHECK(fm().tiles.count(oldTile) && fm().tiles[oldTile].lifts == lifts + 1 && fm().tiles[oldTile].label == "Den", "Home shows the new one on the old tile");
+
+  matterUp = false;                              // Matter not running: no tiles to drop, no lock to take
+  plugIn(0, "a0b1c2d3e4f6", 0, 1).s.ep[0] = 9;
+  ctrls[0].firstSeen = ms();
+  CHECK(cmdOf(o, "/api/replace?old=0011223344ff&new=a0b1c2d3e4f6") == "{\"ok\":1}" && fm().dropped.size() == 1 && ctrls[0].s.ep[0] == oldTile,
+        "Matter not running: the tiles move, none dropped");
+}
+
+// The web server: its settings and routes, and every route sent a request.
+static void testRoutes() {
+  firstStart();
+  httpBegin();
+  const hubhost::Server &s = hubhost::hubBoard().server;
+  CHECK(s.started && s.stack == 6144 && s.wildcard && s.lru && s.sockets == 5 && s.maxRoutes == 12 && s.recvWait == 30, "the web server: started with its settings");
+  std::string routes;
+  for (const hubhost::Route &x : s.routes) routes += std::string(x.method == HTTP_GET ? "GET " : "POST ") + x.uri + ";";
+  CHECK(routes == "GET /c/*;POST /c/*;GET /hub;GET /hub/x/hello;POST /hub/x/pair;POST /hub/x/ask;POST /hub/x;POST /hub/api/update;", "its routes, in order");
+
+  httpd_req_t r = reqOf(HTTP_GET, "/hub");
+  CHECK(hubhost::serve(&r) && r.status == "200 OK" && r.type == "application/json" && r.headers["Cache-Control"] == "no-store" &&
+        r.sent == "{\"hub\":\"tilt\",\"id\":\"" + hubId() + "\",\"owned\":0}", "GET /hub: a Tilt Hub, its id, no owner yet");
+  r = reqOf(HTTP_GET, "/hub/x/hello");
+  CHECK(hubhost::serve(&r) && field(r.sent, "id") == hubId() && field(r.sent, "name") == "Tilt Hub" && field(r.sent, "fw") == hubhost::appVersion() &&
+        field(r.sent, "boot") == hexOf(hboot, 4) && numField(r.sent, "owned") == 0 && field(r.sent, "kind") == "hub" && numField(r.sent, "proto") == LINK_PROTO,
+        "GET /hub/x/hello: its id, firmware, boot id, no owner, a hub, the link's version");
+  SimPhone o;
+  r = reqOf(HTTP_POST, "/hub/x/pair", o.body());
+  CHECK(hubhost::serve(&r) && r.status == "200 OK" && o.finish(r.sent, "24681357"), "POST /hub/x/pair: the first phone pairs");
+  std::string frame = o.seal("/api/info", hboot);
+  r = reqOf(HTTP_POST, "/hub/x", frame);
+  CHECK(hubhost::serve(&r) && r.status == "200 OK" && r.type == "application/octet-stream" && field(o.open(frame, r.sent), "hub") == "tilt", "POST /hub/x: a sealed command, its sealed answer");
+  r = reqOf(HTTP_GET, "/hub");
+  CHECK(hubhost::serve(&r) && numField(r.sent, "owned") == 1, "GET /hub: owned now");
+  r = reqOf(HTTP_POST, "/hub/x", "abc");
+  CHECK(hubhost::serve(&r) && r.status == "400 Bad Request" && r.type == "application/json" && field(r.sent, "err") == "short", "a short frame: 400, in plain JSON");
+  r = reqOf(HTTP_POST, "/hub/x", std::string(2201, 'x'));
+  CHECK(hubhost::serve(&r) && r.status == "400 Bad Request" && field(r.sent, "err") == "bad request", "POST /hub/x over 2200 bytes: 400");
+  host::advanceMs(10000);
+  SimPhone w;
+  r = reqOf(HTTP_POST, "/hub/x/ask", w.body("Kid"));
+  r.timeouts = 2;
+  CHECK(hubhost::serve(&r) && r.status == "200 OK" && numField(r.sent, "wait") == 1, "POST /hub/x/ask: a Join request (a slow body)");
+  r = reqOf(HTTP_POST, "/hub/x/ask", std::string(601, 'x'));
+  CHECK(hubhost::serve(&r) && r.status == "400 Bad Request", "POST /hub/x/ask over 600 bytes: 400");
+  r = reqOf(HTTP_POST, "/hub/x/pair", "{}");
+  r.content_len = 50;
+  CHECK(hubhost::serve(&r) && r.status == "400 Bad Request", "POST /hub/x/pair, the connection closed before the body is in: 400");
+  r = reqOf(HTTP_POST, "/hub/api/update", "");
+  CHECK(hubhost::serve(&r) && r.status == "403 Forbidden", "POST /hub/api/update: the hub's own update (hHubUpdate)");
+  r = reqOf(HTTP_GET, "/c/ffffffffffff/x/hello");
+  CHECK(hubhost::serve(&r) && r.status == "410 Gone", "GET /c/...: the relay");
+  r = reqOf(HTTP_POST, "/c/ffffffffffff/x", "x");
+  CHECK(hubhost::serve(&r) && r.status == "410 Gone", "POST /c/...: the relay");
+  r = reqOf(HTTP_GET, "/other");
+  CHECK(!hubhost::serve(&r), "any other path: no route");
+
+  firstStart();
+  hubhost::hubBoard().server.startFails = true;
+  httpBegin();
+  CHECK(hubhost::hubBoard().server.routes.empty() && host::lastLog() == "E hub: web server did not start", "a web server that does not start: logged, no routes");
+}
+
+
+// ---- the status light and the BOOT button (hub_status.h)
+// n tenths of a second of the status light: the colors sent meanwhile.
+static std::vector<uint32_t> lightFor(int n) {
+  colors.clear();
+  for (int i = 0; i < n; i++) { statusPass(); host::advanceMs(100); }
+  return colors;
+}
+// A hub that is all well: up 2 minutes, Matter running, on Wi-Fi in a home, leading its Thread network.
+static void lightStart() {
+  firstStart();
+  matterUp = true;
+  inHome = true;
+  fakeThread.now.role = 4;
+  host::advanceMs(120000);
+}
+// The light shows `on` for the first onT ticks of every onT + offT, and is dark for the rest (two rounds).
+static bool blinks(uint32_t on, int onT, int offT) {
+  bool ok = true;
+  for (int t = 0; t < 2 * (onT + offT); t++) ok = ok && statusWant(t) == (t % (onT + offT) < onT ? on : 0u);
+  return ok;
+}
+static void testStatusLight() {
+  const uint32_t RED = 0xFF0000, BLUE = 0x0000FF, WHITE = 0xFFFFFF;
+  lightStart();
+  CHECK(lightFor(1) == std::vector<uint32_t>{0}, "all well: dark");
+  CHECK(lightFor(30).empty(), "only changes are sent");
+  CHECK(fakeThread.looks == 4 && fm().work.size() == 4 && statusSeen.role == 4 && statusSeen.wifi, "Thread, Wi-Fi and the Commissioning window looked at once a second");
+  fm().open = true;
+  runMatter();
+  CHECK(windowSeen && !addingSeen, "the window looked at on the Matter thread");
+  CHECK(lightFor(1) == std::vector<uint32_t>{BLUE}, "the Commissioning window open: solid blue");
+  addingSeen = true;
+  CHECK(blinks(BLUE, 2, 2), "a home app adding the hub: blinking blue, 2 on and 2 off");
+  matterUp = false;
+  CHECK(blinks(BLUE, 2, 2), "being added beats a problem");
+  addingSeen = false;
+  CHECK(blinks(RED, 5, 5), "Matter not running: flashing red, 5 on and 5 off");
+  matterUp = true;
+  CHECK(statusWant(0) == BLUE, "Matter running again, the window open: blue");
+  windowSeen = false;
+  statusSeen.wifi = false;
+  CHECK(blinks(RED, 5, 5), "in a home and off Wi-Fi: flashing red");
+  inHome = false;
+  CHECK(statusWant(0) == 0, "off Wi-Fi before any home: all well (a new hub gets its Wi-Fi as it is added)");
+  inHome = true;
+  statusSeen.wifi = true;
+  statusSeen.role = 1;
+  CHECK(blinks(RED, 5, 5), "Thread detached: flashing red");
+  statusSeen.role = 2;
+  CHECK(statusWant(0) == 0, "a Thread child: all well");
+
+  host::advanceMs(1800000);
+  onLink(0, "a0b1c2d3e4f5");
+  ctrls[0].seen = ms() - 1800000;
+  ctrls[1].used = true;                          // not set up with the hub: never missed
+  CHECK(statusWant(0) == 0, "a controller quiet for 30 minutes exactly: dark");
+  host::advanceMs(1);
+  CHECK(blinks(RED, 5, 5), "quiet for longer: flashing red");
+  ctrls[0].seen = 0;
+  CHECK(statusWant(0) == RED, "never heard since the start: red");
+  ctrls[0].seen = ms();
+  ctrls[0].low = 1;
+  CHECK(blinks(0xFFA000, 10, 20), "a controller's battery too low: slow yellow, 1 second on and 2 off");
+  newOnes[0].seen = ms() - 299999;
+  CHECK(statusWant(10) == 0x00FF00, "a new controller nearby: solid green, over the yellow");
+  newOnes[0].seen = ms() - 300000;
+  CHECK(statusWant(10) == 0, "heard 5 minutes ago: not new any more");
+  windowSeen = true;
+  CHECK(statusWant(10) == BLUE, "the window open: blue, over the green and yellow");
+  otaFor = 0;
+  CHECK(blinks(0xA000FF, 2, 2), "an update going out: blinking purple, over the open window");
+  ctrls[0].seen = 0;
+  CHECK(blinks(RED, 5, 5), "a problem beats an update");
+  addingSeen = true;
+  CHECK(blinks(BLUE, 2, 2), "being added beats a problem");
+  resetHeld = 5;
+  CHECK(blinks(WHITE, 3, 3), "BOOT held: blinking white, over everything");
+  resetHeld = 1000;
+  CHECK(blinks(WHITE, 1, 1), "resetting: fast white");
+
+  firstStart();
+  host::advanceMs(90000);
+  CHECK(statusWant(0) == 0, "Matter not running 90 seconds after the start: not shown yet (all that is still coming up)");
+  host::advanceMs(1);
+  CHECK(statusWant(0) == RED, "after 90 seconds: red");
+
+  lightStart();
+  lightFor(1);
+  lightTestUntil = (ms() + 1000) | 1;
+  CHECK(lightFor(10).empty() && lightTestUntil, "the owner's light test: the light left as set");
+  CHECK(lightFor(2) == std::vector<uint32_t>{0} && !lightTestUntil, "the test over: the color sent again");
+  matterUp = false;
+  int work = (int)fm().work.size();
+  lightFor(20);
+  CHECK((int)fm().work.size() == work && fakeThread.looks > 0, "Matter not running: the window not looked at, Thread still is");
+}
+
+static void testBootButton() {
+  firstStart();
+  for (int i = 0; i < 4; i++) CHECK(!bootPass(true), "BOOT held under half a second: nothing");
+  CHECK(resetHeld == 4 && statusWant(0) == 0, "under half a second: not shown");
+  CHECK(!bootPass(false) && resetHeld == 0 && bootHeld == 0, "let go: the count starts again");
+  bool early = false, logged = false;
+  for (int i = 1; i < 100; i++) {
+    early = early || bootPass(true);
+    if (i == 30) logged = host::lastLog() == "W hub: BOOT held: keep holding for a factory reset";
+    if (i == 31) host::espLog('I', "t", "-");
+  }
+  CHECK(!early && logged && resetHeld == 99, "held 9.9 seconds: no reset; at 3 seconds, logged once");
+  CHECK(host::lastLog() == "I t: -", "logged only at 3 seconds");
+  CHECK(bootPass(true) && resetHeld == 1000, "10 seconds: reset (fast white)");
 }
 
 int main(int argc, char **argv) {
@@ -3374,6 +3930,14 @@ int main(int argc, char **argv) {
   testCareControllers();
   testNewNearby();
   testCareFirst();
+  testRelay();
+  testInfo(wire.empty() ? "." : wire);
+  testPeopleList(wire.empty() ? "." : wire);
+  testHubCommands();
+  testReplace();
+  testRoutes();
+  testStatusLight();
+  testBootButton();
   failed += host::takeFaults();
   printf("%d passed, %d failed\n", passed, failed);
   return failed ? 1 : 0;

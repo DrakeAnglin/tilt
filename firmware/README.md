@@ -46,7 +46,8 @@ live on this repo's GitHub releases.
 ESP32-C6 on a USB wall plug: Matter bridge on Wi-Fi for Apple Home, its own Thread network for the controllers,
 firmware updates, backups and finding new controllers. See its [README](tilt_hub/README.md).
 Mac tests of its rules and, on the same stand-in board, of its own code (`test/hub_board_test.cpp`: storage, Pairing,
-sealed commands, push alerts, Apple Home, the link to the controllers, updates, backups and the care round so far):
+sealed commands, push alerts, Apple Home, the link to the controllers, updates, backups, the care round, what the app
+asks, the status light and the BOOT button):
 `tools/firmware_tests.sh`.
 
 ## [as5600_setup](as5600_setup): sensor bench tool

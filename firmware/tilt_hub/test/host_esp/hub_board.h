@@ -1,7 +1,8 @@
 // What the Tilt Hub adds to the host board (firmware/blinds_matter/test/host_esp/host_board.h): the headers in this
 // folder are the SDK ones only the hub includes (lwip/sockets.h: the UDP socket to the controllers; esp_tls.h, esp_crt_bundle.h, esp_heap_caps.h for push
 // alerts: main/cloud.h; mdns.h and bootloader_random.h for main/hub_matter.h; esp_partition.h, esp_ota_ops.h,
-// esp_app_desc.h and esp_http_server.h for main/hub_update.h; esp_wifi.h for main/hub_care.h), and their state is here. Matter,
+// esp_app_desc.h and esp_http_server.h for main/hub_update.h; esp_wifi.h for main/hub_care.h; esp_netif.h, and more of
+// esp_http_server.h, esp_wifi.h and esp_heap_caps.h, for main/hub_api.h), and their state is here. Matter,
 // OpenThread and the Bluetooth scan are not stood in for: each is behind the hub's own seam (hub_matter.h MatterChip,
 // hub_care.h ThreadChip and BleChip), faked in the test program. Random bytes, the MAC and the free memory (heapFree, heapMin) are the shared board's.
 // This folder comes first on the include path of firmware/tilt_hub/test/hub_board_test.cpp. Tests only.
@@ -21,9 +22,13 @@
 //                  (host, port, the full text). duringRequest(fn): fn runs once while the next request is out (what
 //                  another task does meanwhile). No socket is ever opened
 //   memory         setLargestBlock: the largest free block (esp_heap_caps.h); watchStarts / watchStops: how many
-//                  times the low-point watch was started and stopped
+//                  times the low-point watch was started and stopped; heap: what heap_caps_get_info gives
 //   Wi-Fi          aps: the networks a scan finds (esp_wifi.h); scanFails: a scan does not start; scanHidden: the
-//                  last scan asked for hidden networks; wifiDisconnects / wifiConnects: how many times each was asked
+//                  last scan asked for hidden networks; wifiDisconnects / wifiConnects: how many times each was asked;
+//                  joined and apRssi: on a network, and its signal (esp_wifi_sta_get_ap_info, which apAsks counts);
+//                  setIp: the hub's address on it (esp_netif.h; "0.0.0.0" for none), noStation: no Wi-Fi interface
+//   the web server server (esp_http_server.h): started, its settings and its routes in order; startFails: it does
+//                  not start. serve(r): a request through the routes, as the server hands it on
 // A restart puts all of these back. The chip's own, which a restart keeps:
 //   the spare slot spare(): its bytes (esp_partition.h: erased bytes are 0xFF), and how many writes and erases it
 //                  had; wipeSpare() erases it and puts the counts back
@@ -31,6 +36,7 @@
 //                  many times going back to the other slot was asked for (esp_ota_ops.h)
 #pragma once
 #include <netinet/in.h>
+#include <cstdio>
 #include <deque>
 #include <functional>
 #include <map>
@@ -54,6 +60,15 @@ struct TlsRequest { std::string host; int port = 0; std::string text; size_t rea
 struct Dgram { sockaddr_in6 peer = {}; std::string bytes; };   // a datagram, and where it came from or went to
 struct Service { int port = 0; std::map<std::string, std::string> txt; int adds = 0, sets = 0; };   // on Bonjour (mdns.h)
 struct WifiAp { std::string ssid; int channel = 1, rssi = -50; };   // a Wi-Fi network in range (esp_wifi.h)
+struct Route { std::string uri; int method = 0; void *handler = nullptr; };   // a route of the web server (esp_http_server.h)
+struct Server {
+  bool started = false, startFails = false;
+  unsigned stack = 0;
+  int sockets = 0, maxRoutes = 0, recvWait = 0;
+  bool lru = false, wildcard = false;            // wildcard: its URI matching is ESP-IDF's wildcard rule
+  std::vector<Route> routes;
+};
+struct HeapInfo { size_t free = 120000, largest = 60000, used = 90000, low = 70000, blocks = 400; };   // esp_heap_caps.h
 
 struct HubBoard {
   std::map<std::string, Service> services;
@@ -71,8 +86,19 @@ struct HubBoard {
   std::vector<WifiAp> aps;                       // the Wi-Fi networks in range (esp_wifi.h)
   bool scanFails = false, scanHidden = false;    // a Wi-Fi scan does not start; the last one asked for hidden ones
   int wifiDisconnects = 0, wifiConnects = 0;
+  bool joined = true;                            // on a Wi-Fi network (esp_wifi_sta_get_ap_info)
+  int apRssi = -48, apAsks = 0;
+  uint32_t ip = 0;                               // the station's address, as ESP-IDF keeps it (first number lowest)
+  bool noStation = false;                        // no Wi-Fi station interface (esp_netif.h)
+  Server server;
+  HeapInfo heap;
 };
 inline HubBoard &hubBoard() { static HubBoard b; return b; }
+inline void setIp(const char *dotted) {
+  unsigned a = 0, b = 0, c = 0, d = 0;
+  sscanf(dotted, "%u.%u.%u.%u", &a, &b, &c, &d);
+  hubBoard().ip = a | b << 8 | c << 16 | d << 24;
+}
 
 inline const Service *service(const std::string &name) { auto it = hubBoard().services.find(name); return it == hubBoard().services.end() ? nullptr : &it->second; }
 

@@ -1,6 +1,6 @@
-// Stand-in for ESP-IDF's esp_wifi.h on the host board, as far as the hub's care round uses it: a scan for the networks
-// in range (hub_board.h: the networks a test sets, or a scan that does not start), and how many times Wi-Fi was let go
-// and joined again. Tests only.
+// Stand-in for ESP-IDF's esp_wifi.h on the host board, as far as the hub's care round and hub_api.h use it: a scan for
+// the networks in range (hub_board.h: the networks a test sets, or a scan that does not start), how many times Wi-Fi
+// was let go and joined again, and the network the hub is on (its signal). Tests only.
 #pragma once
 #include <cstdint>
 #include <cstring>
@@ -26,5 +26,14 @@ inline esp_err_t esp_wifi_scan_get_ap_records(uint16_t *n, wifi_ap_record_t *out
     out[k].rssi = (int8_t)aps[k].rssi;
   }
   *n = k;
+  return ESP_OK;
+}
+#define ESP_ERR_WIFI_NOT_CONNECT 0x300f
+// The network the hub is on: its signal (hub_board.h joined, apRssi); every ask counted (apAsks).
+inline esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t *ap) {
+  hubhost::hubBoard().apAsks++;
+  if (!hubhost::hubBoard().joined) return ESP_ERR_WIFI_NOT_CONNECT;
+  memset(ap, 0, sizeof *ap);
+  ap->rssi = (int8_t)hubhost::hubBoard().apRssi;
   return ESP_OK;
 }
