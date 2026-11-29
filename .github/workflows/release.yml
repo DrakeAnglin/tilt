@@ -18,7 +18,7 @@ on:
 concurrency:
   # One release at a time: each one builds on the last firmware.json. Dry runs have their own group, so they never
   # cancel a release that is waiting.
-  group: firmware-release-${{ github.event_name }}
+  group: firmware-release-${{ github.event_name == 'pull_request' && github.ref || 'push' }}
   cancel-in-progress: false
 
 permissions:

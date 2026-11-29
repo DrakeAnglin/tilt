@@ -236,7 +236,7 @@ jobs:
     if: always()
     needs: [changes, firmware, tools, app, hub-build, controller-build, coverage]
     runs-on: ubuntu-latest
-    timeout-minutes: 180      # the App release dry run alone may take 120
+    timeout-minutes: 350      # the App release dry run alone may take 120, after waiting for an earlier one
     permissions:
       actions: read
     steps:
@@ -267,8 +267,12 @@ jobs:
             fi
             sleep 30
           done
-          BAD=$(echo "$RUNS" | grep -vE '^$|: completed (success|skipped|neutral)$' || true)
+          BAD=$(echo "$RUNS" | grep -vE '^$|: completed (success|skipped)$' || true)
           if [ -n "$BAD" ]; then
             echo "::error::not passed (fix it or run it again, then run this job again): $BAD"
             exit 1
           fi
+      # Cancelled while the steps above were passing or not run yet: never leave a green check behind.
+      - name: Cancelled
+        if: cancelled()
+        run: exit 1
