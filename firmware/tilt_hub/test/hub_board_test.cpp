@@ -10,6 +10,7 @@
 // start and the task loops, is chip-only: start() below does what its app_main does, as far as the tests need.
 //   hub_board_test <link.json>   (firmware/blinds_matter/test/wire/link.json: the sealed-command vector)
 // Run from firmware/tilt_hub/test: the update files are read from files/ (made by make_files.sh with a test key).
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
