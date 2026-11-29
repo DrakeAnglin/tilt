@@ -17,7 +17,8 @@ Layout, end A to end B:
   * Ports 2 and 3 are on an end section joined by a 10 mm neck, one jack each side of the rod's groove; their jacks
     come through end wall B. PORTS = 1 builds the short box for a board with the end section sawn off.
   * The box stands on four 2 mm foam pads (the blind's lift cords run under it), so its floor is 2 mm above the
-    rail's. The rod's groove is where the v2.2 box has it, measured from the rail: same center, floor height, radius.
+    rail's. The rod's groove is where the v2.2 box has it flat on the rail's floor, measured from the rail: same
+    center, floor height, radius. So on its pads this box keeps 1.8 mm under the rod's corners; v2.2 on its pads does not.
 
 The tray's walls stop at the top of the jacks; each jack sits in a slot that is open upward and the lid's rim closes
 it. Putting the board in needs no tilt: it is lowered flat, 1.5 mm toward end B (the jacks there stand out through
@@ -54,7 +55,8 @@ def params(ports=PORTS):
         # the top bevel is 3.5 (v2.2: 3.0) so the box, 2 mm higher on its pads, still tilts in past the rail's lips
         room_out=-27.4, back_in=22.4, height=23.0, wall=2.0, floor=1.2, lid=2.0, end_t=1.6, corner_r=4.0,
         bevel_bot=2.6, bevel_top=3.5, bevel_fill=1.8, lid_fill=2.0, lip_t=1.2, lip_h=1.5,
-        # rod groove: exactly the v2.2 box's, from the rail's floor: r 5, its floor 1.8 under the rod's corners, channel 1.1
+        # rod groove: the v2.2 box's as it is flat on the rail's floor, from the rail's floor: r 5, its floor 1.8 under the
+        # rod's corners (on its pads this box keeps that; v2.2 on its pads does not), channel 1.1
         groove_r=5.0, groove_floor=FIT.ROD_Z - FIT.ROD_CORNER_R - 1.8, groove_t=1.1,
         # board: 2.4 above the floor (RJ12 tails), 1.6 thick, 47 wide, 0.3 off each end wall, corners rounded 2.0
         pcb_gap=2.4, pcb_t=1.6, pcb_y=-25.0, pcb_w=47.0, pcb_body=27.0, pcb_r=2.0, end_gap=0.3,
