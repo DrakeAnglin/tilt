@@ -16,6 +16,7 @@ on:
       - .github/workflows/app-release.yml
       - tools/app_release.py
       - tools/app_archive.sh
+      - tools/app_tests.sh
       - app/Tilt/**
 
 concurrency:
@@ -88,8 +89,7 @@ jobs:
           XCODE=$(ls -d /Applications/Xcode_[0-9]*.app | grep -viE 'beta|candidate' | sort -V | tail -1)
           sudo xcode-select -s "$XCODE"
           xcodebuild -version
-      - name: App tests
-        if: github.event_name != 'pull_request'     # on a pull request, CI runs them
+      - name: App tests          # on a pull request too: they must pass on this runner, or nothing ever ships
         run: tools/app_tests.sh
       - name: Build, sign and upload
         env:
