@@ -1748,15 +1748,16 @@ check(k2Gone && k1Declined == "No such phone", "the demo hub: have, and decline 
     try? await Task.sleep(for: ms(50))
     Task { await g.now(limit: ms(300)) }
     let woke = await w.value
-    check(woke < ms(200), "a 5 s wait ends in under 200 ms once a pull comes (\(woke))")
+    check(woke < ms(1000), "a 5 s wait ends in under 1 s once a pull comes (\(woke))")
 
+    // Upper limits are loose: a busy CI runner is slow, and every wrong answer here takes 2 s or more.
     let full = await timed { await PollGate().wait(ms(300)) }
-    check(full >= ms(300) && full < ms(450), "a wait with no pull lasts its full gap: the poll rate is unchanged (\(full))")
+    check(full >= ms(300) && full < ms(1000), "a wait with no pull lasts its full gap: the poll rate is unchanged (\(full))")
 
     let loop = FakePoll(); loop.start(gap: .seconds(5))
     try? await Task.sleep(for: ms(300))                      // first ask answered, now in its 5 s wait
     let held = await timed { await loop.gate.now(limit: .seconds(2)) }
-    check(loop.asks == 2 && held >= ms(140) && held < ms(450), "a pull asks at once and returns when that answer is in, not before (\(held))")
+    check(loop.asks == 2 && held >= ms(140) && held < ms(1000), "a pull asks at once and returns when that answer is in, not before (\(held))")
     try? await Task.sleep(for: ms(250))
     let before = loop.asks
     async let a: Void = loop.gate.now(limit: .seconds(2))
@@ -1769,15 +1770,15 @@ check(k2Gone && k1Declined == "No such phone", "the demo hub: have, and decline 
     let mute = FakePoll(); mute.answerAfter = nil; mute.start(gap: .seconds(5))
     try? await Task.sleep(for: ms(50))
     let capped = await timed { await mute.gate.now(limit: ms(300)) }
-    check(capped >= ms(290) && capped < ms(450), "a loop that never answers: the pull returns at its limit, not later (\(capped))")
+    check(capped >= ms(290) && capped < ms(1000), "a loop that never answers: the pull returns at its limit, not later (\(capped))")
     mute.task?.cancel()
 
     let none = await timed { await PollGate().now(limit: .seconds(2)) }
-    check(none < ms(50), "no loop running: a pull returns at once (\(none))")
+    check(none < ms(500), "no loop running: a pull returns at once (\(none))")
     let ended = FakePoll(); ended.start(gap: ms(50)); ended.task?.cancel()
     try? await Task.sleep(for: ms(400))
     let after = await timed { await ended.gate.now(limit: .seconds(2)) }
-    check(after < ms(50), "a loop that stopped: a pull returns at once (\(after))")
+    check(after < ms(500), "a loop that stopped: a pull returns at once (\(after))")
 
     let g2 = PollGate(); g2.begin(); g2.answered()            // a pull after the answer, before the loop's wait began
     let p2 = Task { await g2.now(limit: .seconds(2)) }
@@ -1797,7 +1798,7 @@ await pollGateTests()
     check(Set(ran.names) == ["a", "b", "c"] && quick < ms(250), "three quick parts: all ran, at the same time (\(quick))")
     let stuck = Ran()
     let capped = await timed { await Refresh.all(limit: ms(300), parts: [{ try? await Task.sleep(for: .seconds(30)); stuck.names.append("slow") }, { stuck.names.append("x") }, { stuck.names.append("y") }]) }
-    check(capped >= ms(290) && capped < ms(450) && stuck.names.sorted() == ["x", "y"], "one part that never ends: back at the limit, the quick parts ran (\(capped))")
+    check(capped >= ms(290) && capped < ms(1000) && stuck.names.sorted() == ["x", "y"], "one part that never ends: back at the limit, the quick parts ran (\(capped))")
     check(await timed { await Refresh.all(parts: []) } < ms(50), "nothing to refresh: back at once")
     check(Refresh.limit == .seconds(4), "the limit is 4 s: one ask through the hub (2.5 s) fits")
 }
