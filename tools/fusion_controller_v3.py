@@ -106,9 +106,9 @@ def vol(a, b):
 
 # parts that are meant to touch or pass through each other
 MATES = [('RJ12 1', 'RJ12 1'), ('RJ12 2', 'RJ12 2'), ('RJ12 3', 'RJ12 3'), ('ESP', 'ESP'),
-         ('M3', 'Board'), ('M3', 'Lid'), ('M3', 'Tray'), ('DC plug', 'DC jack'),
+         ('M3', 'Board'), ('M3', 'Housing'), ('M3', 'Floor tray'), ('DC plug', 'DC jack'),
          ('RJ12 plug', 'RJ12 1'),
-         ('ESP flashing plug', 'Lid')]         # that cable is only plugged in with the lid off
+         ('ESP flashing plug', 'Housing')]         # that cable is only plugged in with the lid off
 
 
 def mated(a, b):
@@ -175,7 +175,7 @@ lumps = {g: groups[g][0][1].lumps.count for g in ('Tray', 'Lid')}
 # of wall A along its own tilted length, then lift it clear. A search over (tilt, slide, lift) finds a way or reports
 # none. Only the board and the parts near its edges are moved: the rest stand inside them.
 EDGE = ('Board', 'RJ12', 'DC jack', 'Reset button', 'Cell contact', 'C 470uF', 'ESP32-C6 board', 'ESP socket', 'JST',
-        'F cell', 'D backwards', 'P1 fuse', 'P2 fuse', 'P3 fuse', 'P2 C', 'P2 R I', 'P2 R a', 'P3 C', 'P3 R I', 'P3 R a')
+        'F cell', 'D backwards', 'P1 fuse', 'P2 ', 'P3 ', 'W ', 'D in 3', 'R guard', 'Q4 ', 'Z guard')
 
 
 def path_check():
@@ -183,7 +183,7 @@ def path_check():
     names = [nm for g, nm, b in own if g in ('Board', 'Parts') and nm.startswith(EDGE)]
     moving = [b for g, nm, b in own if g in ('Board', 'Parts') and nm.startswith(EDGE)]
     pivot = P3(C['ia'], 0, C['zt'])
-    out_of_wall = C['end_t'] - C['sol_in'] + 0.2     # the DC jack's face is clear of end wall A, with the margin
+    out_of_wall = 0.0     # every opening is a notch in the housing, closed by the floor tray's rim: nothing slides
 
     def pose(theta, d, lift=0.0):
         m = adsk.core.Matrix3D.create()
@@ -361,6 +361,8 @@ if SHOTS:
     shot('board-top', (L / 2, -1.5, 320), target=(L / 2, -1.5, 0), up=(0, 1, 0), ortho=True)
     vis(hide=('Rail', 'Lid', 'Screws', 'Plugs')); shot('open', (L / 2 - 120, -150, 190))
     vis(hide=('Rail', 'Lid', 'Screws', 'Plugs', 'Board', 'Parts', 'Pads')); shot('tray', (L / 2 - 60, 110, 200))
+    vis(hide=('Rail', 'Tray', 'Screws', 'Plugs', 'Board', 'Parts', 'Pads')); shot('housing', (L / 2 - 60, -110, -200))
+    vis(hide=('Rail', 'Tray', 'Screws', 'Plugs', 'Pads')); shot('housing-board', (L / 2 - 60, -110, -200))
     move('Lid', 40)
     vis(hide=('Rail', 'Plugs')); shot('exploded', (L / 2 - 170, -190, 170))
     move('Lid', 0)
