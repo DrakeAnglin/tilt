@@ -243,7 +243,9 @@ p1 = X['plate1']
 H = dict(
     hw=25.75, wall=2.0, floor=1.2,      # tray: 2 mm walls
     # outline (Y, Z), counter-clockwise from the room-side bottom corner: square on top (under the rail's lips), the
-    # bottom corners chamfered 8 mm on the back (sensor) side, 3 mm on the room side
+    # bottom corners chamfered 8 mm on the back (sensor) side, 3 mm on the room side. In the rail (fits.py) with no pads
+    # it has 0.2 under the floor, 0.3 under the lips' underside (33.5) and 2.0 each side (half width 27.75): the 2 mm
+    # side pads fit, the floor pads only squashed (docs/tilter-assembly.md, D6). No shape change for them
     F=[(-22.75, 0.2), (17.75, 0.2), (25.75, 8.2), (25.75, 33.2), (-25.75, 33.2), (-25.75, 3.2)],
     roof_r=15.9, cup_bore=14.9, gear_bore=14.8, wheel_roof_r=9.6,
     case_bolts=((18.5, 28.5), (-12.0, 5.0)),                    # M3 x 25, two on a diagonal

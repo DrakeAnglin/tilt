@@ -1,9 +1,10 @@
 // Tests for the Tilt Hub's own code on the host board (firmware/blinds_matter/test/host_esp/host_board.h, with the
-// hub's own stand-ins in test/host_esp): main/hub_store.h, main/hub_pair.h, main/cloud.h, main/hub_alerts.h and main/hub_matter.h,
-// run on the Mac with real mbedtls, the real cJSON (tools/host_cjson.py), a fake iCloud (test/host_esp/esp_tls.h) and a
-// fake Matter (FakeMatter, behind hub_matter.h's MatterChip): tools/firmware_tests.sh. The real files run unchanged;
-// the include path picks the stand-in SDK headers. Each part includes what it uses, so the test program includes them
-// in its own order (store, pair, cloud, alerts, matter); later parts add theirs here.
+// hub's own stand-ins in test/host_esp): main/hub_store.h, main/hub_pair.h, main/cloud.h, main/hub_alerts.h,
+// main/hub_matter.h and main/hub_ctrl.h, run on the Mac with real mbedtls, the real cJSON (tools/host_cjson.py), a fake
+// iCloud (test/host_esp/esp_tls.h), a fake Matter (FakeMatter, behind hub_matter.h's MatterChip) and fake controllers
+// on the stand-in UDP socket (FakeCtl, test/host_esp/lwip/sockets.h): tools/firmware_tests.sh. The real files run
+// unchanged; the include path picks the stand-in SDK headers. Each part includes what it uses, so the test program
+// includes them in its own order (store, pair, cloud, alerts, matter, ctrl); later parts add theirs here.
 //   hub_board_test <link.json>   (firmware/blinds_matter/test/wire/link.json: the sealed-command vector)
 #include <cstdio>
 #include <cstdlib>
@@ -33,6 +34,7 @@ static const char *buildKeyId = "devkey1", *buildKeyIdProd = "prodkey1", *buildK
 #include "../main/cloud.h"
 #include "../main/hub_alerts.h"
 #include "../main/hub_matter.h"
+#include "../main/hub_ctrl.h"
 #include <nvs_flash.h>
 #include <mbedtls/asn1.h>
 #include "../../blinds_matter/test/sim_phone.h"
@@ -40,31 +42,20 @@ static const char *buildKeyId = "devkey1", *buildKeyIdProd = "prodkey1", *buildK
 static int passed = 0, failed = 0;
 #define CHECK(cond, what) do { if (cond) passed++; else { failed++; printf("FAIL line %d: %s\n", __LINE__, what); } } while (0)
 
-// Until their files join the test program: hub_api.h's netUp (#277), hub_update.h's cloudBusy (#276), hub_ctrl.h's
-// ctrlCommand (#275), and hub.cpp's iCloud task loop (the tests call cloudPass themselves).
+// Until their files join the test program: hub_api.h's netUp (#277), hub_update.h's cloudBusy (#276), and hub.cpp's
+// iCloud task loop (the tests call cloudPass themselves).
 static bool wifiUp = true, updating = false;
 static bool netUp() { return wifiUp; }
 static bool cloudBusy() { return updating; }
-static int ctrlCalls = 0, ctrlSlot = -1;
-static bool ctrlLockFree = true;                 // stateMx was free during every ctrlCommand
-static std::string ctrlGot, ctrlAnswer;
-static std::string ctrlCommand(int c, const std::string &cmd) {
-  ctrlCalls++;
-  ctrlSlot = c;
-  ctrlGot = cmd;
-  ctrlLockFree = ctrlLockFree && !host::held(stateMx);
-  return ctrlAnswer;
-}
 static void cloudTask(void *) {}
-// hub_ctrl.h's ask, until that file joins: it records the Join request and gives a set status and answer.
+// What the fake controllers (FakeCtl, below) were asked: each sealed command opened (its place, the command; the
+// answer each gives: ctrlAnswer) and each Join request (askStatus and askAnswer: what each answers; the place, the
+// type and body).
+static int ctrlCalls = 0, ctrlSlot = -1;
+static bool ctrlLockFree = true;                 // stateMx and keyMx were free while every request was out
+static std::string ctrlGot, ctrlAnswer;
 static int askCalls = 0, askSlot = -1, askStatus = 200;
-static uint32_t askWait = 0;
 static std::string askGot, askAnswer;
-static int ask(int c, char type, const std::string &payload, std::string &ans, uint32_t waitMs) {
-  askCalls++; askSlot = c; askWait = waitMs; askGot = std::string(1, type) + payload; ans = askAnswer;
-  ctrlLockFree = ctrlLockFree && !host::held(stateMx) && !host::held(keyMx);
-  return askStatus;
-}
 
 // hub_api.h's hubCommand, until that file joins (#277): it records the command and gives a set answer.
 static int cmdCalls = 0, cmdSlot = -1;
@@ -192,6 +183,115 @@ static void runMatter() {
 // What Matter does on its own thread (its events), run there.
 static void onMatterThread(void (*fn)()) { fm().onThread = true; fn(); fm().onThread = false; }
 
+// ---- the controllers on Thread: one fake per place, at that place's address (addrAt), answering on the stand-in
+// socket the way a controller's hub_link.h does: a hello with its boot id, a sealed command opened with the hub's key
+// (stale for another boot id), a Join request (the controller's half of the exchange, or a set answer), anything else
+// with a set status. What it answers arrives for the UDP task, which takes it while the hub waits.
+static sockaddr_in6 addrAt(int n) {              // fd00::ff:fe00:<n>: a Thread address whose short address is n
+  sockaddr_in6 a = {};
+  a.sin6_family = AF_INET6;
+  a.sin6_port = htons(HUB_PORT);
+  uint8_t *b = (uint8_t *)&a.sin6_addr;
+  b[0] = 0xfd; b[11] = 0xff; b[12] = 0xfe; b[14] = (uint8_t)(n >> 8); b[15] = (uint8_t)n;
+  return a;
+}
+struct FakeCtl {
+  bool on = false;                               // there, answering
+  sockaddr_in6 at = {};
+  std::string id;
+  uint8_t key[32] = {}, cid[8] = {}, boot[4] = {};
+  int status = 200;                              // its answer to a sealed command (200: ctrlAnswer, sealed) and others
+  std::string text;                              // the answer with a status other than 200, and to other requests
+  bool realJoin = false;                         // a Join request: the controller's half of the exchange (else askAnswer)
+  int quiet = 0;                                 // the next requests it does not answer
+  bool elsewhere = false;                        // it answers from another address
+  bool otherSeq = false;                         // it answers with another sequence number
+  size_t piece = 0;                              // its answers in pieces of this size (0: whole)
+  bool badSeal = false;                          // its sealed answer has one byte changed
+  std::vector<std::string> got;                  // each request: its type, then its payload (a command: opened)
+};
+static FakeCtl fakes[MAX_CTRL];
+static int fakeAt(const sockaddr_in6 &a) { for (int i = 0; i < MAX_CTRL; i++) if (fakes[i].on && sameAddr(fakes[i].at, a)) return i; return -1; }
+static std::string helloOf(const FakeCtl &f) { return "{\"id\":\"" + f.id + "\",\"name\":\"Den\",\"boot\":\"" + hexOf(f.boot, 4) + "\",\"proto\":1}"; }
+static void fakeHears(const hubhost::Dgram &d) {
+  int i = fakeAt(d.peer);
+  Datagram g;
+  if (i < 0 || !dgParse(d.bytes.data(), d.bytes.size(), g)) return;
+  FakeCtl &f = fakes[i];
+  ctrlLockFree = ctrlLockFree && !host::held(stateMx) && !host::held(keyMx);
+  std::string body;
+  if (g.type == DG_HELLO) {
+    f.got.push_back("H");
+    body = dgAnswer(200, helloOf(f));
+  } else if (g.type == DG_COMMAND) {
+    Frame fr;
+    std::string cmd;
+    FrameErr e = frameOpen(g.payload, [&](const Frame &x, uint8_t k[32]) {
+      if (memcmp(x.cid, f.cid, 8)) return FrameErr::NotPaired;
+      if (memcmp(x.nonce, f.boot, 4)) return FrameErr::Stale;
+      memcpy(k, f.key, 32);
+      return FrameErr::Ok;
+    }, fr, cmd);
+    f.got.push_back("X" + cmd);
+    if (e == FrameErr::Stale) body = dgAnswer(409, "{\"err\":\"stale\"}");
+    else if (e != FrameErr::Ok) body = dgAnswer(401, "{\"err\":\"not paired\"}");
+    else {
+      ctrlCalls++; ctrlSlot = i; ctrlGot = cmd;
+      if (f.status != 200) body = dgAnswer(f.status, f.text);
+      else {
+        uint8_t rnd[12] = {7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7};
+        std::string r = replySeal(f.key, f.cid, fr.nonce, rnd, ctrlAnswer);
+        if (f.badSeal) r[r.size() - 1] ^= 1;
+        body = dgAnswer(200, r);
+      }
+    }
+  } else if (g.type == DG_ASK) {
+    f.got.push_back("A" + g.payload);
+    askCalls++; askSlot = i; askGot = "A" + g.payload;
+    uint8_t cpub[65], noTopic[16] = {};
+    PairKeys pk;
+    std::string pub = jsonStr(g.payload, "pub");
+    if (!f.realJoin) body = dgAnswer(askStatus, askAnswer);
+    else if (pairPub(pub, cpub) && pairExchange(cpub, "", rng, pk)) { memcpy(f.key, pk.key, 32); body = dgAnswer(200, pairAnswer(pk, f.cid, false, true, noTopic, nullptr)); }
+    else body = dgAnswer(400, "{\"err\":\"bad key\"}");
+  } else {
+    f.got.push_back(std::string(1, g.type) + g.payload);
+    body = dgAnswer(f.status, f.text);
+  }
+  if (f.quiet > 0) { f.quiet--; return; }
+  sockaddr_in6 from = f.elsewhere ? addrAt(0x99) : f.at;
+  uint16_t seq = f.otherSeq ? (uint16_t)(g.seq + 1) : g.seq;
+  for (const std::string &m : dgAnswerDatagrams(g.type, seq, body, f.piece ? f.piece : LINK_PIECE)) hubhost::arrive(from, m);
+}
+// The UDP task: everything that has arrived, taken in order (hub.cpp udpTask runs udpPass for ever).
+static void udpRuns() { while (!hubhost::hubBoard().inbox.empty()) udpPass(); }
+static void fakesBack() {
+  for (auto &f : fakes) f = FakeCtl();
+  hubhost::onSend(fakeHears);
+  host::duringWait(udpRuns);
+}
+// Controller c on the link: its fake answers at addrAt(c + 1), the hub knows its address and has its key there (let
+// in), and the fake knows that key.
+static FakeCtl &onLink(int c, const char *id) {
+  Ctrl &k = ctrls[c];
+  FakeCtl &f = fakes[c];
+  f = FakeCtl();
+  f.on = true;
+  f.at = addrAt(c + 1);
+  f.id = id;
+  for (int i = 0; i < 32; i++) f.key[i] = (uint8_t)(0x40 + c * 32 + i);
+  for (int i = 0; i < 8; i++) f.cid[i] = (uint8_t)(0xc0 + c * 8 + i);
+  f.boot[0] = 0xb0; f.boot[3] = (uint8_t)c;
+  k.used = true;
+  strlcpy(k.s.id, id, sizeof k.s.id);
+  k.s.keyState = KEY_IN;
+  memcpy(k.s.key, f.key, 32);
+  memcpy(k.s.cid, f.cid, 8);
+  k.addr = f.at;
+  k.addrOk = true;
+  return f;
+}
+
 // A restart puts every global of the hub's parts back to its start value, as the chip does; flash stays.
 static void hubStartValues() {
   for (auto &c : ctrls) c = Ctrl();
@@ -228,6 +328,14 @@ static void hubStartValues() {
   topicAsk = TopicAsk{};
   wifiUp = true; updating = false;
   ctrlCalls = 0; ctrlSlot = -1; ctrlLockFree = true; ctrlGot.clear(); ctrlAnswer.clear();
+  askCalls = 0; askSlot = -1; askStatus = 200; askGot.clear(); askAnswer.clear();
+  sock = -1;
+  for (auto &p : pend) p = Pending{};
+  pendMx = nullptr;
+  nextSeq = 1;
+  udpTold = UdpTold{};
+  for (auto &l : links) l.reset();
+  fakesBack();
   matterUp = false;
   selfUpd = false;
   moves = nullptr;
@@ -236,7 +344,8 @@ static void hubStartValues() {
   ipNow = "10.0.0.5";
   announced.clear();
 }
-// A start of the hub as app_main does it, as far as these parts go.
+// A start of the hub as app_main does it, as far as these parts go: the UDP socket is open (hub.cpp), and the UDP task
+// takes what has arrived whenever another task waits (udpTask, on the stand-in board).
 static void start() {
   host::restart();
   nvs_flash_init();
@@ -245,7 +354,11 @@ static void start() {
   stateMx = xSemaphoreCreateMutex();
   keysBegin();
   otaAcks = xQueueCreate(16, sizeof(OtaAck));
+  pendMx = xSemaphoreCreateMutex();
+  for (auto &p : pend) p.sem = xSemaphoreCreateBinary();
+  for (auto &k : ctrls) k.mx = xSemaphoreCreateMutex();
   loadCtrls();
+  sock = 3;
 }
 static void firstStart() { host::wipeFlash(); start(); }
 
@@ -428,18 +541,24 @@ static void testPeopleFromFlash() {
 static void testHubReach() {
   firstStart();
   const char *A = "aaaaaaaaaaaa", *B = "bbbbbbbbbbbb";
-  strlcpy(ctrls[0].s.id, A, 13); ctrls[0].used = true; ctrls[0].s.keyState = KEY_IN; ctrls[0].addrOk = true; ctrls[0].seen = ms();
-  strlcpy(ctrls[1].s.id, B, 13); ctrls[1].used = true; ctrls[1].s.keyState = KEY_NONE;
+  onLink(0, A);
+  ctrls[0].seen = ms();
+  onLink(1, B);
+  ctrls[1].s.keyState = KEY_NONE;
   HubReach r;
   CHECK(r.reach(A) == CR_IN && r.reach(B) == CR_NOT_IN && r.reach("cccccccccccc") == CR_UNKNOWN, "ready, the hub not let in, not on this hub");
   host::advanceMs(31000);
   CHECK(r.reach(A) == CR_QUIET && !host::held(stateMx), "not heard from in 30 s: quiet; stateMx given back");
   std::string ans;
   askAnswer = "{\"cid\":\"x\"}"; askStatus = 200;
-  CHECK(r.ask(A, "{\"pub\":\"P\"}", ans) == 200 && askSlot == 0 && askGot == "A{\"pub\":\"P\"}" && askWait == 4000 && ans == askAnswer, "a Join request to that controller, 4 s to answer");
+  CHECK(r.ask(A, "{\"pub\":\"P\"}", ans) == 200 && askSlot == 0 && askGot == "A{\"pub\":\"P\"}" && ans == askAnswer, "a Join request to that controller");
+  fakes[0].quiet = 2;
+  uint32_t t0 = ms();
+  CHECK(r.ask(A, "{}", ans) == 0 && ms() - t0 == 8000, "no answer: tried twice, 4 s each");
   int asks = askCalls;
   CHECK(r.ask("cccccccccccc", "{}", ans) == 0 && askCalls == asks, "an unknown controller: no answer, nothing sent");
   ctrlAnswer = "{\"ok\":1}";
+  ctrls[1].s.keyState = KEY_IN;
   CHECK(r.command(B, "/api/s") == ctrlAnswer && ctrlSlot == 1 && ctrlGot == "/api/s", "a command with the hub's key, to that controller");
   CHECK(r.command("cccccccccccc", "/api/s").empty(), "an unknown controller: no answer");
   r.lock();
@@ -1394,9 +1513,7 @@ static void testCloudJson() {
 
 // ---- what the hub tells a controller's Owners (hub_alerts.h)
 static void ctrlAt(int c, const char *id, const char *name) {
-  ctrls[c].used = true;
-  strlcpy(ctrls[c].s.id, id, sizeof ctrls[c].s.id);
-  ctrls[c].s.keyState = KEY_IN;
+  onLink(c, id);
   strlcpy(ctrls[c].name, name, sizeof ctrls[c].name);
   strlcpy(ctrls[c].b[0].name, "Left", sizeof ctrls[c].b[0].name);
   strlcpy(ctrls[c].b[1].name, "Middle", sizeof ctrls[c].b[1].name);
@@ -1692,21 +1809,15 @@ static void testEveryKind() {
 // A start with Matter up, the controllers' memory as app_main sets it.
 static void homeStart() {
   firstStart();
-  for (auto &k : ctrls) {
-    k.pct = -1; k.chg = -1; k.src = -1; k.sep = -1; k.own = -1;
-    for (auto &b : k.b) b.tilt = b.tgt = INT32_MIN;
-    for (int t = 0; t < PORTS; t++) { k.tileLift[t] = k.tileOp[t] = -1; k.tileLabel[t][0] = 0; }
-  }
+  for (auto &k : ctrls) notHeardYet(k);
   moves = xQueueCreate(8, sizeof(Move));
   matterUp = true;
   host::advanceMs(1000);
 }
-// Controller c, heard just now: `blinds` blinds set up at tilt 50, one tile for all (sep 0) or one per blind (sep 1).
+// Controller c, heard just now and on the link (onLink): `blinds` blinds set up at tilt 50, one tile for all (sep 0) or one per blind (sep 1).
 static Ctrl &plugIn(int c, const char *id, int sep, int blinds) {
   Ctrl &k = ctrls[c];
-  k.used = true;
-  strlcpy(k.s.id, id, sizeof k.s.id);
-  k.s.keyState = KEY_IN;
+  onLink(c, id);
   k.s.sep = (uint8_t)sep;
   k.sep = sep;
   strlcpy(k.name, "Den", sizeof k.name);
@@ -1934,8 +2045,8 @@ static void testMatterEvents() {
   onWifiUp();
   CHECK(!hubhost::service("Tilt Hub._tilthub._tcp"), "no address yet: the hub is not announced");
   ipNow = "10.0.0.5";
-  plugIn(0, "a0b1c2d3e4f5", 0, 1).addrOk = true;
-  plugIn(2, "0011223344ff", 0, 1);
+  plugIn(0, "a0b1c2d3e4f5", 0, 1);
+  plugIn(2, "0011223344ff", 0, 1).addrOk = false;
   ctrls[0].announced = ctrls[2].announced = true;
   ctrls[1].addrOk = true;                        // not in use
   onWifiUp();
@@ -2084,6 +2195,351 @@ static void testShareCode() {
   CHECK(field(shareCodeJson(), "err") == "could not make a code", "no code text: no code");
 }
 
+// ---- the link to the controllers (hub_ctrl.h): requests and their answers, the hub's key, and each datagram taken
+// One datagram from `from`, taken as the UDP task takes it: what the hub sends back.
+static std::string take(const sockaddr_in6 &from, const std::string &bytes) {
+  std::vector<char> b(bytes.begin(), bytes.end());
+  b.push_back(0);                                // the room for the end mark (udpPass's buffer has it)
+  return udpTake(b.data(), (int)bytes.size(), from);
+}
+static std::string pushOf(const std::string &id, const char *boot = "a1b2c3d4", const std::string &more = "") {
+  return "S" + std::string(2, '\0') + "{\"id\":\"" + id + "\",\"boot\":\"" + boot + "\"" + more + "}";
+}
+static int pendingUsed() { int n = 0; for (auto &p : pend) n += p.used; return n; }
+static bool bootIs(int c, const uint8_t want[4]) { uint8_t b[4]; return links[c].boot(b) && !memcmp(b, want, 4); }
+
+static void testAsk() {
+  firstStart();
+  FakeCtl &f = onLink(1, "a0b1c2d3e4f5");
+  std::string ans;
+  ctrls[1].addrOk = false;
+  CHECK(ask(1, 'B', "x", ans) == 0 && hubhost::sent().empty(), "no address yet: no answer, nothing sent");
+  ctrls[1].addrOk = true;
+  f.text = "{\"next\":0}";
+  host::advanceMs(5000);
+  CHECK(ask(1, 'B', "123", ans) == 200 && ans == f.text && f.got.back() == "B123", "a request to its address, its answer");
+  CHECK(hubhost::sent().size() == 1 && sameAddr(hubhost::sent()[0].peer, f.at), "sent once, to that controller");
+  CHECK(ctrls[1].seen == ms() && !pendingUsed() && !host::held(ctrls[1].mx) && !host::held(pendMx), "it answered: heard from; the waiting place and the locks are free");
+  uint32_t t0 = ms();
+  f.quiet = 1;
+  CHECK(ask(1, 'B', "1", ans) == 200 && f.got.size() == 3 && ms() - t0 == 2500, "no answer in 2.5 s: one more try, answered");
+  t0 = ms();
+  f.quiet = 2;
+  CHECK(ask(1, 'B', "1", ans, 700) == 0 && ms() - t0 == 1400 && !pendingUsed(), "no answer to either try: 0, the waiting place free");
+  f.elsewhere = true;
+  CHECK(ask(1, 'B', "1", ans) == 0, "an answer from another address: not taken");
+  f.elsewhere = false;
+  f.otherSeq = true;
+  CHECK(ask(1, 'B', "1", ans) == 0, "an answer to another request: not taken");
+  f.otherSeq = false;
+  f.text = std::string(2500, 'z');
+  f.piece = 1000;
+  CHECK(ask(1, 'B', "1", ans) == 200 && ans == f.text, "a long answer in pieces: joined");
+  f.elsewhere = true;
+  CHECK(ask(1, 'B', "1", ans) == 0, "pieces from another address: not taken");
+  f.elsewhere = false;
+  for (auto &p : pend) p.used = true;
+  size_t sends = hubhost::sent().size();
+  CHECK(ask(1, 'B', "1", ans) == 0 && hubhost::sent().size() == sends && !host::held(ctrls[1].mx), "every waiting place in use: no answer, nothing sent");
+  for (auto &p : pend) p.used = false;
+  nextSeq = 0xffff;
+  f.piece = 0;
+  f.text = "{}";
+  CHECK(ask(1, 'B', "1", ans) == 200 && nextSeq == 1, "the sequence number never comes round to 0");
+  // A piece or an answer nobody waits for changes nothing.
+  CHECK(take(f.at, dgEncode(DG_PIECES, 7, std::string("\0\2ab", 4))).empty() && take(f.at, dgEncode('b', 7, "200")).empty(), "pieces and answers nobody waits for: nothing");
+}
+
+static void testAskToJoin() {
+  firstStart();
+  FakeCtl &f = onLink(2, "a0b1c2d3e4f5");
+  ctrls[2].s.keyState = KEY_NONE;
+  memset(ctrls[2].s.key, 0, 32);
+  memset(ctrls[2].s.cid, 0, 8);
+  f.realJoin = true;
+  askToJoin(2);
+  CHECK(jsonStr(askGot.substr(1), "name") == "Tilt Hub" && askSlot == 2, "a Join request as Tilt Hub");
+  CHECK(ctrls[2].s.keyState == KEY_ASKED && !memcmp(ctrls[2].s.key, f.key, 32) && !memcmp(ctrls[2].s.cid, f.cid, 8), "answered: the hub's key and its client id kept, waiting to be let in");
+  Saved all[MAX_CTRL];
+  std::vector<uint8_t> fl = host::flashBlob("hub", "ctrls");
+  memcpy(all, fl.data(), sizeof all);
+  CHECK(fl.size() == sizeof all && all[2].keyState == KEY_ASKED && !memcmp(all[2].key, f.key, 32), "and saved");
+  CHECK(host::lastLog().find("asked to join as Tilt Hub") != std::string::npos && !host::held(stateMx), "logged; the state lock free");
+  ctrlAnswer = "{\"ok\":1}";
+  CHECK(ctrlCommand(2, "/api/s") == ctrlAnswer && ctrls[2].s.keyState == KEY_IN, "its first command answered: let in");
+  CHECK(host::lastLog().find("Tilt Hub let in") != std::string::npos, "logged");
+
+  const char *bad[3] = {"not json", "{\"pub\":\"AAAA\",\"cid\":\"0102030405060708\"}", "{\"cid\":\"0102030405060708\"}"};
+  for (const char *b : bad) {
+    ctrls[2].s.keyState = KEY_NONE;
+    f.realJoin = false;
+    askAnswer = b;
+    askToJoin(2);
+    CHECK(ctrls[2].s.keyState == KEY_NONE, "an answer that is not JSON, with a bad key or none: nothing kept");
+  }
+  askStatus = 403;
+  askAnswer = "{\"err\":\"no\"}";
+  askToJoin(2);
+  CHECK(ctrls[2].s.keyState == KEY_NONE && host::lastLog().find("ask to join refused (403)") != std::string::npos, "refused: nothing kept, logged");
+}
+
+static void testCommands() {
+  firstStart();
+  host::setWallClock(1795319000);
+  FakeCtl &f = onLink(0, "a0b1c2d3e4f5");
+  ctrlAnswer = "{\"ok\":1}";
+  CHECK(ctrlCommand(0, "/api/s") == ctrlAnswer && f.got.size() == 2 && f.got[0] == "H" && f.got[1] == "X/api/s", "the first command: a hello for its boot id, then the command sealed with the hub's key");
+  CHECK(ctrls[0].hello == helloOf(f) && !strcmp(ctrls[0].helloBoot, hexOf(f.boot, 4).c_str()), "its hello kept for the app");
+  CHECK(ctrlCommand(0, "/api/stop") == ctrlAnswer && f.got.size() == 3, "the next: no hello");
+  f.boot[1] = 0x55;                              // it restarted: a new boot id
+  CHECK(ctrlCommand(0, "/api/s") == ctrlAnswer && f.got.size() == 6 && f.got[4] == "H", "a controller that restarted: stale, a hello for its new boot id, then the command");
+  f.boot[1] = 0x66;
+  take(f.at, pushOf(f.id, hexOf(f.boot, 4).c_str()));
+  CHECK(bootIs(0, f.boot), "it restarted and pushed: its new boot id for the hub's own commands");
+  size_t n = f.got.size();
+  CHECK(ctrlCommand(0, "/api/s") == ctrlAnswer && f.got.size() == n + 1, "the next command: sealed for the new boot id at once");
+  f.status = 409;
+  f.text = "{\"err\":\"stale\"}";
+  CHECK(ctrlCommand(0, "/api/s").empty() && host::lastLog().find("failed (409)") != std::string::npos, "stale twice: failed, logged");
+  f.status = 403;
+  f.text = "{\"err\":\"waiting\"}";
+  CHECK(ctrlCommand(0, "/api/s").empty() && host::lastLog().find("waiting to be let in") != std::string::npos, "waiting: logged");
+  f.status = 500;
+  f.text = "{\"err\":\"x\"}";
+  CHECK(ctrlCommand(0, "/api/s").empty() && host::lastLog().find("failed (500)") != std::string::npos, "another status: logged");
+  f.status = 200;
+  f.badSeal = true;
+  CHECK(ctrlCommand(0, "/api/s").empty() && host::lastLog().find("did not open") != std::string::npos, "an answer that does not open: logged");
+  f.badSeal = false;
+  proofs[0] = {1, 7};
+  f.status = 401;
+  f.text = "{\"err\":\"not paired\"}";
+  CHECK(ctrlCommand(0, "/api/s").empty() && ctrls[0].s.keyState == KEY_NONE && !proofs[0].on, "401: the hub's key there is gone, its proofs too");
+  std::vector<uint8_t> pf = host::flashBlob("hub", "proof");
+  CHECK(pf.size() == sizeof proofs && !pf[0], "and saved");
+  n = f.got.size();
+  CHECK(ctrlCommand(0, "/api/s").empty() && f.got.size() == n, "no key: nothing sent");
+  ctrls[0].s.keyState = KEY_IN;
+  links[0].forgetBoot();
+  f.quiet = 2;
+  CHECK(ctrlCommand(0, "/api/s").empty(), "no answer to the hello: nothing");
+  HubSeam seam(0);
+  CHECK(seam.clockMs() / 1000 == (uint64_t)time(nullptr), "the counter's clock: the wall clock, in ms");
+  // The proofs on the hub's own messages, over the boot id it knows.
+  uint8_t link[32];
+  CHECK(linkOf(0, link), "let in: a link key");
+  links[0].forgetBoot();
+  CHECK(links[0].proofNow(link, Proof::HubOta, "1@2").empty(), "no boot id known: no proof");
+  links[0].setBoot(f.boot);
+  CHECK(links[0].proofNow(link, Proof::HubOta, "1@2") == proof(link, Proof::HubOta, f.boot, "1@2"), "a proof over its boot id");
+}
+
+static void testBye() {
+  firstStart();
+  FakeCtl &f = onLink(0, "a0b1c2d3e4f5");
+  FakeCtl &g = onLink(1, "0011223344ff");
+  ctrls[1].s.keyState = KEY_NONE;
+  mdns_txt_item_t none[1];
+  mdns_service_add_for_host("0011223344FF via Tilt Hub", "_tilt", "_tcp", nullptr, 80, none, 0);
+  ctrls[1].announced = true; ctrls[1].seen = 5; ctrls[1].hello = "{}";
+  take(g.at, dgEncode(DG_BYE, 0, ""));
+  CHECK(!ctrls[1].announced && !ctrls[1].seen && ctrls[1].hello.empty() && !hubhost::service("0011223344FF via Tilt Hub._tilt._tcp"), "a goodbye from one that never let the hub in: off Bonjour, new again");
+  CHECK(host::lastLog().find("was reset") != std::string::npos && !host::held(stateMx), "logged; the state lock free");
+  uint8_t link[32];
+  linkKey(f.key, link);
+  links[0].setBoot(f.boot);
+  ctrls[0].announced = true;
+  proofs[0] = {1, 3};
+  take(f.at, dgEncode(DG_BYE, 0, ""));
+  take(f.at, dgEncode(DG_BYE, 0, proof(link, Proof::CtlPush, f.boot, "")));
+  take(g.at, dgEncode(DG_BYE, 0, proof(link, Proof::CtlBye, f.boot, "")));   // its proof, from another address
+  CHECK(ctrls[0].s.keyState == KEY_IN && ctrls[0].announced && proofs[0].on, "a goodbye without its proof (none, a wrong one, from elsewhere): nothing changes");
+  links[0].forgetBoot();
+  take(f.at, dgEncode(DG_BYE, 0, proof(link, Proof::CtlBye, f.boot, "")));
+  CHECK(ctrls[0].s.keyState == KEY_IN, "its proof, but its boot id not known: nothing changes");
+  links[0].setBoot(f.boot);
+  take(f.at, dgEncode(DG_BYE, 0, proof(link, Proof::CtlBye, f.boot, "")));
+  std::vector<uint8_t> pf = host::flashBlob("hub", "proof");
+  CHECK(ctrls[0].s.keyState == KEY_NONE && !ctrls[0].announced && !proofs[0].on && pf.size() == sizeof proofs && !pf[0], "a goodbye with its proof: the hub's key and proofs gone, saved");
+  take(addrAt(0x77), dgEncode(DG_BYE, 0, ""));
+  CHECK(ctrls[1].used && ctrls[0].used, "a goodbye from an address no controller has: nothing");
+}
+
+static void testLogLines() {
+  firstStart();
+  FakeCtl &f = onLink(3, "a0b1c2d3e4f5");
+  take(f.at, dgEncode(DG_LOG, 0, "moved to 50"));
+  CHECK(host::lastLog() == "I hub: [a0b1c2d3e4f5] moved to 50", "a log line: with the controller's id");
+  take(addrAt(0x77), dgEncode(DG_LOG, 0, "hi"));
+  CHECK(host::lastLog() == "I hub: [?] hi", "from an address no controller has: ?");
+  CHECK(take(f.at, "L0").empty(), "a datagram under 3 bytes: nothing");
+}
+
+static void testHellos() {
+  firstStart();
+  host::advanceMs(1000);
+  sockaddr_in6 a = addrAt(0x1c00);
+  take(a, dgEncode('h', 0, "200{\"id\":\"a0b1c2d3e4f5\",\"name\":\"Den \\\"Caf\\u00e9\\\"\"}"));
+  int c = findCtrl("a0b1c2d3e4f5");
+  CHECK(c == 0 && ctrls[0].addrOk && sameAddr(ctrls[0].addr, a) && ctrls[0].rloc == 0x1c00 && ctrls[0].seen, "a hello answer from a new controller: a place, its address and short address");
+  CHECK(!strcmp(ctrls[0].name, "Den \"Caf\xc3\xa9\"") && !ctrls[0].announced, "its name as typed; to be announced");
+  CHECK(host::flashBlob("hub", "ctrls").size() == sizeof(Saved) * MAX_CTRL && host::lastLog().find("answered on Thread") != std::string::npos, "saved and logged");
+  ctrls[0].s.keyState = KEY_IN;
+  ctrls[0].announced = true;
+  sockaddr_in6 b = addrAt(0x2400);
+  sockaddr_in6 plain = b;
+  ((uint8_t *)&plain.sin6_addr)[11] = 0;
+  take(b, dgEncode('h', 0, "200{\"id\":\"a0b1c2d3e4f5\"}"));
+  CHECK(sameAddr(ctrls[0].addr, a) && ctrls[0].announced, "let in and heard in the last minute: a hello answer moves it nowhere");
+  host::advanceMs(60001);
+  otaFor = 0;
+  take(b, dgEncode('h', 0, "200{\"id\":\"a0b1c2d3e4f5\"}"));
+  CHECK(sameAddr(ctrls[0].addr, a), "quiet a minute, but being updated: not moved");
+  otaFor = -1;
+  take(plain, dgEncode('h', 0, "200{\"id\":\"a0b1c2d3e4f5\"}"));
+  CHECK(sameAddr(ctrls[0].addr, plain) && ctrls[0].rloc == 0 && !ctrls[0].announced && !strcmp(ctrls[0].name, "Den \"Caf\xc3\xa9\""), "quiet a minute: moved to its new address (no short address in it), its name kept");
+  take(a, dgEncode('h', 0, "200{\"id\":\"short\"}"));
+  take(a, dgEncode('h', 0, "200not json"));
+  CHECK(findCtrl("short") < 0 && ctrls[1].used == false, "an id that is not 12 characters, or not JSON: nothing");
+  for (int i = 1; i < MAX_CTRL; i++) { ctrls[i].used = true; snprintf(ctrls[i].s.id, 13, "00000000000%d", i); }
+  take(a, dgEncode('h', 0, "200{\"id\":\"ffffffffffff\"}"));
+  CHECK(findCtrl("ffffffffffff") < 0, "a full hub: no place");
+  // The hello a controller gives the hub's own requests, kept for the app only with a boot id of 8.
+  ctrls[2].hello.clear();
+  take(a, dgEncode('h', 5, "200{\"id\":\"000000000002\",\"boot\":\"0102\"}"));
+  CHECK(ctrls[2].hello.empty(), "a hello with a short boot id: not kept");
+  take(a, dgEncode('h', 5, "200{\"id\":\"000000000002\",\"boot\":\"01020304\"}"));
+  CHECK(ctrls[2].hello == "{\"id\":\"000000000002\",\"boot\":\"01020304\"}" && !strcmp(ctrls[2].helloBoot, "01020304"), "with one of 8: kept");
+}
+
+static void testPieceAnswers() {
+  firstStart();
+  FakeCtl &f = onLink(1, "a0b1c2d3e4f5");
+  OtaAck a;
+  take(f.at, dgEncode('w', 1, "2004096"));
+  CHECK(!xQueueReceive(otaAcks, &a, 0), "no update going on: nothing");
+  otaFor = 1;
+  take(addrAt(0x77), dgEncode('w', 1, "2004096"));
+  CHECK(!xQueueReceive(otaAcks, &a, 0), "from another address: nothing");
+  ctrls[1].seen = 0;
+  host::advanceMs(10);
+  take(f.at, dgEncode('w', 1, "2004096"));
+  CHECK(xQueueReceive(otaAcks, &a, 0) && a.ok && a.num && a.next == 4096 && ctrls[1].seen == ms(), "from it: ok, the next offset it wants; heard from");
+  for (int i = 0; i < 4; i++) {
+    host::espLog('I', "t", "-");
+    take(f.at, dgEncode('w', 1, "500no"));
+    CHECK(xQueueReceive(otaAcks, &a, 0) && !a.ok && !a.num, "refused: not ok, no offset");
+    CHECK((host::lastLog().find("piece answer: '500no'") != std::string::npos) == (i < 3), "the first three refusals logged, no more");
+  }
+}
+
+// A status push: every field of wire/push.json (the controller's own tests check that it sends exactly this).
+static void testPushFields(const std::string &wireDir) {
+  firstStart();
+  std::ifstream fs(wireDir + "/push.json");
+  std::stringstream ss;
+  ss << fs.rdbuf();
+  std::string fix = ss.str();
+  while (!fix.empty() && (fix.back() == '\n' || fix.back() == ' ')) fix.pop_back();
+  CHECK(!fix.empty(), "wire/push.json reads");
+  sockaddr_in6 a = addrAt(0x0c01);
+  CHECK(take(a, "S" + std::string(2, '\0') + fix).empty(), "from a controller that never let the hub in: no time sent back");
+  int c = findCtrl("6055f9aabb0c");
+  CHECK(c == 0 && ctrls[0].used && sameAddr(ctrls[0].addr, a) && ctrls[0].seen && ctrls[0].firstSeen, "a new controller: a place, its address, heard from");
+  const Ctrl &k = ctrls[0];
+  CHECK(!strcmp(k.name, "Den \"Caf\xc3\xa9\"") && !strcmp(k.fw, "2.3.0"), "its name as typed, its firmware");
+  CHECK(k.pct == 64 && k.low == 0 && k.chg == 1 && k.src == 2 && k.closeUp == 1, "battery, under the cut-off, charging, Power source, close up");
+  CHECK(k.cv == 3735928559u && k.own == 1 && k.sep == 1, "settings checksum, owned, one tile per blind");
+  uint8_t boot[4] = {0xa1, 0xb2, 0xc3, 0xd4};
+  CHECK(!strcmp(k.pushBoot, "a1b2c3d4") && bootIs(0, boot), "its boot id, for the hub's own commands too");
+  CHECK(!strcmp(k.b[0].name, "Left") && k.b[0].hid == 0 && k.b[0].ok == 1 && k.b[0].tilt == 42 && k.b[0].tgt == -50 && k.b[0].mov == 1, "the first blind");
+  CHECK(!strcmp(k.b[1].name, "Middle") && k.b[1].hid == 1 && k.b[1].ok == 0 && k.b[1].tilt == INT32_MIN && k.b[1].tgt == INT32_MIN && k.b[1].mov == 0, "the second: tilt and target not known");
+  CHECK(!strcmp(k.b[2].name, "Right") && k.b[2].tilt == -100 && k.b[2].tgt == INT32_MIN, "the third");
+  CHECK(announced == std::vector<int>{0} && host::lastLog().find("on Thread") != std::string::npos, "announced, logged");
+  // What is not said: "not said" for charging and the source, one tile for all.
+  take(a, pushOf("6055f9aabb0c", "a1b2c3d4", ",\"own\":1,\"b\":[]"));
+  CHECK(k.chg == -1 && k.src == -1 && k.sep == 0 && !strcmp(k.name, "Den \"Caf\xc3\xa9\""), "a push without them: not said, one tile; the name kept");
+  ctrls[0].announced = true;
+  ctrls[0].hello = "{}";
+  take(a, pushOf("6055f9aabb0c", "a1b2c3d4", ",\"own\":0,\"name\":\"Den\""));
+  CHECK(!ctrls[0].announced && ctrls[0].hello.empty() && k.own == 0 && !strcmp(k.name, "Den"), "a new owner state or name: announced again, its hello asked again");
+  ctrls[0].announced = true;
+  take(a, pushOf("6055f9aabb0c", "a1b2c3d4", ",\"own\":0,\"name\":\"Den\""));
+  CHECK(ctrls[0].announced, "the same again: not announced again");
+  const char *bad[5] = {"S00not json", "S00{\"boot\":\"a1b2c3d4\"}", "S00{\"id\":\"short\",\"boot\":\"a1b2c3d4\"}", "S00{\"id\":\"ffffffffffff\"}", "S00{\"id\":\"ffffffffffff\",\"boot\":\"zz\"}"};
+  for (const char *b : bad) take(a, b);
+  CHECK(findCtrl("ffffffffffff") < 0 && !ctrls[1].used, "not JSON, no id or a short one, no boot id or a bad one: nothing");
+}
+
+// Proven pushes (tilt_link.h pushAccept), with wire/link.json's push and the time sent back with its proof.
+static void testProvenPushes(const char *path) {
+  std::ifstream fs(path);
+  std::stringstream ss;
+  ss << fs.rdbuf();
+  cJSON *v = cJSON_Parse(ss.str().c_str());
+  CHECK(v != nullptr, "the link vector reads");
+  if (!v) return;
+  auto s = [&](const char *k) { const char *t = cJSON_GetStringValue(cJSON_GetObjectItem(v, k)); return std::string(t ? t : ""); };
+  firstStart();
+  host::setWallClock(1795319000);
+  FakeCtl &f = onLink(1, "a0b1c2d3e4f5");
+  unhex(s("hubKey"), ctrls[1].s.key, 32);
+  uint8_t link[32], boot[4];
+  unhex(s("linkKey"), link, 32);
+  unhex(s("boot"), boot, 4);
+  hubhost::arrive(f.at, strOf(s("pushDatagram")));
+  udpPass();
+  CHECK(proofs[1].on == 1 && proofs[1].bn == 7 && ctrls[1].pushN == 12, "the vector's proven push: taken, its boot count and count kept");
+  std::vector<uint8_t> pf = host::flashBlob("hub", "proof");
+  CHECK(pf.size() == sizeof proofs && !memcmp(pf.data() + sizeof(PushProof), &proofs[1], sizeof(PushProof)), "proofs on: saved");
+  CHECK(hubhost::sent().size() == 1 && sameAddr(hubhost::sent()[0].peer, f.at), "the time sent back to it");
+  Datagram d;
+  std::string ans;
+  bool parsed = dgParse(hubhost::sent()[0].bytes.data(), hubhost::sent()[0].bytes.size(), d);
+  int st = parsed ? dgStatus(d.payload, ans) : 0;
+  size_t dot = ans.find('.');
+  CHECK(parsed && d.type == DG_TIME && st == 200 && ans.substr(0, dot) == "1795319000" && proofOk(link, Proof::HubTime, boot, "1795319000", ans.substr(dot + 1)), "the time, with its proof");
+  ctrls[1].pct = 50;
+  host::advanceMs(60001);                        // the first refusal in a minute is logged (none in the first minute)
+  take(f.at, pushOf("a0b1c2d3e4f5", "a1b2c3d4", ",\"bn\":8,\"pct\":5"));
+  CHECK(ctrls[1].pct == 50 && host::lastLog().find("without a good proof was ignored") != std::string::npos, "once it proved one: a push without a good proof is ignored, logged");
+  host::espLog('I', "t", "-");
+  take(f.at, pushOf("a0b1c2d3e4f5", "a1b2c3d4", ",\"bn\":8,\"pct\":5") + "\n13.00ff");
+  CHECK(ctrls[1].pct == 50 && host::lastLog().find("ignored") == std::string::npos, "a bad proof too; logged once a minute only");
+  take(f.at, strOf(s("pushDatagram")));
+  CHECK(ctrls[1].pushN == 12 && proofs[1].bn == 7, "the same proven push again: an old one, ignored");
+  std::string json = "{\"id\":\"a0b1c2d3e4f5\",\"boot\":\"a1b2c3d4\",\"bn\":7,\"pct\":33}";
+  take(f.at, "S" + std::string(2, '\0') + pushPayload(json, 13, proof(link, Proof::CtlPush, boot, json + "13")));
+  CHECK(ctrls[1].pct == 33 && ctrls[1].pushN == 13, "a newer proven one: taken");
+  host::setWallClock(1600000000);
+  json = "{\"id\":\"a0b1c2d3e4f5\",\"boot\":\"a1b2c3d4\",\"bn\":7,\"pct\":34}";
+  CHECK(take(f.at, "S" + std::string(2, '\0') + pushPayload(json, 14, proof(link, Proof::CtlPush, boot, json + "14"))).empty() && ctrls[1].pct == 34, "the hub's clock not set yet: taken, no time sent back");
+  cJSON_Delete(v);
+}
+
+// A place for a new controller: a free one, else one that never let the hub in and has been quiet for 10 minutes.
+static void testNewPlaces() {
+  firstStart();
+  host::advanceMs(1000);
+  const char *ids[MAX_CTRL] = {"000000000001", "000000000002", "000000000003", "000000000004"};
+  for (int i = 0; i < MAX_CTRL; i++) take(addrAt(0x10 + i), pushOf(ids[i], "0a0b0c0d"));
+  bool all = true;
+  for (int i = 0; i < MAX_CTRL; i++) all = all && findCtrl(ids[i]) == i;
+  CHECK(all, "four made-up ids: each gets a place");
+  take(addrAt(0x20), pushOf("aaaaaaaaaaaa"));
+  CHECK(findCtrl("aaaaaaaaaaaa") < 0, "full, every one heard in the last 10 minutes: no place");
+  ctrls[0].s.keyState = KEY_IN;
+  ctrls[1].s.ep[0] = 4;
+  ctrls[2].announced = true;
+  host::advanceMs(600001);
+  uint8_t old[4] = {1, 2, 3, 4};
+  links[3].setBoot(old);
+  take(addrAt(0x20), pushOf("aaaaaaaaaaaa", "0f0e0d0c", ",\"pct\":70"));
+  uint8_t boot[4] = {0x0f, 0x0e, 0x0d, 0x0c};
+  CHECK(findCtrl("aaaaaaaaaaaa") == 3 && findCtrl(ids[3]) < 0, "full, and a made-up id quiet for 10 minutes: its place taken over (one let in, with a tile or announced keeps its own)");
+  CHECK(ctrls[3].pct == 70 && ctrls[3].chg == -1 && ctrls[3].b[0].tilt == INT32_MIN && ctrls[3].tileLift[0] == -1 && ctrls[3].mx && bootIs(3, boot), "a clean place: nothing of the old one, its own boot id, the request lock kept");
+}
+
 int main(int argc, char **argv) {
   if (argc < 2) { printf("usage: hub_board_test <link.json>\n"); return 2; }
   host::onRestart(hubStartValues);
@@ -2140,6 +2596,18 @@ int main(int argc, char **argv) {
   testWindowCareLongUptime();
   testHomeCodeAsk();
   testShareCode();
+  std::string wire = argv[1];
+  wire = wire.substr(0, wire.find_last_of('/') == std::string::npos ? 0 : wire.find_last_of('/'));
+  testAsk();
+  testAskToJoin();
+  testCommands();
+  testBye();
+  testLogLines();
+  testHellos();
+  testPieceAnswers();
+  testPushFields(wire.empty() ? "." : wire);
+  testProvenPushes(argv[1]);
+  testNewPlaces();
   failed += host::takeFaults();
   printf("%d passed, %d failed\n", passed, failed);
   return failed ? 1 : 0;

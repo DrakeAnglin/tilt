@@ -124,7 +124,27 @@ class ControllerBox(unittest.TestCase):
         cls.C = cls.T.C
 
     def test_tilts_into_the_rail_without_prying(self):
-        self.assertLessEqual(self.T.min_spread(self.T.section(), STEP=0.5, ASTEP=2.0), 0.5)
+        self.assertLessEqual(self.T.min_spread(self.T.section()), 0.5)                         # on its pads
+        self.assertLessEqual(self.T.min_spread(self.T.section(pads=False), STEP=0.5, ASTEP=2.0), 0.5)
+
+    def test_pads(self):
+        c, M = self.C, self.T.M
+        pads = M.pads()
+        self.assertEqual(len(pads), 4)
+        r = c['pad_d'] / 2
+        for x, y in pads:
+            # inside the floor's flat part: clear of the bottom bevels and the rounded ends
+            self.assertGreater(y - r, c['room_out'] + c['bevel_bot'])
+            self.assertLess(y + r, c['out_hi'] - c['bevel_bot'])
+            self.assertGreater(x - r, c['a0'] + c['bevel_bot'])
+            self.assertLess(x + r, c['L'] - c['bevel_bot'])
+            for sx, sy, _ in M.SCREWS:                                    # off the screw heads
+                self.assertGreater(math.dist((x, y), (sx, sy)), r + 3.1)
+            self.assertGreater(abs(y - c['groove_y']), 5.0)              # the lift cord's way down the middle
+
+    def test_box_on_pads_stays_under_the_lips(self):
+        c = self.C
+        self.assertLess(c['pad_t'] + c['top'], FIT.RAIL_H - FIT.LIP_H)
 
     def test_wall_behind_the_bottom_bevel(self):
         c = self.C
@@ -132,7 +152,11 @@ class ControllerBox(unittest.TestCase):
 
     def test_rod_clears_the_groove(self):
         c = self.C
-        self.assertGreaterEqual(FIT.ROD_Z - FIT.ROD_CORNER_R - c['groove_floor'], 1.75)     # room for the feet
+        f = self.T.M.facts()
+        self.assertAlmostEqual(f['rod_corners_to_groove_no_pads'], 1.8)                  # flat on the rail's floor
+        self.assertAlmostEqual(f['rod_corners_to_groove'], 1.8 - c['pad_t'])              # on its pads, taken as hard
+        # no worse than the box that turned freely on its pads in a rail (#36): a thicker pad or a shallower groove fails
+        self.assertGreaterEqual(f['rod_corners_to_groove'], -0.2 - 1e-9)
         # no bumpers: wherever the box sits across the rail, the rod must stay off the groove's sides
         play = (FIT.RAIL_W - (c['out_hi'] - c['room_out'])) / 2
         self.assertLess(play, c['groove_r'] - FIT.ROD_CORNER_R)
@@ -164,12 +188,14 @@ class ControllerV3Fit(unittest.TestCase):
             self.assertEqual(c[k], o[k], k)
         self.assertEqual(c['height'], o['top'])                       # as tall as the v2.2 box
         self.assertEqual(c['floor_z'], 2.0)                           # standing on its 2 mm pads
-        self.assertAlmostEqual(c['groove_floor'], o['groove_floor'])  # the groove is where it was, from the rail's floor
+        self.assertAlmostEqual(c['groove_floor'], o['groove_floor'])  # where the v2.2 box has it flat on the rail's floor
         self.assertAlmostEqual(c['groove_y'], o['groove_y'])
         self.assertAlmostEqual(c['bat_zc'] - c['floor_z'], o['bat_zc'])   # the cell lies where it lies in the v2.2 box
         self.assertAlmostEqual(c['bat_y'], o['bat_y'])
         self.assertAlmostEqual(V3.facts(c)['rod_corners_to_groove'], 1.8)
         self.assertEqual(len(V3.pads(c)), 4)
+        for k in ('pad_d', 'pad_t', 'pad_in'):                        # the same pads under both boxes
+            self.assertEqual(c[k], o[k], k)
 
     def test_lengths(self):
         self.assertAlmostEqual(V3.params(3)['L'], 125.6, places=1)
