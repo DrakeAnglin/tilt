@@ -1,4 +1,4 @@
-"""Fit study for the controller PCB v3 in a fresh Fusion document: the mock-up board with every part, cell, contacts,
+"""Fit study for the controller PCB v3 in a fresh Fusion document (one per length, so the one-port and three-port boxes can be open side by side): the mock-up board with every part, cell, contacts,
 tray, lid, foam pads, rail and rod; exact interference check, stays-inside check, board-insertion search, clearances;
 pictures in docs/renders. No print files: the box is finished once the real board exists.
 
@@ -84,7 +84,7 @@ groups['Rail'] = [('Rail floor', bx(-20, L + 20, gy - rh - rt, gy + rh + rt, -rt
 # what the square rod sweeps as it turns: checked against the box, not drawn
 rod_sweep = cyl((-20, gy, RZ), (L + 20, gy, RZ), M.FIT.ROD_CORNER_R)
 
-design = KIT.fresh_document(app, 'controller-v3', old_prefixes=(PREFIX,))
+design = KIT.fresh_document(app, 'controller-v3-%dport' % PORTS)      # one document per length, so both can stay open
 root = design.rootComponent
 
 GROUPS = ('Tray', 'Lid', 'Board', 'Parts', 'Screws', 'Pads', 'Rail', 'Plugs')

@@ -261,8 +261,8 @@ class ControllerV3Fit(unittest.TestCase):
             self.assertIn(must, names)
 
     def test_small_parts_are_through_hole(self):
-        """Resistors and capacitors are the ordinary kind with legs. Only the six chips that are not made with long
-        legs are surface-mount."""
+        """Resistors and capacitors are the ordinary kind with legs. Only the nine chips that are not made with
+        long legs are surface-mount."""
         cs = V3.comps(V3.params(3))
         chips = sorted(p[0] for p in cs if p[6] == 'chip')
         self.assertEqual(chips, ['P1 switch AO3401A', 'P2 switch AO3401A', 'P3 switch AO3401A', 'Q4 input switches AO4805',
