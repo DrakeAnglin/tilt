@@ -1,7 +1,9 @@
 // What the Tilt Hub adds to the host board (firmware/blinds_matter/test/host_esp/host_board.h): the headers in this
 // folder are the SDK ones only the hub includes (lwip/sockets.h: the UDP socket to the controllers; esp_tls.h, esp_crt_bundle.h, esp_heap_caps.h for push
-// alerts: main/cloud.h; mdns.h and bootloader_random.h for main/hub_matter.h), and their state is here. Matter itself
-// is not stood in for: it is behind the hub's own seam (hub_matter.h MatterChip), faked in the test program. Random bytes, the MAC and the free memory (heapFree, heapMin) are the shared board's.
+// alerts: main/cloud.h; mdns.h and bootloader_random.h for main/hub_matter.h; esp_partition.h, esp_ota_ops.h,
+// esp_app_desc.h and esp_http_server.h for main/hub_update.h), and their state is here. Matter,
+// OpenThread and the Bluetooth scan are not stood in for: each is behind the hub's own seam (hub_matter.h MatterChip,
+// hub_care.h ThreadChip and BleChip), faked in the test program. Random bytes, the MAC and the free memory (heapFree, heapMin) are the shared board's.
 // This folder comes first on the include path of firmware/tilt_hub/test/hub_board_test.cpp. Tests only.
 //
 // What a test can do (namespace hubhost):
@@ -20,7 +22,11 @@
 //                  another task does meanwhile). No socket is ever opened
 //   memory         setLargestBlock: the largest free block (esp_heap_caps.h); watchStarts / watchStops: how many
 //                  times the low-point watch was started and stopped
-// A restart puts all of these back.
+// A restart puts all of these back. The chip's own, which a restart keeps:
+//   the spare slot spare(): its bytes (esp_partition.h: erased bytes are 0xFF), and how many writes and erases it
+//                  had; wipeSpare() erases it and puts the counts back
+//   the firmware   appVersion(): the version the running firmware says it is (esp_app_desc.h); rollbackAsks(): how
+//                  many times going back to the other slot was asked for (esp_ota_ops.h)
 #pragma once
 #include <netinet/in.h>
 #include <deque>
@@ -87,6 +93,12 @@ inline void onSend(std::function<void(const Dgram &)> fn) { hubBoard().onSend = 
 inline void arrive(const sockaddr_in6 &from, const std::string &bytes) { Dgram d; d.peer = from; d.bytes = bytes; hubBoard().inbox.push_back(d); }
 
 inline void hubRestart() { hubBoard() = HubBoard(); }
+
+struct Spare { std::vector<uint8_t> bytes; int writes = 0, erases = 0; };
+inline Spare &spare() { static Spare s; return s; }
+inline void wipeSpare() { spare() = Spare(); }
+inline std::string &appVersion() { static std::string v = "0.3.4"; return v; }
+inline int &rollbackAsks() { static int n = 0; return n; }
 // Put back by the shared board's restart(), before the test program's own hook (this one is added first).
 inline const bool hooked = (host::onRestart(hubRestart), true);
 

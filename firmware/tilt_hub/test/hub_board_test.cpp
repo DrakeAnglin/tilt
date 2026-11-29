@@ -1,11 +1,14 @@
 // Tests for the Tilt Hub's own code on the host board (firmware/blinds_matter/test/host_esp/host_board.h, with the
 // hub's own stand-ins in test/host_esp): main/hub_store.h, main/hub_pair.h, main/cloud.h, main/hub_alerts.h,
-// main/hub_matter.h and main/hub_ctrl.h, run on the Mac with real mbedtls, the real cJSON (tools/host_cjson.py), a fake
-// iCloud (test/host_esp/esp_tls.h), a fake Matter (FakeMatter, behind hub_matter.h's MatterChip) and fake controllers
-// on the stand-in UDP socket (FakeCtl, test/host_esp/lwip/sockets.h): tools/firmware_tests.sh. The real files run
-// unchanged; the include path picks the stand-in SDK headers. Each part includes what it uses, so the test program
-// includes them in its own order (store, pair, cloud, alerts, matter, ctrl); later parts add theirs here.
+// main/hub_matter.h, main/hub_ctrl.h, main/hub_care.h and main/hub_update.h, run on the Mac with real mbedtls, the real
+// cJSON (tools/host_cjson.py), a fake iCloud (test/host_esp/esp_tls.h), a fake Matter (FakeMatter, behind
+// hub_matter.h's MatterChip), a fake Thread and Bluetooth (FakeThread and FakeBle, behind hub_care.h's ThreadChip and
+// BleChip) and fake controllers on the stand-in UDP socket (FakeCtl, test/host_esp/lwip/sockets.h):
+// tools/firmware_tests.sh. The real files run unchanged; the include path picks the stand-in SDK headers. Each part
+// includes what it uses, so the test program includes them in its own order (store, pair, cloud, alerts, matter, ctrl,
+// care, update); later parts add theirs here.
 //   hub_board_test <link.json>   (firmware/blinds_matter/test/wire/link.json: the sealed-command vector)
+// Run from firmware/tilt_hub/test: the update files are read from files/ (made by make_files.sh with a test key).
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -29,12 +32,17 @@ static const char *buildKeyId = "devkey1", *buildKeyIdProd = "prodkey1", *buildK
 #define CLOUD_KEY_ID buildKeyId
 #define CLOUD_KEY_ID_PROD buildKeyIdProd
 #define CLOUD_KEY_HEX buildKeyHex
+// The key update files are signed with (hub.cpp: fwkey.h, the release key): a test key a test sets, the one of
+// files/test-key.pub.hex (testKeyFiles) or the program's own for a large hub file (testKeyOwn).
+static uint8_t FW_SIGN_PUB[65];
 #include "../main/hub_store.h"
 #include "../main/hub_pair.h"
 #include "../main/cloud.h"
 #include "../main/hub_alerts.h"
 #include "../main/hub_matter.h"
 #include "../main/hub_ctrl.h"
+#include "../main/hub_care.h"
+#include "../main/hub_update.h"
 #include <nvs_flash.h>
 #include <mbedtls/asn1.h>
 #include "../../blinds_matter/test/sim_phone.h"
@@ -42,11 +50,10 @@ static const char *buildKeyId = "devkey1", *buildKeyIdProd = "prodkey1", *buildK
 static int passed = 0, failed = 0;
 #define CHECK(cond, what) do { if (cond) passed++; else { failed++; printf("FAIL line %d: %s\n", __LINE__, what); } } while (0)
 
-// Until their files join the test program: hub_api.h's netUp (#277), hub_update.h's cloudBusy (#276), and hub.cpp's
-// iCloud task loop (the tests call cloudPass themselves).
-static bool wifiUp = true, updating = false;
+// Until their files join the test program: hub_api.h's netUp (#277), and hub.cpp's iCloud task loop (the tests call
+// cloudPass themselves).
+static bool wifiUp = true;
 static bool netUp() { return wifiUp; }
-static bool cloudBusy() { return updating; }
 static void cloudTask(void *) {}
 // What the fake controllers (FakeCtl, below) were asked: each sealed command opened (its place, the command; the
 // answer each gives: ctrlAnswer) and each Join request (askStatus and askAnswer: what each answers; the place, the
@@ -183,6 +190,25 @@ static void runMatter() {
 // What Matter does on its own thread (its events), run there.
 static void onMatterThread(void (*fn)()) { fm().onThread = true; fn(); fm().onThread = false; }
 
+// ---- hub_care.h's chip sides, as fakes: Thread (what a look sees, and the network's data) and the Bluetooth scan
+// (each scan asked for; what it answers). What a scan hears, the test gives bleHeard itself.
+struct FakeThread : ThreadChip {
+  ThreadLook now;
+  int looks = 0;
+  std::vector<uint8_t> ds;                       // the active dataset (empty: none)
+  ThreadLook look() override { looks++; return now; }
+  bool dataset(std::vector<uint8_t> &tlvs) override { if (ds.empty()) return false; tlvs = ds; return true; }
+};
+struct FakeBle : BleChip {
+  int scans = 0, err = 0;
+  uint32_t lastDur = 0;
+  int scan(uint32_t durMs) override { scans++; lastDur = durMs; return err; }
+};
+static FakeThread fakeThread;
+static FakeBle fakeBle;
+static ThreadChip &threadChip() { return fakeThread; }
+static BleChip &bleChip() { return fakeBle; }
+
 // ---- the controllers on Thread: one fake per place, at that place's address (addrAt), answering on the stand-in
 // socket the way a controller's hub_link.h does: a hello with its boot id, a sealed command opened with the hub's key
 // (stale for another boot id), a Join request (the controller's half of the exchange, or a set answer), anything else
@@ -209,6 +235,18 @@ struct FakeCtl {
   size_t piece = 0;                              // its answers in pieces of this size (0: whole)
   bool badSeal = false;                          // its sealed answer has one byte changed
   std::vector<std::string> got;                  // each request: its type, then its payload (a command: opened)
+  std::map<char, std::pair<int, std::string>> answers;   // a set answer (status, text) by request type ('B', 'E')
+  // A firmware coming in: 'B' starts it, 'W' pieces as blinds_matter/main/ota.h takes them (the next one in order is
+  // kept, any other gets 409 and where it is), 'E' checks it against `want` (empty: anything is good).
+  std::string rx, want;
+  int pieces = 0;                                // the pieces heard
+  int pieceMs = 20;                              // the radio time each piece takes, on the board's clock
+  size_t bigLost = 0;                            // pieces bigger than this never arrive (an older controller; 0: all do)
+  int loseEvery = 0;                             // every n-th piece is lost on the way (0: none)
+  long deafAfter = -1;                           // once it has this many bytes it answers no piece (-1: it always does)
+  long dropAt = -1;                              // once it has this many bytes it drops the update (an answer with no offset)
+  bool stuck = false;                            // it keeps no piece and answers 500 at where it is (its flash fails)
+  std::string deafTo;                            // the request types it never answers
 };
 static FakeCtl fakes[MAX_CTRL];
 static int fakeAt(const sockaddr_in6 &a) { for (int i = 0; i < MAX_CTRL; i++) if (fakes[i].on && sameAddr(fakes[i].at, a)) return i; return -1; }
@@ -254,9 +292,28 @@ static void fakeHears(const hubhost::Dgram &d) {
     if (!f.realJoin) body = dgAnswer(askStatus, askAnswer);
     else if (pairPub(pub, cpub) && pairExchange(cpub, "", rng, pk)) { memcpy(f.key, pk.key, 32); body = dgAnswer(200, pairAnswer(pk, f.cid, false, true, noTopic, nullptr)); }
     else body = dgAnswer(400, "{\"err\":\"bad key\"}");
+  } else if (g.type == 'W') {
+    f.pieces++;
+    host::advanceMs(f.pieceMs);
+    if (g.payload.size() < 4 || (f.bigLost && g.payload.size() - 4 > f.bigLost) || (f.loseEvery && f.pieces % f.loseEvery == 0)) return;
+    if (f.deafAfter >= 0 && (long)f.rx.size() >= f.deafAfter) return;
+    const uint8_t *o = (const uint8_t *)g.payload.data();
+    uint32_t off = (uint32_t)o[0] << 24 | o[1] << 16 | o[2] << 8 | o[3];
+    std::string at;
+    if (f.dropAt >= 0 && (long)f.rx.size() >= f.dropAt) at = "404";
+    else if (f.stuck) at = "500" + std::to_string(f.rx.size());
+    else if (off != f.rx.size()) at = "409" + std::to_string(f.rx.size());
+    else { f.rx += g.payload.substr(4); at = "200" + std::to_string(f.rx.size()); }
+    hubhost::arrive(f.at, dgEncode('w', g.seq, at));
+    return;
   } else {
     f.got.push_back(std::string(1, g.type) + g.payload);
-    body = dgAnswer(f.status, f.text);
+    if (f.deafTo.find(g.type) != std::string::npos) return;
+    if (g.type == 'B') f.rx.clear();
+    auto set = f.answers.find(g.type);
+    if (set != f.answers.end()) body = dgAnswer(set->second.first, set->second.second);
+    else if (g.type == 'E' && !f.want.empty() && f.rx != f.want) body = dgAnswer(500, "{\"err\":\"the image did not check out\"}");
+    else body = dgAnswer(f.status, g.type == 'E' && f.status == 200 ? "{\"ok\":1}" : f.text);
   }
   if (f.quiet > 0) { f.quiet--; return; }
   sockaddr_in6 from = f.elsewhere ? addrAt(0x99) : f.at;
@@ -326,7 +383,17 @@ static void hubStartValues() {
   cloudRun = CloudRun{};
   memset(memos, 0, sizeof memos);
   topicAsk = TopicAsk{};
-  wifiUp = true; updating = false;
+  wifiUp = true;
+  stage = nullptr; stageSize = 0; stageDelta = false;
+  pieceBytes = 480; piecesInFlight = 6;
+  memset(uploadUntil, 0, sizeof uploadUntil);
+  hubUpdUntil = 0;
+  otaSeen = OtaSeen();
+  careSeen = CareSeen();
+  memset(newOnes, 0, sizeof newOnes);
+  newMx = nullptr;
+  fakeThread = FakeThread();
+  fakeBle = FakeBle();
   ctrlCalls = 0; ctrlSlot = -1; ctrlLockFree = true; ctrlGot.clear(); ctrlAnswer.clear();
   askCalls = 0; askSlot = -1; askStatus = 200; askGot.clear(); askAnswer.clear();
   sock = -1;
@@ -352,8 +419,12 @@ static void start() {
   nvs_open("hub", NVS_READWRITE, &nv);
   hubId();
   stateMx = xSemaphoreCreateMutex();
+  newMx = xSemaphoreCreateMutex();
   keysBegin();
   otaAcks = xQueueCreate(16, sizeof(OtaAck));
+  stage = esp_ota_get_next_update_partition(nullptr);
+  esp_ota_img_states_t st;
+  hubTrial = esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY;
   pendMx = xSemaphoreCreateMutex();
   for (auto &p : pend) p.sem = xSemaphoreCreateBinary();
   for (auto &k : ctrls) k.mx = xSemaphoreCreateMutex();
@@ -1447,7 +1518,7 @@ static void testNothingSent() {
     raiseAlert();
     if (i == 0) host::board().heapFree = 49999;
     if (i == 1) hubhost::setLargestBlock(11999);
-    if (i == 2) updating = true;
+    if (i == 2) otaFor = 1;
     uint32_t w = cloudPass();
     Alert *a = alertNumbered(1);
     char what[120];
@@ -2540,6 +2611,670 @@ static void testNewPlaces() {
   CHECK(ctrls[3].pct == 70 && ctrls[3].chg == -1 && ctrls[3].b[0].tilt == INT32_MIN && ctrls[3].tileLift[0] == -1 && ctrls[3].mx && bootIs(3, boot), "a clean place: nothing of the old one, its own boot id, the request lock kept");
 }
 
+// ---- firmware updates through the hub (hub_update.h): a controller's file, and the hub's own
+// An update file of files/ (make_files.sh, signed with the test key there).
+static std::string fileOf(const std::string &name) {
+  std::ifstream f("files/" + name, std::ios::binary);
+  std::stringstream ss;
+  ss << f.rdbuf();
+  return ss.str();
+}
+static void testKeyFiles() {                     // the key files/ is signed with
+  std::ifstream f("files/test-key.pub.hex");
+  std::string h;
+  f >> h;
+  unhex(h, FW_SIGN_PUB, 65);
+}
+// The program's own key, for a hub file as large as a real one (files/ has small ones only): made once, from the
+// board's random stream.
+static mbedtls_ecp_group ownGrp;
+static mbedtls_mpi ownD;
+static uint8_t ownPub[65];
+static bool ownMade = false;
+static void testKeyOwn() {
+  if (!ownMade) {
+    mbedtls_ecp_point q;
+    mbedtls_ecp_group_init(&ownGrp); mbedtls_mpi_init(&ownD); mbedtls_ecp_point_init(&q);
+    mbedtls_ecp_group_load(&ownGrp, MBEDTLS_ECP_DP_SECP256R1);
+    mbedtls_ecdh_gen_public(&ownGrp, &ownD, &q, rng, nullptr);
+    size_t n = 0;
+    mbedtls_ecp_point_write_binary(&ownGrp, &q, MBEDTLS_ECP_PF_UNCOMPRESSED, &n, ownPub, sizeof ownPub);
+    mbedtls_ecp_point_free(&q);
+    ownMade = true;
+  }
+  memcpy(FW_SIGN_PUB, ownPub, 65);
+}
+// A full update file of `size` bytes before its signature, shaped as make_files.sh makes them (image header, segment
+// header, app description, code), signed with the program's own key: image | r | s | "TILTSIG1".
+static std::string ownFile(const char *project, const char *version, size_t size) {
+  std::string b(size, '\0');
+  b[0] = (char)0xE9; b[1] = 1; b[2] = 2; b[3] = 0x20;
+  uint32_t magic = APP_DESC_MAGIC;
+  memcpy(&b[APP_DESC_AT], &magic, 4);
+  strlcpy(&b[APP_DESC_AT + 16], version, 32);
+  strlcpy(&b[APP_DESC_AT + 48], project, 32);
+  for (size_t i = 300; i < size; i++) b[i] = (char)(i * 31 + i / 251);
+  uint8_t hash[32], sig[64];
+  mbedtls_sha256_context sh;
+  mbedtls_sha256_init(&sh); mbedtls_sha256_starts(&sh, 0);
+  mbedtls_sha256_update(&sh, (const uint8_t *)b.data(), b.size());
+  mbedtls_sha256_finish(&sh, hash); mbedtls_sha256_free(&sh);
+  mbedtls_mpi r, s;
+  mbedtls_mpi_init(&r); mbedtls_mpi_init(&s);
+  mbedtls_ecdsa_sign(&ownGrp, &r, &s, &ownD, hash, 32, rng, nullptr);
+  mbedtls_mpi_write_binary(&r, sig, 32); mbedtls_mpi_write_binary(&s, sig + 32, 32);
+  mbedtls_mpi_free(&r); mbedtls_mpi_free(&s);
+  return b + std::string((const char *)sig, 64) + "TILTSIG1";
+}
+static httpd_req_t requestOf(const std::string &body, const std::string &query = "") {
+  httpd_req_t r;
+  r.content_len = body.size();
+  r.body = body;
+  r.query = query;
+  return r;
+}
+static bool tasksNamed(const char *name) { for (auto &t : host::tasks()) if (t.name == name) return true; return false; }
+static std::string spareHas(size_t n) { std::vector<uint8_t> &b = hubhost::spare().bytes; return b.size() < n ? "" : std::string(b.begin(), b.begin() + n); }
+static int beginsSent(const FakeCtl &f) { int n = 0; for (auto &g : f.got) n += g[0] == 'B'; return n; }
+static void allowUpload(int c) { uploadUntil[c] = (ms() + 300000) | 1; }   // as hub_api.h's sealed /api/upload does
+// Controller c on the link, running 2.2.0, ready for an update from the hub.
+static FakeCtl &updatable(int c, const char *fw = "2.2.0") {
+  FakeCtl &f = onLink(c, "a0b1c2d3e4f5");
+  strlcpy(ctrls[c].fw, fw, sizeof ctrls[c].fw);
+  strlcpy(ctrls[c].name, "Den", sizeof ctrls[c].name);
+  ctrlAnswer = "{\"ok\":1}";
+  return f;
+}
+static void updateStart() {
+  cloudFirstStart(false);                        // with alerts (hub_alerts.h), as app_main starts them
+  hubhost::wipeSpare();
+  host::setWallClock(1795319000);
+  testKeyFiles();
+}
+
+// No upload without an Owner's allowance, and only one per allowance; nothing else writes the spare slot while the
+// hub tries its own new firmware, or while another file is in it.
+static void testUploadAllowed() {
+  updateStart();
+  updatable(1);
+  std::string file = fileOf("tilt-2.3.0.bin.signed");
+  CHECK(file.size() > 3000, "files/tilt-2.3.0.bin.signed reads");
+  httpd_req_t r = requestOf(file);
+  CHECK(hUpload(&r, 1) == ESP_OK && r.status == "403 Forbidden" && r.sent.find("has to allow this update first") != std::string::npos, "no allowance: 403");
+  CHECK(hubhost::spare().writes == 0 && hubhost::spare().erases == 0 && otaFor == -1 && !tasksNamed("ota"), "nothing written, nothing sent");
+  allowUpload(1);
+  host::advanceMs(300002);
+  r = requestOf(file);
+  hUpload(&r, 1);
+  CHECK(r.status == "403 Forbidden" && hubhost::spare().writes == 0, "an allowance more than 5 minutes old: 403");
+  allowUpload(1);
+  hubTrial = true;
+  r = requestOf(file);
+  hUpload(&r, 1);
+  CHECK(r.status == "409 Conflict" && r.sent.find("trying its own new firmware") != std::string::npos && hubhost::spare().writes == 0 && uploadUntil[1], "the hub on trial: 409, the spare slot untouched, the allowance kept");
+  hubTrial = false;
+  const esp_partition_t *keep = stage;
+  stage = nullptr;
+  r = requestOf(file);
+  hUpload(&r, 1);
+  CHECK(r.status == "500 Internal Server Error" && r.sent.find("no room for firmware") != std::string::npos, "no spare slot: 500");
+  stage = keep;
+  otaFor = 2;
+  r = requestOf(file);
+  hUpload(&r, 1);
+  CHECK(r.status == "409 Conflict" && r.sent.find("updating another controller") != std::string::npos && hubhost::spare().writes == 0 && otaFor == 2, "another controller being updated: 409, its file untouched");
+  otaFor = -1;
+  r = requestOf(std::string(999, 'x'));
+  hUpload(&r, 1);
+  CHECK(r.status == "400 Bad Request" && r.sent.find("not a firmware file") != std::string::npos, "under 1000 bytes: 400");
+  r = requestOf("");
+  r.content_len = stage->size + 1;
+  hUpload(&r, 1);
+  CHECK(r.status == "400 Bad Request", "more than the spare slot: 400");
+  CHECK(hubhost::spare().writes == 0, "none of those wrote the spare slot");
+
+  r = requestOf(file, "ch=1300&win=0");
+  r.timeouts = 2;
+  r.piece = 1000;
+  CHECK(hUpload(&r, 1) == ESP_OK && r.status == "200 OK" && r.sent == "{\"ok\":1,\"hub\":1}" && r.type == "application/json", "allowed: stored, checked, 200");
+  CHECK(spareHas(file.size()) == file && stageSize == file.size() && !stageDelta, "the file in the spare slot as it came (two \"try again\" reads on the way)");
+  CHECK(hubhost::spare().erases == 1 && pieceBytes == 1200 && piecesInFlight == 1, "one erase; the piece size and pieces in flight from the query, kept in their ranges");
+  CHECK(uploadUntil[1] == 0 && otaFor == 1 && tasksNamed("ota") && ctrls[1].otaSt == OTA_SENDING && ctrls[1].otaPct == 0, "the allowance used up; the update task started for it");
+  CHECK(host::lastLog().find("firmware stored") != std::string::npos, "logged");
+  otaFor = -1;
+  int writes = hubhost::spare().writes;
+  r = requestOf(file);
+  hUpload(&r, 1);
+  CHECK(r.status == "403 Forbidden" && hubhost::spare().writes == writes, "a second upload on the same allowance: 403, nothing written");
+  allowUpload(1);
+  r = requestOf(file, "ch=10&win=99");
+  hUpload(&r, 1);
+  CHECK(pieceBytes == 32 && piecesInFlight == 16, "the query under and over its ranges: kept in them");
+  otaFor = -1;
+  allowUpload(1);
+  r = requestOf(file, "other=1");
+  hUpload(&r, 1);
+  CHECK(r.status == "200 OK" && pieceBytes == 480 && piecesInFlight == 6, "no piece size in the query: the default");
+  otaFor = -1;
+
+  // The hub's own update coming in: the spare slot is its, nothing else may write it meanwhile.
+  testKeyOwn();
+  std::string hub = ownFile("tilt_hub", "0.3.9", 120000);
+  hubUpdUntil = (ms() + 300000) | 1;
+  allowUpload(1);
+  httpd_req_t h = requestOf(hub);
+  httpd_req_t during = requestOf(file);
+  bool busy = false;
+  h.duringRead = [&]() { busy = cloudBusy(); hUpload(&during, 1); };
+  hHubUpdate(&h);
+  CHECK(during.status == "409 Conflict" && busy && h.status == "200 OK", "while the hub's own file comes in: a controller's upload gets 409, and no iCloud meanwhile");
+}
+
+// A file with a bad signature or an older version is never sent on.
+static void testUploadRefused() {
+  updateStart();
+  FakeCtl &f = updatable(1, "2.3.0");
+  std::string file = fileOf("tilt-2.3.0.bin.signed");
+  file[2000] ^= 1;
+  allowUpload(1);
+  httpd_req_t r = requestOf(file);
+  hUpload(&r, 1);
+  CHECK(r.status == "403 Forbidden" && r.sent.find("signature is not valid") != std::string::npos, "one byte changed: 403, the signature is not valid");
+  CHECK(otaFor == -1 && !tasksNamed("ota") && ctrls[1].otaSt == OTA_NONE && beginsSent(f) == 0 && host::lastLog().find("upload refused") != std::string::npos, "not sent on; logged");
+  allowUpload(1);
+  r = requestOf(fileOf("tilt-2.2.0.bin.signed"));
+  hUpload(&r, 1);
+  CHECK(r.status == "403 Forbidden" && r.sent.find("older than the one it runs") != std::string::npos && !tasksNamed("ota") && beginsSent(f) == 0, "an older version than it runs: 403, not sent on");
+  allowUpload(1);
+  testKeyOwn();
+  r = requestOf(fileOf("tilt-2.3.0.bin.signed"));
+  hUpload(&r, 1);
+  CHECK(r.status == "403 Forbidden" && !tasksNamed("ota"), "signed with another key: 403");
+  testKeyFiles();
+  allowUpload(1);
+  strlcpy(ctrls[1].fw, "2.2.0", sizeof ctrls[1].fw);
+  r = requestOf(fileOf("tilt-2.3.0.bin.patch"));
+  hUpload(&r, 1);
+  CHECK(r.status == "200 OK" && stageDelta && tasksNamed("ota"), "a patch: stored as a patch, sent on");
+  otaFor = -1;
+  allowUpload(1);
+  r = requestOf(file.substr(0, 2000));
+  r.content_len = file.size();
+  CHECK(hUpload(&r, 1) == ESP_FAIL && otaFor == -1, "the connection closes halfway: ESP_FAIL, the spare slot free again");
+}
+
+// One update to its end: the update task runs against a controller that answers each piece.
+static void runOta(int c) {
+  int ended = host::tasksEnded();
+  otaTask((void *)(intptr_t)c);
+  CHECK(otaFor == -1 && host::tasksEnded() == ended + 1, "the update task ends itself, the spare slot free");
+}
+static FakeCtl &staged(int c, const std::string &file, const char *query = "") {
+  FakeCtl &f = updatable(c);
+  allowUpload(c);
+  httpd_req_t r = requestOf(file, query);
+  hUpload(&r, c);
+  f.want = file;
+  return f;
+}
+static void testOtaRun(const char *path) {
+  updateStart();
+  std::string file = fileOf("tilt-2.3.0.bin.signed");
+  FakeCtl &f = staged(1, file);
+  runOta(1);
+  CHECK(f.rx == file && ctrls[1].otaSt == OTA_DONE && ctrls[1].otaPct == 100, "every piece taken in order, the end accepted: done, 100 %");
+  CHECK(f.got.size() >= 3 && f.got[f.got.size() - 1] == "E" && host::lastLog().find("update accepted") != std::string::npos, "then the end ('E'); logged");
+  uint8_t b[4];
+  CHECK(!links[1].boot(b), "its boot id forgotten: it restarts");
+  std::string begin;
+  for (auto &g : f.got) if (g[0] == 'B') begin = g.substr(1);
+  std::string sz = std::to_string(file.size()) + "@1795319000";
+  uint8_t link[32];
+  linkKey(ctrls[1].s.key, link);
+  CHECK(begin.substr(0, sz.size() + 1) == sz + "." && proofOk(link, Proof::HubOta, f.boot, sz, begin.substr(sz.size() + 1)), "the begin: its size and the time, proven with the link key for its boot id");
+  (void)path;
+
+  updateStart();
+  std::string patch = fileOf("tilt-2.3.0.bin.patch");
+  FakeCtl &p = staged(1, patch);
+  runOta(1);
+  std::string pb;
+  for (auto &g : p.got) if (g[0] == 'B') pb = g.substr(1);
+  CHECK(pb.find(std::to_string(patch.size()) + ",d@") == 0 && p.rx == patch && ctrls[1].otaSt == OTA_DONE, "a patch: the begin says so, sent whole");
+
+  updateStart();
+  FakeCtl &o = staged(1, file);
+  o.bigLost = 80;                                // an older controller: big pieces never arrive
+  runOta(1);
+  CHECK(o.rx == file && ctrls[1].otaSt == OTA_DONE, "an older controller: after two misses small pieces, then it goes through");
+  CHECK(pieceBytes == 480, "the pieces made smaller for this update only");
+
+  updateStart();
+  FakeCtl &l = staged(1, file);
+  l.loseEvery = 4;                               // pieces lost on the way: it says where it is, the hub goes back
+  runOta(1);
+  CHECK(l.rx == file && ctrls[1].otaSt == OTA_DONE, "pieces lost on the way: sent again from where it is, then done");
+
+  // A longer file, put in the spare slot as hUpload leaves it (the sending does not look at what it sends).
+  updateStart();
+  std::string big = file;
+  for (int i = 0; i < 20; i++) big += file;      // 21 x 3592 bytes: past 50 000, logged on the way
+  FakeCtl &g = updatable(1);
+  esp_partition_erase_range(stage, 0, (big.size() + 4095) & ~4095u);
+  esp_partition_write(stage, 0, big.data(), big.size());
+  stageSize = big.size();
+  otaFor = 1;
+  runOta(1);
+  CHECK(g.rx == big && ctrls[1].otaSt == OTA_DONE && otaSeen.logged == big.size(), "a longer file: sent whole, its last offset kept");
+}
+
+static void otaFails(const char *why, const char *what) {
+  runOta(1);
+  CHECK(ctrls[1].otaSt == OTA_FAILED && !strcmp(ctrls[1].otaErr, why), what);
+}
+static void testOtaFailures() {
+  std::string file = fileOf("tilt-2.3.0.bin.signed");
+  updateStart();
+  FakeCtl *f = &staged(1, file);
+  f->on = false;
+  otaFails("the controller did not answer", "no answer to its first command: failed");
+
+  const int sts[3] = {403, 500, 0};
+  const char *whys[3] = {"updates are locked (allow them first)", "the controller refused to start", "no answer"};
+  for (int i = 0; i < 3; i++) {
+    updateStart();
+    f = &staged(1, file);
+    if (sts[i]) f->answers['B'] = {sts[i], "{}"};
+    else f->deafTo = "B";
+    otaFails(whys[i], "the begin refused (403, another status) or not answered: failed");
+  }
+
+  updateStart();
+  f = &staged(1, file);
+  f->dropAt = 960;
+  otaFails("the controller dropped the update", "an answer to a piece with no offset: failed");
+
+  updateStart();
+  f = &staged(1, file);
+  f->deafAfter = 960;
+  uint32_t t0 = ms();
+  otaFails("the controller stopped answering", "it stops answering pieces: failed after 25 tries");
+  CHECK(ms() - t0 >= 25 * 2500, "25 tries of 2.5 s each");
+
+  updateStart();
+  f = &staged(1, file);
+  f->stuck = true;
+  t0 = ms();
+  otaFails("the controller stopped answering", "it answers but keeps no piece: failed after 2 minutes with no progress");
+  CHECK(ms() - t0 >= 120000, "2 minutes");
+
+  updateStart();
+  f = &staged(1, file);
+  f->want = "another file";
+  otaFails("the image did not check out", "the end refused with a reason: failed with it");
+  updateStart();
+  f = &staged(1, file);
+  f->answers['E'] = {500, "not json"};
+  otaFails("the controller did not take it", "the end refused with no reason: failed");
+
+  // An Owner with an alert topic hears of it (hub_alerts.h alertUpdateFailed).
+  updateStart();
+  f = &staged(1, file);
+  memcpy(memoOf(1).topic, TOPIC, 16);
+  f->answers['B'] = {403, "{}"};
+  runOta(1);
+  const Alert *a = newest();
+  CHECK(alertsWaiting() == 1 && a && !strcmp(a->kind, "update") && !strcmp(a->name, "Den") && !strncmp(a->detail, "updates are locked", 18), "a failed update: an update alert with why (cut to its room)");
+}
+
+// The hub's own firmware: allowed by its Owner, checked, then started on trial.
+static void testHubUpdate() {
+  updateStart();
+  testKeyOwn();
+  std::string file = ownFile("tilt_hub", "0.3.9", 120000);
+  httpd_req_t r = requestOf(file);
+  hHubUpdate(&r);
+  CHECK(r.status == "403 Forbidden" && r.sent.find("has to allow this update first") != std::string::npos && hubhost::spare().writes == 0, "no allowance: 403, nothing written");
+  hubUpdUntil = (ms() + 300000) | 1;
+  host::advanceMs(300002);
+  r = requestOf(file);
+  hHubUpdate(&r);
+  CHECK(r.status == "403 Forbidden", "an allowance more than 5 minutes old: 403");
+  hubUpdUntil = (ms() + 300000) | 1;
+  hubTrial = true;
+  r = requestOf(file);
+  hHubUpdate(&r);
+  CHECK(r.status == "409 Conflict" && r.sent.find("still trying the last update") != std::string::npos && hubhost::spare().writes == 0, "on trial: 409, the spare slot (the way back) untouched");
+  hubTrial = false;
+  otaFor = 1;
+  r = requestOf(file);
+  hHubUpdate(&r);
+  CHECK(r.status == "409 Conflict" && r.sent.find("updating a controller") != std::string::npos && hubhost::spare().writes == 0, "a controller being updated: 409, its file untouched");
+  otaFor = -1;
+  r = requestOf(fileOf("hub-0.3.5.bin.signed"));
+  hHubUpdate(&r);
+  CHECK(r.status == "400 Bad Request" && r.sent.find("not a hub firmware file") != std::string::npos, "under 100 000 bytes: 400");
+  const esp_partition_t *keep = stage;
+  stage = nullptr;
+  r = requestOf(file);
+  hHubUpdate(&r);
+  CHECK(r.status == "400 Bad Request", "no spare slot: 400");
+  stage = keep;
+  CHECK(hubUpdUntil != 0 && hubhost::spare().writes == 0, "refused before reading: the allowance kept, nothing written");
+
+  r = requestOf(file);
+  r.timeouts = 1;
+  CHECK(hHubUpdate(&r) == ESP_OK && r.status == "200 OK" && r.sent == "{\"ok\":1,\"fw\":\"0.3.9\"}" && r.type == "application/json", "a good file: 200 with its version");
+  CHECK(spareHas(file.size()) == file && host::slots().bootOther && tasksNamed("restart") && otaFor == -1 && hubUpdUntil == 0, "in the spare slot, set to start next, a restart on the way; the allowance used up");
+  CHECK(host::lastLog().find("hub firmware 0.3.9 accepted") != std::string::npos, "logged");
+  r = requestOf(file);
+  hHubUpdate(&r);
+  CHECK(r.status == "403 Forbidden", "one update per allowance");
+
+  struct Bad { std::string file; const char *status, *why, *what; };
+  std::string tampered = file;
+  tampered[5000] ^= 1;
+  const Bad bad[4] = {
+      {tampered, "403 Forbidden", "signature is not valid", "one byte changed: 403, not started"},
+      {ownFile("tilt_hub", "0.3.1", 120000), "403 Forbidden", "older than the one the hub runs", "an older version: 403, not started"},
+      {ownFile("blinds_matter", "9.0.0", 120000), "400 Bad Request", "not a hub firmware file", "a controller's file: 400, not started"},
+      {fileOf("hub-0.3.5.bin.signed") + std::string(100000, '\0'), "403 Forbidden", "signature is not valid", "not signed at its end: 403"},
+  };
+  for (const Bad &b : bad) {
+    updateStart();
+    testKeyOwn();
+    host::slots().bootOther = false;
+    hubUpdUntil = (ms() + 300000) | 1;
+    r = requestOf(b.file);
+    hHubUpdate(&r);
+    CHECK(r.status == b.status && r.sent.find(b.why) != std::string::npos && !host::slots().bootOther && !tasksNamed("restart") && otaFor == -1, b.what);
+  }
+  updateStart();
+  testKeyOwn();
+  host::slots().bootOther = false;
+  host::slots().refuseSwitch = true;
+  hubUpdUntil = (ms() + 300000) | 1;
+  r = requestOf(file);
+  hHubUpdate(&r);
+  CHECK(r.status == "500 Internal Server Error" && !tasksNamed("restart"), "the switch to it refused: 500, no restart");
+  host::slots().refuseSwitch = false;
+  hubUpdUntil = (ms() + 300000) | 1;
+  r = requestOf(file.substr(0, 50000));
+  r.content_len = file.size();
+  CHECK(hHubUpdate(&r) == ESP_FAIL && otaFor == -1 && !tasksNamed("restart"), "the connection closes halfway: ESP_FAIL, the spare slot free again");
+}
+
+// No iCloud while a firmware file moves (memory): cloudBusy.
+static void testCloudBusy() {
+  updateStart();
+  CHECK(!cloudBusy(), "nothing moving: not busy");
+  otaFor = 2;
+  CHECK(cloudBusy(), "a controller being updated: busy");
+  otaFor = -1;
+  hubUpdUntil = (ms() + 300000) | 1;
+  CHECK(cloudBusy(), "the hub's own update allowed: busy for its 5 minutes");
+  host::advanceMs(300001);
+  CHECK(!cloudBusy(), "and not after");
+  hubUpdUntil = 0;
+  allowUpload(3);
+  CHECK(cloudBusy(), "a controller's upload allowed: busy");
+  host::advanceMs(300001);
+  CHECK(!cloudBusy(), "and not after");
+}
+
+// ---- the care round (hub_care.h)
+static void testBackups() {
+  firstStart();
+  host::setWallClock(1795319000);
+  FakeCtl &f = onLink(0, "a0b1c2d3e4f5");
+  (void)f;
+  strlcpy(ctrls[0].name, "Den", sizeof ctrls[0].name);
+  ctrls[0].cv = 77;
+  ctrls[0].seen = ms();
+  ctrlAnswer = "{\"d\":\"0102ab\",\"cv\":77}";
+  carePass();
+  BackupMeta m = {};
+  std::vector<uint8_t> meta = host::flashBlob("hub", "bm0"), blob = host::flashBlob("hub", "bk0");
+  if (meta.size() == sizeof m) memcpy(&m, meta.data(), sizeof m);
+  CHECK(ctrlGot == "/api/backup" && blob == std::vector<uint8_t>({1, 2, 0xab}), "its settings changed: a backup asked for and kept");
+  CHECK(meta.size() == sizeof m && !strcmp(m.id, "a0b1c2d3e4f5") && !strcmp(m.name, "Den") && m.cv == 77 && m.when == 1795319000, "with its id, name, settings checksum and when");
+  CHECK(backupCv("a0b1c2d3e4f5") == 77 && host::lastLog().find("settings backed up (3 bytes)") != std::string::npos, "logged");
+  int calls = ctrlCalls;
+  carePass();
+  CHECK(ctrlCalls == calls, "the same settings: no backup again");
+  ctrls[0].cv = 78;
+  ctrlAnswer = "{\"d\":\"ff\",\"cv\":78}";
+  host::setWallClock(0);
+  carePass();
+  meta = host::flashBlob("hub", "bm0");
+  memcpy(&m, meta.data(), sizeof m);
+  CHECK(m.cv == 78 && m.when == 0 && host::flashBlob("hub", "bk0") == std::vector<uint8_t>({0xff}) && !host::flashHas("hub", "bm1"), "changed again: the same place; the clock not set: when 0");
+  ctrls[0].cv = 0;
+  calls = ctrlCalls;
+  carePass();
+  CHECK(ctrlCalls == calls, "no checksum yet: no backup");
+
+  const char *bad[6] = {"not json", "{\"cv\":79}", "{\"d\":\"010\",\"cv\":79}", "{\"d\":\"zz\",\"cv\":79}", "{\"d\":\"01\",\"cv\":\"79\"}", ""};
+  for (const char *b : bad) {
+    ctrls[0].cv = 79;
+    ctrlAnswer = b;
+    carePass();
+    CHECK(backupCv("a0b1c2d3e4f5") == 78, "an answer that is not JSON, with no blob, an odd or bad one, no number: nothing kept");
+  }
+  ctrlAnswer = "{\"d\":\"" + std::string(4098, 'a') + "\",\"cv\":79}";
+  carePass();
+  CHECK(backupCv("a0b1c2d3e4f5") == 78, "a blob over 2 KB: not kept");
+  ctrlAnswer = "{\"d\":\"" + std::string(4096, 'a') + "\",\"cv\":79}";
+  carePass();
+  CHECK(backupCv("a0b1c2d3e4f5") == 79 && host::flashBlob("hub", "bk0").size() == 2048, "one of 2 KB: kept");
+
+  // Eight places, by controller id; a ninth takes the first. A record of another size is a free place.
+  firstStart();
+  const char *ids[9] = {"000000000001", "000000000002", "000000000003", "000000000004", "000000000005", "000000000006", "000000000007", "000000000008", "000000000009"};
+  for (int i = 0; i < 9; i++) {
+    onLink(0, ids[i]);
+    ctrls[0].cv = 100 + i;
+    ctrlAnswer = "{\"d\":\"00\",\"cv\":" + std::to_string(100 + i) + "}";
+    carePass();
+  }
+  CHECK(backupSlot("000000000009", false) == 0 && backupSlot("000000000001", false) == -1 && backupSlot("000000000008", false) == 7, "full: the ninth controller's backup takes the first place");
+  host::putFlashBlob("hub", "bm3", "x", 1);
+  CHECK(backupSlot("000000000004", false) == -1 && backupSlot("000000000099", true) == 3 && backupCv("000000000099") == 0, "a record of another size: a free place, no checksum");
+}
+
+static void trialStart(bool otherFirmware) {
+  host::slots().state = host::SLOT_ON_TRIAL;
+  host::slots().otherHasFirmware = otherFirmware;
+  hubhost::rollbackAsks() = 0;
+  firstStart();
+  carePass();                                    // the first round, Wi-Fi and Apple Home not up yet
+}
+static void testTrial() {
+  host::Slots keep = host::slots();
+  trialStart(true);
+  CHECK(hubTrial, "a start on new firmware: on trial");
+  matterUp = true;
+  hubhost::appVersion() = "0.3.9";
+  host::advanceMs(20000);
+  carePass();
+  host::advanceMs(60000);
+  carePass();
+  CHECK(hubTrial && host::slots().state == host::SLOT_ON_TRIAL, "Wi-Fi and Apple Home up for a minute exactly: still on trial");
+  host::advanceMs(1);
+  carePass();
+  CHECK(!hubTrial && host::slots().state == host::SLOT_KEPT && hubhost::rollbackAsks() == 0, "up for over a minute: kept");
+  host::advanceMs(400000);
+  ipNow = "0.0.0.0";
+  carePass();
+  CHECK(host::slots().state == host::SLOT_KEPT && hubhost::rollbackAsks() == 0, "kept: Wi-Fi gone later changes nothing");
+
+  trialStart(true);
+  matterUp = true;
+  ipNow = "0.0.0.0";                             // Apple Home up, Wi-Fi not
+  host::advanceMs(300000);
+  carePass();
+  CHECK(hubTrial && hubhost::rollbackAsks() == 0, "5 minutes exactly: still waiting");
+  host::advanceMs(1);
+  bool restarted = false;
+  try { carePass(); } catch (host::Restarted &) { restarted = true; }
+  CHECK(restarted && host::slots().state == host::SLOT_GONE_BACK && hubhost::rollbackAsks() == 1, "not up 5 minutes after the start: back to the firmware before");
+
+  trialStart(false);
+  matterUp = false;
+  host::advanceMs(300001);
+  carePass();
+  CHECK(hubhost::rollbackAsks() == 1 && hubTrial && host::lastLog().find("cannot go back (ESP_ERR_OTA_ROLLBACK_FAILED)") != std::string::npos, "nothing to go back to: refused, logged, still on trial");
+  host::advanceMs(15000);
+  carePass();
+  host::advanceMs(15000);
+  carePass();
+  CHECK(hubhost::rollbackAsks() == 1, "a refused go-back is asked once");
+  matterUp = true;
+  carePass();
+  host::advanceMs(60001);
+  carePass();
+  CHECK(!hubTrial && host::slots().state == host::SLOT_KEPT, "both up later for a minute: kept the normal way");
+  hubhost::appVersion() = "0.3.4";
+  host::slots() = keep;
+}
+
+static ThreadChild kid(uint8_t n) {
+  ThreadChild k = {};
+  k.rloc16 = (uint16_t)(0x2c00 + n);
+  for (int i = 0; i < 8; i++) k.ext[i] = (uint8_t)(0x10 * n + i);
+  k.age = 3; k.timeout = 240;
+  return k;
+}
+static void testThreadAndScan() {
+  firstStart();
+  host::advanceMs(30001);
+  CHECK(carePass() == 5000 && fakeBle.scans == 1 && fakeBle.lastDur == 4000, "30 s after the start: a Bluetooth scan of 4 s; the next round in 5 s");
+  host::advanceMs(5000);
+  carePass();
+  CHECK(fakeBle.scans == 1, "5 s later: no scan");
+  host::advanceMs(30000);
+  carePass();
+  CHECK(fakeBle.scans == 2, "after 30 s: another");
+  fakeBle.err = 3;
+  bleScan();
+  CHECK(host::lastLog() == "W hub: Bluetooth scan did not start (3)", "a scan that did not start: logged");
+  host::advanceMs(60000);
+  CHECK(carePass() == 15000, "past 90 s after the start: the next round in 15 s");
+
+  firstStart();
+  fakeThread.now.role = 4;
+  fakeThread.now.channel = 15;
+  fakeThread.now.scope = 7;
+  fakeThread.now.kids = {kid(1), kid(2)};
+  hubhost::hubBoard().sent.clear();
+  carePass();
+  CHECK(host::lastLog() == "I hub: Thread: role 4, channel 15, 2 children", "who is on Thread: logged");
+  const std::vector<hubhost::Dgram> &s = hubhost::sent();
+  bool hellos = s.size() == 2;
+  for (size_t i = 0; hellos && i < 2; i++) {
+    const uint8_t *a = (const uint8_t *)&s[i].peer.sin6_addr;
+    ThreadChild k = kid((uint8_t)(i + 1));
+    hellos = a[0] == 0xfe && a[1] == 0x80 && a[8] == (k.ext[0] ^ 0x02) && !memcmp(a + 9, k.ext + 1, 7) && s[i].peer.sin6_scope_id == 7 &&
+             ntohs(s[i].peer.sin6_port) == HUB_PORT && s[i].bytes == std::string("H\0\0", 3);
+  }
+  CHECK(hellos, "no controller heard lately: a hello to each device attached, at its link-local address");
+  carePass();
+  CHECK(host::lastLog().find("I hub:   child 2c02 ext 20212223 age 3 s timeout 240 s") == 0, "the same again: each device logged, the Thread line not");
+  fakeThread.now.kids = {kid(1)};
+  carePass();
+  CHECK(host::lastLog() == "I hub: Thread: role 4, channel 15, 1 child", "one device: logged again");
+  fakeThread.now.kids.clear();
+  fakeThread.now.role = 3;
+  carePass();
+  CHECK(host::lastLog() == "I hub: Thread: role 3, channel 15, 0 children", "a new role: logged again");
+  for (uint8_t i = 1; i <= 9; i++) fakeThread.now.kids.push_back(kid(i));
+  hubhost::hubBoard().sent.clear();
+  carePass();
+  CHECK(hubhost::sent().size() == 8, "nine attached: hellos to the first eight");
+  onLink(1, "a0b1c2d3e4f5");
+  ctrls[1].seen = ms();
+  hubhost::hubBoard().sent.clear();
+  carePass();
+  bool none = true;
+  for (auto &d : hubhost::sent()) none = none && d.bytes[0] != 'H';
+  CHECK(none, "a controller heard in the last minute: no hellos");
+  ctrls[1].used = false;
+  sock = -1;
+  fakeThread.now.kids = {kid(1)};
+  host::espLog('I', "t", "-");
+  helloTo(kid(1).ext, 7);
+  CHECK(host::lastLog().find("hello not sent") != std::string::npos, "a hello the socket did not take: logged");
+}
+
+static void testCareControllers() {
+  firstStart();
+  host::advanceMs(100000);
+  onLink(0, "a0b1c2d3e4f5");
+  ctrls[0].seen = ms() - 1199999;
+  ctrlAnswer = "{\"ok\":1}";
+  carePass();
+  CHECK(announced == std::vector<int>{0}, "heard in the last 20 minutes, not announced: announced");
+  ctrls[0].announced = true;
+  ctrls[0].seen = ms();
+  hubhost::hubBoard().services["A0B1C2D3E4F5 via Tilt Hub._tilt._tcp"] = hubhost::Service();
+  host::advanceMs(1500000);
+  carePass();
+  CHECK(ctrls[0].announced, "quiet for 25 minutes exactly: still announced");
+  host::advanceMs(2);
+  carePass();
+  CHECK(!ctrls[0].announced && hubhost::hubBoard().removed == std::vector<std::string>{"A0B1C2D3E4F5 via Tilt Hub._tilt._tcp"}, "quiet for longer: no longer announced on Bonjour");
+  CHECK(host::lastLog() == "I hub: a0b1c2d3e4f5 quiet: no longer announced" && announced.size() == 1, "logged; too quiet to be announced again");
+
+  firstStart();
+  FakeCtl &f = onLink(2, "0011223344ff");
+  ctrls[2].s.keyState = KEY_NONE;
+  f.realJoin = true;
+  carePass();
+  CHECK(askCalls == 1 && askSlot == 2 && ctrls[2].s.keyState == KEY_ASKED, "no key on it yet: a Join request as Tilt Hub");
+  int calls = ctrlCalls;
+  ctrlAnswer = "{\"ok\":1}";
+  carePass();
+  CHECK(ctrlCalls == calls + 1 && ctrlGot == "/api/s" && ctrls[2].s.keyState == KEY_IN, "waiting to be let in: asked again with /api/s (let in)");
+  ctrls[2].addrOk = false;
+  calls = ctrlCalls;
+  ctrls[2].s.keyState = KEY_NONE;
+  carePass();
+  CHECK(askCalls == 1, "no address for it: skipped");
+}
+
+static void testNewNearby() {
+  firstStart();
+  host::advanceMs(1000);
+  const uint8_t a[6] = {1, 2, 3, 4, 5, 6};
+  const uint8_t *tiltNew = (const uint8_t *)"Tilt new";
+  bleHeard(a, -60, nullptr, 0);
+  bleHeard(a, -60, (const uint8_t *)"Tilt ne", 7);
+  bleHeard(a, -60, (const uint8_t *)"Tilt old", 8);
+  CHECK(!newNearby(), "no name, another length, another name: nothing");
+  bleHeard(a, -60, tiltNew, 8);
+  CHECK(newNearby() && newOnes[0].rssi == -60 && !memcmp(newOnes[0].addr, a, 6) && newOnes[0].seen == ms(), "\"Tilt new\": a new controller nearby");
+  CHECK(host::lastLog() == "I hub: new controller nearby (Bluetooth 06:05:04:03:02:01, -60 dBm)", "logged with its address");
+  host::espLog('I', "t", "-");
+  host::advanceMs(1000);
+  bleHeard(a, -50, tiltNew, 8);
+  CHECK(newOnes[0].rssi == -50 && newOnes[0].seen == ms() && !newOnes[1].seen && host::lastLog() == "I t: -", "heard again: the same place, its signal and time, not logged again");
+  for (uint8_t i = 1; i <= 6; i++) {
+    uint8_t b[6] = {9, 9, 9, 9, 9, i};
+    host::advanceMs(1000);
+    bleHeard(b, -70, tiltNew, 8);
+  }
+  bool gone = true;
+  for (auto &n : newOnes) gone = gone && memcmp(n.addr, a, 6);
+  CHECK(gone, "six more: the one heard longest ago makes room");
+  host::advanceMs(299000);
+  CHECK(newNearby() && !newNearby(1000), "within 5 minutes: nearby; not within a second");
+  host::advanceMs(6000);
+  CHECK(!newNearby(), "none heard in the last 5 minutes: none nearby");
+  firstStart();
+  bleHeard(a, -60, tiltNew, 8);
+  CHECK(newOnes[0].seen == 1, "heard at the start: time 1, not 0 (0 is none)");
+}
+
 int main(int argc, char **argv) {
   if (argc < 2) { printf("usage: hub_board_test <link.json>\n"); return 2; }
   host::onRestart(hubStartValues);
@@ -2608,6 +3343,17 @@ int main(int argc, char **argv) {
   testPushFields(wire.empty() ? "." : wire);
   testProvenPushes(argv[1]);
   testNewPlaces();
+  testUploadAllowed();
+  testUploadRefused();
+  testOtaRun(argv[1]);
+  testOtaFailures();
+  testHubUpdate();
+  testCloudBusy();
+  testBackups();
+  testTrial();
+  testThreadAndScan();
+  testCareControllers();
+  testNewNearby();
   failed += host::takeFaults();
   printf("%d passed, %d failed\n", passed, failed);
   return failed ? 1 : 0;

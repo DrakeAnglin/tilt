@@ -20,3 +20,6 @@ inline BaseType_t xTaskCreate(TaskFunction_t, const char *name, uint32_t stack, 
   return pdPASS;
 }
 inline void xTaskNotifyGive(TaskHandle_t t) { if (t) t->notified++; else host::fault("xTaskNotifyGive on no task"); }
+// A task ends itself (vTaskDelete(nullptr)): counted (host::tasksEnded). On the host the call returns; the task's
+// function then returns too.
+inline void vTaskDelete(TaskHandle_t) { host::board().tasksEnded++; }
