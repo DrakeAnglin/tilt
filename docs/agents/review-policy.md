@@ -25,9 +25,9 @@ Who is hurt, and how badly, if the change is wrong after merge. The reviewer giv
 
 - **small**: nobody outside this repo sees it on merge. A revert or a follow-up pull request fixes it. Almost every change, because merging does not reach any device (the app is the exception, below).
 - **medium**: people can see it on merge, but a follow-up fixes it soon and nothing lasting is lost. A help page on the site, a deleted stale branch or issue.
-- **large**: on merge it reaches controllers, hubs or phones in use, a person's data or settings, keys or accounts, or the harm stays after a fix. A firmware or app release, a workflow that publishes to devices, deleting someone's data.
+- **large**: on merge it reaches controllers, hubs or phones in use, a person's data or settings, keys or accounts, or the harm stays after a fix. A firmware release, a workflow that publishes to devices or phones, deleting someone's data. The app's own code is the exception, below.
 
-**The app:** a change to what ships in it (`APP_PATHS` in `tools/app_release.py`) reaches phones from `main` without a further step, so it is a one-way door and large (app), also when `bench-check` holds it for a while. App tests, docs and screenshots are judged like any other change.
+**The app:** a change to what ships in it (`APP_PATHS` in `tools/app_release.py`) reaches phones from `main` without a further step, so it is a one-way door also when `bench-check` holds it for a while. That alone does not make it large: **agents merge app changes** (the owner, 2026-11-28, issue #302). It is **medium** (app): people see it once Apple approves, and a follow-up release fixes it. It is large only when it can lose or expose a person's data, settings or keys, or the harm stays after a fix. This covers the app's own code, not the release path (`app-release.yml`, `tools/app_release.py`, `tools/app_archive.sh`) or firmware releases, which are sized by the list above. App tests, docs and screenshots are judged like any other change.
 
 Judge by what really happens on merge, not by the worst file name in the diff. If you cannot name who is hurt, it is small.
 
