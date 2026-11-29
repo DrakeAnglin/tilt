@@ -42,7 +42,7 @@ final class IntentTests: XCTestCase {
 
     func testSettingTheBlindsMovesEachOne() async throws {
         demoRoom()
-        var i = SetBlindsIntent()
+        let i = SetBlindsIntent()
         i.percent = 70
         _ = try await i.perform()
         let s = try await ControllerClient(transport: Demo.shared).state()
@@ -51,7 +51,7 @@ final class IntentTests: XCTestCase {
     }
     func testSettingTheBlindsWithNoneReachedSaysSo() async {
         TiltActions.publish([])
-        var i = SetBlindsIntent()
+        let i = SetBlindsIntent()
         i.percent = 50
         await XCTAssertThrowsAsync(try await i.perform(), "Tilt could not reach your blinds. Is this iPhone on your home Wi-Fi?")
     }
@@ -65,7 +65,7 @@ final class IntentTests: XCTestCase {
         let some = try await q.entities(for: [sc.id, UUID()])
         XCTAssertEqual(some.map(\.id), [sc.id])
         XCTAssertEqual(String(localized: all[0].displayRepresentation.title), "Movie")
-        var run = RunSceneIntent()
+        let run = RunSceneIntent()
         run.scene = all[0]
         _ = try await run.perform()
         TiltActions.publish([])

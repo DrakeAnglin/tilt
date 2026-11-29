@@ -48,6 +48,14 @@ final class NoticeTests: XCTestCase {
         XCTAssertEqual(log.posted.first?.content.title, "Pat wants to join Den")
         XCTAssertEqual(log.posted.first?.content.body, TiltWords.joinNoticeBody)
     }
+    /// The real way: the notification center (no permission is asked for, so it is not shown).
+    func testANoticeGoesToTheNotificationCenter() async {
+        log.restore()
+        Notices.post(UNNotificationRequest(identifier: "tests.notice", content: UNMutableNotificationContent(), trigger: nil))
+        await settle()
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["tests.notice"])
+        log = NoticeLog()
+    }
     func testAJoinNoticeOpensTheJoinPage() {
         func request(_ id: String, _ info: [AnyHashable: Any] = [:]) -> UNNotificationRequest {
             let c = UNMutableNotificationContent(); c.userInfo = info
@@ -109,7 +117,8 @@ final class NoticeTests: XCTestCase {
         HubOffline.router = { "home" }
         await HubOffline.answered()
         UserDefaults.standard.set(Date().addingTimeInterval(-200).timeIntervalSince1970, forKey: "huboff.first")
-        let r = HubRecord(id: "h1", host: "192.0.2.1", cid: "0102", owner: true)
+        let r = HubRecord(id: "h-none", host: "192.0.2.1", cid: "0102", owner: true)
+        Keychain.delete("hub-h-none")
         Keychain.save(HubWatch.recordKey, try! JSONEncoder().encode(r))
         await BatteryAlerts.backgroundCheck()           // no key for it: no client, so not answering
         Keychain.delete(HubWatch.recordKey)

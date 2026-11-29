@@ -36,6 +36,13 @@ final class ControllerModelTests: XCTestCase {
         return HubWatch(client: { _ in HubClient(transport: s) }, appleNodes: { nil })
     }
 
+    func testAControllerWithItsKeyTalksThroughItsAddress() async throws {
+        let demo = Controller(record: ControllerRecord(id: Demo.id, name: "Demo", host: Demo.host, cid: "demo", owner: true), key: SymmetricKey(size: .bits256))
+        XCTAssertTrue(demo.hub === HubWatch.shared)
+        let s = try await demo.client.state()
+        XCTAssertFalse(s.b.isEmpty, "the demo room answers inside the app")
+    }
+
     // ---- reach
     func testOnlineAsleepOrUnreachable() throws {
         let c = controller()

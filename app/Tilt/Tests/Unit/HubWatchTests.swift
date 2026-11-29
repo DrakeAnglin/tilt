@@ -290,6 +290,16 @@ final class HubWatchTests: XCTestCase {
         XCTAssertEqual(HubWatch(client: { _ in nil }).record, r)
         UserDefaults.standard.removeObject(forKey: HubWatch.recordKey)
     }
+    /// The real ways in: the saved record's secured client (here the demo hub, which answers inside the app).
+    func testWithNothingGivenTheSavedHubIsAskedThroughItsRecord() async throws {
+        Keychain.save("hub-h1", Data(repeating: 1, count: 32))
+        Keychain.save(HubWatch.recordKey, try JSONEncoder().encode(HubRecord(id: "h1", host: Demo.host, cid: "0102", owner: true)))
+        let w = HubWatch()
+        await w.refresh()
+        XCTAssertEqual(w.answering, true)
+        XCTAssertEqual(w.info?.c.first?.id, Demo.id)
+        Keychain.delete("hub-h1")
+    }
     func testTheSecuredClientNeedsTheKey() async {
         let r = HubRecord(id: "h1", host: Demo.host, cid: "0102", owner: true)
         XCTAssertNil(HubWatch.client(r), "no key")

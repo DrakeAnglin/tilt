@@ -19,7 +19,7 @@ final class HubWatch {
     private let send: Secure.Send
     private let makeClient: (HubRecord) -> HubClient?
     private let appleNodes: @MainActor () -> Set<UInt64>?
-    init(send: @escaping Secure.Send = Secure.send, client: @escaping (HubRecord) -> HubClient? = { HubWatch.client($0) },
+    init(send: @escaping Secure.Send = Secure.send, client: @escaping (HubRecord) -> HubClient? = HubWatch.client,
          appleNodes: @escaping @MainActor () -> Set<UInt64>? = { AppleHomes.shared.nodeIDs }) {
         self.send = send; makeClient = client; self.appleNodes = appleNodes
     }

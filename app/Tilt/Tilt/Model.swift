@@ -43,15 +43,15 @@ final class Controller: Identifiable {
     /// The Tilt Hub this phone is on (its own key on a controller is let in, and left out of the People list).
     let hub: HubWatch
 
-    convenience init(record: ControllerRecord, key: SymmetricKey, hub: HubWatch = .shared) {
+    convenience init(record: ControllerRecord, key: SymmetricKey, hub: HubWatch? = nil) {
         self.init(record: record, client: .make(record: record, key: key), hub: hub)
     }
     /// With a client of its own (a test's fake controller).
-    init(record: ControllerRecord, client: ControllerClient, hub: HubWatch = .shared) {
+    init(record: ControllerRecord, client: ControllerClient, hub: HubWatch? = nil) {
         self.record = record
         _id = record.id
         self.client = client
-        self.hub = hub
+        self.hub = hub ?? .shared
         lastSeen = UserDefaults.standard.object(forKey: Prefs.lastSeen(record.id)) as? Date
     }
 
@@ -191,14 +191,14 @@ final class AppModel {
     private let send: Secure.Send
     private let makeClient: (ControllerRecord, SymmetricKey) -> ControllerClient
 
-    init(hub: HubWatch = .shared, send: @escaping Secure.Send = Secure.send,
+    init(hub: HubWatch? = nil, send: @escaping Secure.Send = Secure.send,
          client: @escaping (ControllerRecord, SymmetricKey) -> ControllerClient = { ControllerClient.make(record: $0, key: $1) }) {
-        self.hub = hub; self.send = send; makeClient = client
+        self.hub = hub ?? .shared; self.send = send; makeClient = client
         let saved = (UserDefaults.standard.data(forKey: defaultsKey)).flatMap { try? JSONDecoder().decode([ControllerRecord].self, from: $0) } ?? []
-        for r in saved { if let k = Keychain.load(r.id) { keep(Controller(record: r, client: makeClient(r, SymmetricKey(data: k)), hub: hub)) } }
+        for r in saved { if let k = Keychain.load(r.id) { keep(Controller(record: r, client: makeClient(r, SymmetricKey(data: k)), hub: self.hub)) } }
         TiltActions.publish(controllers.map(\.record))
         // The rooms the Tilt Hub gives this phone (HubRoomKeeper), and those that go when the hub forgets it.
-        hub.rooms.attach(adopt: { [weak self] in self?.adopt($0, host: $1, paired: $2) }, drop: { [weak self] in self?.controllers.filter { $0.record.viaHub == true }.forEach { self?.remove($0) } })
+        self.hub.rooms.attach(adopt: { [weak self] in self?.adopt($0, host: $1, paired: $2) }, drop: { [weak self] in self?.controllers.filter { $0.record.viaHub == true }.forEach { self?.remove($0) } })
     }
     private func keep(_ c: Controller) {
         if c.record.waiting == true { waiting.append(c) } else { controllers.append(c) }

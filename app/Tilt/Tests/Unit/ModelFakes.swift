@@ -117,6 +117,7 @@ final class FakeCloud: CloudDatabase, @unchecked Sendable {
     func deleteSubscription(withID id: CKSubscription.ID) async throws -> CKSubscription.ID {
         deletedSubscriptions.append(id); subscriptions[id] = nil; return id
     }
+    /// For Cloud.account.
     func accountStatus() async throws -> CKAccountStatus {
         if failing { throw Down() }
         return status

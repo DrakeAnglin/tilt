@@ -8,9 +8,13 @@ import XCTest
 final class CloudTests: XCTestCase {
     private var cloud: FakeCloud!
     private let topic = "t-\(UUID().uuidString)"
-    override func setUp() { cloud = FakeCloud(); Cloud.db = cloud; Cloud.lastTry = [:] }
+    override func setUp() {
+        cloud = FakeCloud(); Cloud.db = cloud; Cloud.lastTry = [:]
+        let c = cloud!
+        Cloud.account = { try await c.accountStatus() }
+    }
     override func tearDown() {
-        Cloud.db = nil; Cloud.lastTry = [:]
+        Cloud.db = nil; Cloud.account = nil; Cloud.lastTry = [:]
         for k in ["cloud.watch.", "cloud.alerts."] { UserDefaults.standard.removeObject(forKey: k + topic) }
     }
 

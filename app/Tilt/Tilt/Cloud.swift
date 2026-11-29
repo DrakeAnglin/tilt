@@ -12,40 +12,30 @@ import CryptoKit
 import Foundation
 import os
 
-/// What Cloud asks of iCloud: CloudKit's public database in the app, a fake in the tests.
+/// What Cloud asks of iCloud's public database: CloudKit's own in the app, a fake in the tests.
 protocol CloudDatabase: AnyObject {
     func save(_ record: CKRecord) async throws -> CKRecord
     func deleteRecord(withID id: CKRecord.ID) async throws -> CKRecord.ID
     func record(for id: CKRecord.ID) async throws -> CKRecord
     func save(_ subscription: CKSubscription) async throws -> CKSubscription
     func deleteSubscription(withID id: CKSubscription.ID) async throws -> CKSubscription.ID
-    /// Is this phone signed in to iCloud?
-    func accountStatus() async throws -> CKAccountStatus
 }
-/// The real one: Tilt's container.
-final class TiltCloud: CloudDatabase {
-    private let container = CKContainer(identifier: "iCloud.app.tilt.blinds")
-    private var db: CKDatabase { container.publicCloudDatabase }
-    func save(_ record: CKRecord) async throws -> CKRecord { try await db.save(record) }
-    func deleteRecord(withID id: CKRecord.ID) async throws -> CKRecord.ID { try await db.deleteRecord(withID: id) }
-    func record(for id: CKRecord.ID) async throws -> CKRecord { try await db.record(for: id) }
-    func save(_ subscription: CKSubscription) async throws -> CKSubscription { try await db.save(subscription) }
-    func deleteSubscription(withID id: CKSubscription.ID) async throws -> CKSubscription.ID { try await db.deleteSubscription(withID: id) }
-    func accountStatus() async throws -> CKAccountStatus { try await container.accountStatus() }
-}
+extension CKDatabase: CloudDatabase {}
 
 enum Cloud {
     private static let log = Logger(subsystem: "app.tilt.blinds", category: "cloud")
     /// When a subscription last failed, by topic ("a" + topic: the alerts one).
     @MainActor static var lastTry: [String: Date] = [:]
     /// A test run (Launch.swift) has no iCloud: an unsigned build may not make a container at all, so there is none,
-    /// and every call returns before it would use one. A test puts its own fake here.
-    nonisolated(unsafe) static var db: (any CloudDatabase)? = Launch.current.testRun ? nil : TiltCloud()
+    /// and every call returns before it would use one. A test puts its own fakes here.
+    nonisolated(unsafe) static var db: (any CloudDatabase)? = Launch.current.testRun ? nil : CKContainer(identifier: "iCloud.app.tilt.blinds").publicCloudDatabase
+    /// Is this phone signed in to iCloud?
+    nonisolated(unsafe) static var account: (() async throws -> CKAccountStatus)? = Launch.current.testRun ? nil : { try await CKContainer(identifier: "iCloud.app.tilt.blinds").accountStatus() }
 
     /// Is this phone signed in to iCloud? (Needed to send and get these notices.)
     static func signedIn() async -> Bool {
-        guard let db else { return false }
-        return (try? await db.accountStatus()) == .available
+        guard let account else { return false }
+        return (try? await account()) == .available
     }
 
     /// The asking phone: tell the owners.
