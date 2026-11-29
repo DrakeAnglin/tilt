@@ -20,7 +20,6 @@ PROJECT = 'controller-v3'
 SYM = {  # footprint key -> (library, symbol)
     'R': ('Device', 'R'), 'PR02': ('Device', 'R'), 'C': ('Device', 'C'), 'CB': ('Device', 'C'),
     'CP8': ('Device', 'C_Polarized'), 'LED': ('Device', 'LED'), 'DV': ('Device', 'D'), 'ZV': ('Device', 'D_Zener'),
-    'DO201': ('Device', 'D_Schottky'),
     'NTC': ('Device', 'Thermistor_NTC'), 'FUSE4A': ('Device', 'Polyfuse'), 'FUSE1A': ('Device', 'Polyfuse'),
     'SOCK10': ('Connector_Generic', 'Conn_01x10'), 'XH2': ('Connector_Generic', 'Conn_01x02'),
     'RJ12': ('Connector_Generic', 'Conn_01x06'), 'BAT+': ('Connector_Generic', 'Conn_01x01'),
