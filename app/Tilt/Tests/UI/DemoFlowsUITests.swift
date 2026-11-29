@@ -1,0 +1,151 @@
+// The main flows on the demo room, as a person taps through them in a test run (-testrun): a room and one blind,
+// every room at once, Schedules, Scenes, Settings, and blind setup. Nothing here needs a controller, a hub or an
+// iCloud account.
+import XCTest
+
+final class DemoFlowsUITests: XCTestCase {
+    private var app: XCUIApplication!
+    override func setUp() {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchArguments = ["-testrun"]
+    }
+    private func launch(_ more: String...) {
+        app.launchArguments += more
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Living Room (Demo)"].firstMatch.waitForExistence(timeout: 20), "the demo room is on the Blinds tab")
+    }
+    /// Some text on screen that starts with these words.
+    private func text(_ words: String) -> XCUIElement { app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", words)).firstMatch }
+    private func button(_ label: String) -> XCUIElement { app.buttons[label].firstMatch }
+    /// A button whose label starts with these words ("Left, Open" is the Left blind's card, "Starts, At sunrise" a picker).
+    private func button(startingWith words: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", words)).firstMatch }
+    private func wait(_ e: XCUIElement, _ what: String, timeout: TimeInterval = 15) {
+        if !e.waitForExistence(timeout: timeout) { XCTFail("not on screen: \(what)\n\(app.debugDescription)") }
+    }
+    private func tap(_ e: XCUIElement, _ what: String) { wait(e, what); e.tap() }
+    /// Flip a switch (its own knob: a tap on the row's label does not flip it).
+    private func flip(_ name: String) { tap(app.switches[name].firstMatch.switches.firstMatch, "the \(name) switch") }
+    private func hold(_ e: XCUIElement, _ what: String) { wait(e, what); e.press(forDuration: 1.2) }
+    /// Empty a text field and type into it.
+    private func retype(_ field: XCUIElement, _ text: String, _ what: String) {
+        wait(field, what)
+        field.tap()
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()        // the cursor at the end
+        let old = (field.value as? String) ?? ""
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count + 2) + text)
+    }
+
+    func testARoomAndOneBlind() {
+        launch()
+        tap(app.staticTexts["Living Room (Demo)"].firstMatch, "the room's card")
+        tap(button(startingWith: "Left,"), "the Left blind's card on the room's page")
+        tap(button("Close Down"), "Close Down in the blind's drawer")
+        wait(text("Closed, slats down"), "the blind closed down", timeout: 25)
+        tap(button("Open"), "Open in the drawer")
+        let slider = app.sliders.firstMatch
+        wait(slider, "the drawer's slider")
+        slider.adjust(toNormalizedSliderPosition: 0.8)
+        wait(text("60% toward up"), "the blind sent to the slider's tilt", timeout: 25)
+        app.swipeDown(velocity: .fast)
+        // the room's bar: hold Close All for its choices, then pick a tilt
+        hold(button("Close All"), "Close All on the room's page")
+        tap(button("Set Tilt…"), "Set Tilt in the hold menu")
+        wait(button("Move"), "the position sheet")
+        app.sliders.firstMatch.adjust(toNormalizedSliderPosition: 0.25)
+        tap(button("Move"), "Move in the position sheet")
+        tap(button("Close All"), "Close All")
+        tap(button("Stop"), "Stop while the blinds move")
+    }
+
+    func testEveryRoomFromTheHomePage() {
+        launch()
+        tap(button("Close All"), "Close All on the home page")
+        tap(button("Stop All").exists ? button("Stop All") : button("Stop"), "Stop while they move")
+        hold(button("Open All"), "Open All, held")
+        tap(button("Over 10 Minutes"), "a gentle open")
+        // one room's own bar on its card
+        hold(button("Close"), "the card's Close, held")
+        tap(button("Set Tilt…"), "Set Tilt in the card's hold menu")
+        tap(button("Move"), "Move")
+    }
+
+    func testASchedule() {
+        launch()
+        app.tabBars.buttons["Automations"].tap()
+        tap(button("Run now"), "run the demo's Schedule now")
+        tap(button("New Schedule"), "New Schedule")
+        // ADR 0007: new Schedules are Light triggers only
+        wait(text("Runs when the controller's solar panel"), "a Light trigger is the first choice")
+        tap(button(startingWith: "Starts"), "the Starts picker")
+        tap(button("When it gets dark"), "when it gets dark")
+        tap(button(startingWith: "Exactly then, Increment"), "a few minutes later")
+        tap(button("M"), "not on Mondays")
+        tap(button(startingWith: "Tilt"), "the Tilt picker")
+        tap(button("Other"), "a tilt of my own")
+        wait(app.sliders.firstMatch, "the tilt slider")
+        app.sliders.firstMatch.adjust(toNormalizedSliderPosition: 0.75)
+        flip("All Blinds")
+        tap(button("Middle"), "pick one blind")
+        tap(button("Save"), "Save")
+        // edit it, then delete it
+        let mine = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'When it gets' AND label CONTAINS 'Middle'")).firstMatch
+        tap(mine, "the new schedule")
+        wait(app.navigationBars["Schedule"], "the schedule, to edit")
+        tap(button(startingWith: "Starts"), "the Starts picker")
+        tap(button("When it gets light"), "when it gets light")
+        tap(button(startingWith: "Gently, over"), "the gentle picker")
+        tap(button("10 min"), "over 10 minutes")
+        tap(button("Save"), "Save")
+        tap(mine, "the schedule again")
+        tap(button("Delete Schedule"), "Delete Schedule")
+        XCTAssertTrue(mine.waitForNonExistence(timeout: 15), "the schedule is gone")
+    }
+
+    func testAScene() {
+        launch()
+        tap(button("New Scene"), "New Scene under the rooms")
+        retype(app.textFields["Name"].firstMatch, "Evening", "the Scene's name")
+        flip("Left")
+        tap(button("Save"), "Save the Scene")
+        tap(button("Evening"), "run the new Scene")
+        hold(button("Evening"), "the new Scene, held")
+        tap(button("Edit"), "Edit in the hold menu")
+        retype(app.textFields["Name"].firstMatch, "Evening Glow", "the name to change")
+        tap(button("Save"), "Save the change")
+        hold(button("Evening Glow"), "the renamed Scene, held")
+        tap(button("Delete"), "Delete in the hold menu")
+        XCTAssertTrue(button("Evening Glow").waitForNonExistence(timeout: 15), "the Scene is gone")
+    }
+
+    func testSettings() {
+        launch()
+        app.tabBars.buttons["Settings"].tap()
+        retype(app.textFields["Name"].firstMatch, "Sam", "the display name")
+        app.keyboards.buttons["Return"].firstMatch.tap()
+        tap(button(startingWith: "Appearance"), "the Appearance picker")
+        tap(button("Dark"), "dark mode")
+        flip("Developer Mode")
+        wait(app.switches["Beta Firmware"].firstMatch, "the developer's choices")
+        // the controller's settings, then one blind's
+        tap(button(startingWith: "Living Room (Demo)"), "the demo room in Settings")
+        tap(button(startingWith: "Developer"), "the controller's Developer page")
+        wait(app.navigationBars.buttons.element(boundBy: 0), "the Developer page")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        tap(button(startingWith: "Left"), "the Left blind's settings")
+        retype(app.textFields.firstMatch, "Left2", "the blind's name")
+        app.keyboards.buttons["Return"].firstMatch.tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        wait(button(startingWith: "Left2"), "the blind renamed")
+    }
+
+    func testSetupOnADemoBlind() {
+        launch("-wizarddemo")
+        for step in ["Save Closed Up", "Save Open", "Save Closed Down"] { tap(button(step), step) }
+        wait(text("Left is ready"), "the blind is ready", timeout: 30)
+        tap(button("Close Up"), "try Close Up")
+        tap(button("Redo Setup"), "Redo Setup")
+        tap(button("Save Closed Up"), "the first step again")
+        tap(button("Back"), "Back a step")
+    }
+}

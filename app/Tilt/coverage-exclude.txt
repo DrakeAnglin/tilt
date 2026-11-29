@@ -1,4 +1,7 @@
 # Tilt app files the coverage gate leaves out: one per line, `<path from this folder>  # <why>`.
-# Empty for now: #151 decides which views are pure layout. The rule: docs/agents/workflow.md, "Coverage".
+# Only a whole file with no logic left in it. The rule: docs/agents/workflow.md, "Coverage".
 Tilt/HubLetInSheet.swift  # pure layout: the Let In sheet and the Blinds page welcome card; their rules are Shared/HubLetIn.swift and Shared/HubWelcome.swift, tested on the Mac
 Tilt/BluetoothRadio.swift  # the CoreBluetooth adapter: it needs a Bluetooth radio, which the simulator does not have; BleSetup, which holds the rules, is tested with a fake radio
+TiltWidget/TiltWidget.swift  # pure layout and WidgetKit wiring: it runs only inside the widget, which no test can start; what each entry says and when it looks again is Shared/WidgetRooms.swift, tested on the Mac
+TiltAlerts/NotificationService.swift  # iOS runs it only inside the alerts extension, on a real push, which no test can send; its words are AlertWords.push (Shared/Words.swift), tested on the Mac
+make_icon.swift  # draws the app icon once, run by hand; it is in no target, so no test can build it

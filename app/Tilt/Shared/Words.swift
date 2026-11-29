@@ -171,6 +171,13 @@ struct BlindWarning: Equatable, Identifiable {
 /// kind: what happened (the hub's names, firmware/tilt_hub/main/hub_alerts.h); room: the controller's name;
 /// detail: the blind's name (stall), the battery percent, or why an update failed.
 enum AlertWords {
+    /// A push's words from the Alert record's fields as iCloud sends them (kind, room name, detail). Nil with no kind:
+    /// then iOS shows the push as it came.
+    static func push(_ fields: [String: Any]?) -> (title: String, body: String)? {
+        guard let f = fields, let kind = f["kind"] as? String else { return nil }
+        let room = f["name"] as? String ?? "", detail = f["detail"] as? String ?? ""
+        return (title(kind: kind, room: room, detail: detail), body(kind: kind, room: room, detail: detail))
+    }
     static func title(kind: String, room: String, detail: String) -> String {
         switch kind {
         case "stall": return detail.isEmpty ? "\(room): a blind got stuck" : "\(room): \(detail) got stuck"
