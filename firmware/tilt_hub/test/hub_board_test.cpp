@@ -9,8 +9,10 @@
 // care, update); later parts add theirs here.
 //   hub_board_test <link.json>   (firmware/blinds_matter/test/wire/link.json: the sealed-command vector)
 // Run from firmware/tilt_hub/test: the update files are read from files/ (made by make_files.sh with a test key).
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <fstream>
 #include <functional>
@@ -2817,7 +2819,7 @@ static FakeCtl &staged(int c, const std::string &file, const char *query = "") {
   f.want = file;
   return f;
 }
-static void testOtaRun(const char *path) {
+static void testOtaRun() {
   updateStart();
   std::string file = fileOf("tilt-2.3.0.bin.signed");
   FakeCtl &f = staged(1, file);
@@ -2832,7 +2834,6 @@ static void testOtaRun(const char *path) {
   uint8_t link[32];
   linkKey(ctrls[1].s.key, link);
   CHECK(begin.substr(0, sz.size() + 1) == sz + "." && proofOk(link, Proof::HubOta, f.boot, sz, begin.substr(sz.size() + 1)), "the begin: its size and the time, proven with the link key for its boot id");
-  (void)path;
 
   updateStart();
   std::string patch = fileOf("tilt-2.3.0.bin.patch");
@@ -3363,7 +3364,7 @@ int main(int argc, char **argv) {
   testNewPlaces();
   testUploadAllowed();
   testUploadRefused();
-  testOtaRun(argv[1]);
+  testOtaRun();
   testOtaFailures();
   testHubUpdate();
   testCloudBusy();
