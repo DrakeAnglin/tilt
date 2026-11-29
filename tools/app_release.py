@@ -5,7 +5,7 @@
   python3 tools/app_release.py submit --version 1.0.1 --build 5  wait for Apple to process the upload, then send it to review
 
 Both talk to the App Store Connect API with the key in ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_PATH. How a release
-works: docs/developer/app-store.md, "Automatic releases".
+works: docs/developer/app-store.md, "Releasing the app".
 """
 import argparse, base64, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 

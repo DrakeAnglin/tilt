@@ -162,6 +162,14 @@ class AppRelease(unittest.TestCase):
         self.assertIn('release=true\n', out.getvalue())
         self.assertIn('is with Apple', out.getvalue())
 
+    def test_main_holds_for_bench_check_unless_told_to_ignore_it(self):
+        sh = fake_shell(held=[(7, 'app/Tilt/Shared/Api.swift')])
+        for argv, said in ((['plan'], 'release=false'), (['plan', '--ignore-bench-check'], 'release=true')):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                app_release.main(argv, FakeStore(), sh)
+            self.assertIn(said, out.getvalue())
+
     def test_no_such_app_and_a_real_command(self):
         with self.assertRaises(SystemExit):
             app_release.app_id(lambda *a: {'data': []})
