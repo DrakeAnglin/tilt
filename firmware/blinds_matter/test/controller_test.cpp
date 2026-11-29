@@ -166,7 +166,7 @@ static void secStartValues() {
   recover = Recover();
   lastWeb = 0;
   restartSoon = false;
-  otaWindow = 0;
+  otaWindow = Deadline();
   otaPending = false;
   appSize = 0;
   pokes = homeOpens = homes = 0;
@@ -213,7 +213,7 @@ static void firmwareStartValues() {
   eventHook = nullptr;
   vbat = vbatRest = vin = 0;
   powered = motorOn = false;
-  keepAwakeUntil = 0;
+  keepAwake = Deadline();
   vdd = 3.3f;
   lastVddProbe = 0;
   mx = nullptr;
@@ -2847,9 +2847,9 @@ static void testTraceAndAwake() {
         "from=300: the next page, from point 300");
   a = send(r.o, "/api/trace?from=" + std::to_string(n + 50));
   CHECK(num(a.out, "from") == n && rawOf(a.out, "p") == "[]", "from past the end: held to the count, no points");
-  CHECK(send(r.o, "/api/awake?min=5").out == OK && keepAwakeUntil == millis() + 300000, "/api/awake?min=5: 5 minutes");
-  CHECK(send(r.o, "/api/awake?min=9999").out == OK && keepAwakeUntil == millis() + 720u * 60000, "min=9999: 720 minutes");
-  CHECK(send(r.o, "/api/awake?min=0").out == OK && keepAwakeUntil == millis(), "min=0: now");
+  CHECK(send(r.o, "/api/awake?min=5").out == OK && keepAwake.left(uptimeMs()) == 300000, "/api/awake?min=5: 5 minutes");
+  CHECK(send(r.o, "/api/awake?min=9999").out == OK && keepAwake.left(uptimeMs()) == 720u * 60000, "min=9999: 720 minutes");
+  CHECK(send(r.o, "/api/awake?min=0").out == OK && keepAwake.left(uptimeMs()) == 0, "min=0: now");
 }
 
 // ---- logs (hLog, hHist, hPowerLog, hLightLog)
@@ -2964,7 +2964,7 @@ static void testKeepCommand() {
   seq = logSeq;
   CHECK(send(r.o, "/api/keep").out == OK && stats.otaOk == ok0 + 1 && logSeq == seq, "none on trial: nothing");
   seq = logSeq;
-  CHECK(send(r.o, "/api/otaopen").out == OK && otaWindow == uptimeMs() + OTA_WINDOW_MS && has(logFrom(seq), "firmware updates allowed for 5 minutes"),
+  CHECK(send(r.o, "/api/otaopen").out == OK && otaWindow.left(uptimeMs()) == OTA_WINDOW_MS && has(logFrom(seq), "firmware updates allowed for 5 minutes"),
         "/api/otaopen: updates allowed for 5 minutes, the log line");
   CHECK(send(r.o, "/api/homeopen").out == homeCodeJson() && homeOpens == 1, "/api/homeopen: the home window opened, the code answered");
 }
@@ -4478,8 +4478,8 @@ static void testPassWaits() {
   CHECK(passOnce() == 20 && host::pmLockHeld(awakeLock), "a computer on USB: awake");
   host::setUsb(false);
   CHECK(passOnce() == 500, "the computer gone: dozing again");
-  keepAwakeUntil = millis() + 5000;
-  CHECK(passOnce() == 20, "asked to stay awake (keepAwakeUntil): awake");
+  keepAwake.openFor(uptimeMs(), 5000);
+  CHECK(passOnce() == 20, "asked to stay awake (keepAwake): awake");
   host::advanceMs(5000);
   CHECK(passOnce() == 500, "until then");
   // A request: awake for 15 s; uiActive for 8 s, so the motion code reads the blind once a second. The lock is taken
@@ -4500,6 +4500,32 @@ static void testPassWaits() {
   CHECK(passOnce() == 20, "14 s after a request: awake");
   host::advanceMs(1000);
   CHECK(passOnce() == 500 && host::takeFaults() == 0, "15 s after: dozing; no board fault (no release without an acquire)");
+}
+
+// Long uptime (issue #215): a stay-awake that was never asked for, or that ran out, stays out. The old 32-bit compare
+// read it as asked for again from day 24.9 to day 49.7.
+static void testPassWaitsLongUptime() {
+  const int64_t B31 = 1LL << 31, B32 = 1LL << 32;
+  passStart();
+  blind(0, 290);
+  passFor(61000 - millis());
+  lastWeb = 0;                                     // no web request: only the stay-awake ask is under test
+  host::advanceMs(B31 + 1000 - (int64_t)uptimeMs());
+  CHECK(passOnce() == 500, "never asked to stay awake, 2^31 ms + 1 s up: dozing");
+  host::advanceMs(B32 + 1000 - (int64_t)uptimeMs());
+  CHECK(passOnce() == 500, "never asked to stay awake, 2^32 ms + 1 s up: dozing");
+  host::advanceMs(B32 + 120000 - (int64_t)uptimeMs());
+  CHECK(passOnce() == 500, "2^32 ms + 2 min up: no first-minute stay-awake again");
+  Room r;
+  roomStart(r);
+  host::setMilliVolts(PIN_VBAT, 1950);
+  lastWeb = 0;
+  passFor(61000 - millis());
+  CHECK(send(r.o, "/api/awake?min=5").out == OK, "asked to stay awake for 5 minutes");
+  lastWeb = 0;
+  CHECK(passOnce() == 20, "asked: awake");
+  host::advanceMs(300000 + B31);
+  CHECK(passOnce() == 500, "5 minutes + 2^31 ms later: dozing");
 }
 
 static void testUiActive() {
@@ -4765,6 +4791,7 @@ int main(int argc, char **argv) {
   testHomeBattery();
   testPassTimers();
   testPassWaits();
+  testPassWaitsLongUptime();
   testUiActive();
   testPassRestart();
   testLetters();

@@ -27,7 +27,7 @@ static void keysSave(const HubPeople &p) {
 static void pinBegin();
 static void keysBegin() {
   keyMx = xSemaphoreCreateMutex();
-  people.clock = ms;
+  people.clock = uptimeMs;
   people.save = keysSave;
   size_t n = sizeof people.keys;
   if (nvs_get_blob(nv, "hkeys", people.keys, &n) != ESP_OK || n != sizeof people.keys) memset(people.keys, 0, sizeof people.keys);

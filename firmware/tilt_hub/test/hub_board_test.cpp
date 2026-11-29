@@ -198,10 +198,10 @@ static void hubStartValues() {
   memset(proofs, 0, sizeof proofs);
   otaAcks = nullptr;
   hubTrial = false;
-  homeWindowUntil = 0;
+  homeWindow = Deadline();
   otaFor = -1;
   homeManual.clear(); homeQr.clear(); shareManual.clear(); shareQr.clear();
-  shareUntil = 0;
+  shareWindow = Deadline();
   inHome = false;
   stateMx = nullptr;
   nv = 0;
@@ -1292,6 +1292,23 @@ static void testEnvironments() {
         fieldOf(requests()[2], "n") == "1" && fieldOf(requests()[3], "n") == "2", "two alerts waiting: the lower number first in each environment");
 }
 
+// Long uptime: an environment backing off is tried again once its wait is over, however long the hub has been up.
+static void testEnvironmentsLongUptime() {
+  cloudFirstStart();
+  raiseAlert();
+  hubhost::answer(400, "");
+  hubhost::answer(200, OK_BODY);
+  cloudPass();
+  CHECK(cloudRun.fails[0] == 1 && alertsWaiting() == 1, "development failed once: it backs off");
+  size_t before = requests().size();
+  time_t wall = time(nullptr);
+  host::advanceMs((1LL << 31) + 31000);
+  host::setWallClock(wall + 31);                 // the board's clock moves on, the alert is not a week old
+  hubhost::answer(200, OK_BODY);
+  cloudPass();
+  CHECK(requests().size() == before + 1 && alertsWaiting() == 0, "2^31 ms after its wait ran out: development tried again, the alert sent");
+}
+
 static void testNothingSent() {
   cloudFirstStart();
   raiseAlert();
@@ -1317,7 +1334,7 @@ static void testNothingSent() {
     char what[120];
     snprintf(what, sizeof what, "%s: no connection, waiting for memory, 60 s, nothing counted", whats[i]);
     CHECK(w == 60000 && requests().empty() && !strcmp(ckLastErr, "waiting for memory") && a && a->sent == 0 && a->unsure == 0 &&
-          cloudRun.fails[0] == 0 && cloudRun.fails[1] == 0 && cloudRun.nextTry[0] == 0 && cloudRun.nextTry[1] == 0 && ckLastStatus == 0, what);
+          cloudRun.fails[0] == 0 && cloudRun.fails[1] == 0 && !cloudRun.wait[0].open(uptimeMs()) && !cloudRun.wait[1].open(uptimeMs()) && ckLastStatus == 0, what);
   }
   cloudFirstStart();
   raiseAlert();
@@ -1954,10 +1971,46 @@ static void testWindowCare() {
   host::advanceMs(900000);
   homeWindowCare();
   CHECK(fm().work.empty(), "after 15 minutes: no automatic window");
-  homeWindowUntil = (ms() + 60000) | 1;
+  homeWindow.openFor(uptimeMs(), 60000);
   homeWindowCare();
   runMatter();
   CHECK(fm().open, "the owner asked within 15 minutes: the window opens again");
+}
+
+// Long uptime (issue #234): the automatic window is for a hub's first 15 minutes and 15 minutes after the owner asks,
+// however long it has been up. The old 32-bit compare read "never asked" as asked from day 24.9 to day 49.7.
+static void testWindowCareLongUptime() {
+  const int64_t B31 = 1LL << 31, B32 = 1LL << 32;
+  homeStart();
+  host::advanceMs(B31 + 1000 - host::nowUs() / 1000);
+  homeWindowCare();
+  CHECK(fm().work.empty(), "in no home, never asked, 2^31 ms + 1 s up: no automatic window");
+  host::advanceMs(B32 + 1000 - host::nowUs() / 1000);
+  homeWindowCare();
+  CHECK(fm().work.empty(), "in no home, never asked, 2^32 ms + 1 s up: no automatic window");
+  homeCodeJson();
+  runMatter();
+  fm().open = false;
+  homeWindowCare();
+  runMatter();
+  CHECK(fm().open, "/api/homecode: the window kept open");
+  fm().open = false;
+  host::advanceMs(900000 + B31);
+  homeWindowCare();
+  CHECK(fm().work.empty(), "/api/homecode, then 15 minutes + 2^31 ms: no automatic window");
+
+  // A one-time code that ran out 2^31 ms ago: not taken for one still good.
+  homeStart();
+  homeManual = "1234-567-8901"; homeQr = "MT:HUB";
+  fm().hs.push_back({1, 4996, 1, "Home"});
+  std::string code = field(shareCodeJson(), "code");
+  int closes = fm().closes;
+  host::advanceMs(900000 + B31);
+  homeCodeJson();
+  CHECK(fm().closes == closes, "a one-time code, then 15 minutes + 2^31 ms: /api/homecode does not close the open window for it");
+  fm().shareOpen = true;
+  std::string j = shareCodeJson();
+  CHECK(field(j, "code") != code && fm().shareOpens == 2 && numField(j, "mins") == 15, "and the next ask makes a new code, not the old one");
 }
 
 static void testHomeCodeAsk() {
@@ -1965,21 +2018,21 @@ static void testHomeCodeAsk() {
   homeManual = "1234-567-8901"; homeQr = "MT:HUB";
   matterUp = false;
   std::string j = homeCodeJson();
-  CHECK(field(j, "code") == "1234-567-8901" && field(j, "qr") == "MT:HUB" && !fm().opens && !homeWindowUntil, "Matter not running: the code, no window");
+  CHECK(field(j, "code") == "1234-567-8901" && field(j, "qr") == "MT:HUB" && !fm().opens && !homeWindow.open(uptimeMs()), "Matter not running: the code, no window");
   matterUp = true;
   j = homeCodeJson();
   CHECK(numField(j, "ok") == 1 && field(j, "code") == "1234-567-8901" && numField(j, "home") == 0, "/api/homecode: the hub's own code and its homes");
-  CHECK(fm().open && fm().opens == 1 && (int32_t)(homeWindowUntil - ms()) > 899000, "/api/homecode: the window opens for 15 minutes");
+  CHECK(fm().open && fm().opens == 1 && homeWindow.left(uptimeMs()) == 900000, "/api/homecode: the window opens for 15 minutes");
   CHECK(!fm().locked, "/api/homecode: the Matter lock is free again");
   homeCodeJson();
   CHECK(fm().opens == 1 && !fm().closes, "the window open for the hub's code: kept");
   fm().shareOpen = true;
-  shareUntil = (ms() + 600000) | 1;
+  shareWindow.openFor(uptimeMs(), 600000);
   homeCodeJson();
-  CHECK(fm().closes == 1 && fm().opens == 2 && !fm().shareOpen && !shareUntil, "a window open for a one-time code: swapped for one that takes the hub's own");
-  homeWindowUntil = 0;
+  CHECK(fm().closes == 1 && fm().opens == 2 && !fm().shareOpen && !shareWindow.open(uptimeMs()), "a window open for a one-time code: swapped for one that takes the hub's own");
+  homeWindow.close();
   fm().armed = true;
-  CHECK(homeCodeJson() == BUSY_JSON && fm().closes == 1 && fm().opens == 2 && !homeWindowUntil, "a home app adding the hub: busy, no window opened or closed");
+  CHECK(homeCodeJson() == BUSY_JSON && fm().closes == 1 && fm().opens == 2 && !homeWindow.open(uptimeMs()), "a home app adding the hub: busy, no window opened or closed");
 }
 
 static void testShareCode() {
@@ -1992,7 +2045,7 @@ static void testShareCode() {
   CHECK(field(j, "code") == "1234-567-8901" && numField(j, "first") == 1 && numField(j, "mins") == 15, "in no home: the hub's own code, for 15 minutes");
   CHECK(!fm().open && fm().work.size() == 1, "in no home: the window opens on the Matter thread");
   runMatter();
-  CHECK(fm().open && fm().opens == 1 && homeWindowUntil, "in no home: the window open");
+  CHECK(fm().open && fm().opens == 1 && homeWindow.left(uptimeMs()) == 900000, "in no home: the window open");
   fm().open = false;
   fm().hs.push_back({1, 4996, 1, "Home"});
   host::queueRandom({0, 0, 0, 0});               // a pin of 0: drawn again
@@ -2065,6 +2118,7 @@ int main(int argc, char **argv) {
   testAnswer();
   testLookFirst();
   testEnvironments();
+  testEnvironmentsLongUptime();
   testNothingSent();
   testCloudJson();
   testMemos();
@@ -2083,6 +2137,7 @@ int main(int argc, char **argv) {
   testHomesJson();
   testMatterEvents();
   testWindowCare();
+  testWindowCareLongUptime();
   testHomeCodeAsk();
   testShareCode();
   failed += host::takeFaults();

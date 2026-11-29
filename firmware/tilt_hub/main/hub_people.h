@@ -20,6 +20,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "deadline.h"                            // Deadline: the setup code lock (blinds_matter/main)
 #include "wire.h"                                // keptName, keyJson, queryValue, jq: a phone's name as typed (blinds_matter/main)
 
 const int HUB_KEYS = 8;
@@ -78,14 +79,15 @@ struct PeopleResult {
 struct HubPeople {
   HubKey keys[HUB_KEYS];
   HubAccessFile access;                          // Hub access and grants (flash "hacc", saved with the keys)
-  uint32_t claimAt[HUB_KEYS], askAt[HUB_KEYS], pinLockUntil = 0, lastAsk = 0;
+  uint64_t claimAt[HUB_KEYS], askAt[HUB_KEYS], lastAsk = 0;   // ms since start (now())
+  Deadline pinLock;                              // five wrong setup codes: connecting closed until then
   int pinFails = 0;
   uint64_t last[HUB_KEYS];                       // the newest counter taken from each phone (this start)
-  uint32_t (*clock)() = nullptr;                 // ms since start
+  uint64_t (*clock)() = nullptr;                 // ms since start (uptimeMs: 64 bits, never wraps)
   void (*save)(const HubPeople &) = nullptr;     // write keys and access to flash
 
   HubPeople() { memset(keys, 0, sizeof keys); memset(&access, 0, sizeof access); memset(claimAt, 0, sizeof claimAt); memset(askAt, 0, sizeof askAt); memset(last, 0, sizeof last); }
-  uint32_t now() const { return clock(); }
+  uint64_t now() const { return clock(); }
   void saved() { if (save) save(*this); }
   bool owned() const { for (auto &k : keys) if (k.used == HK_IN && k.role == 1) return true; return false; }
   int find(const uint8_t id[8]) const { int s = -1; for (int i = 0; i < HUB_KEYS; i++) if (keys[i].used && !memcmp(keys[i].id, id, 8)) s = i; return s; }
@@ -98,7 +100,7 @@ struct HubPeople {
     if (ask && first) { err = "this hub has no owner yet: connect to it"; return 403; }
     if (!ask && !first) { err = "this hub has an owner. Ask to join from the app."; return 403; }
     if (!ask) {
-      if (pinLockUntil && (int32_t)(now() - pinLockUntil) < 0) { err = "too many wrong codes: try again in a few minutes"; return 429; }
+      if (pinLock.open(now())) { err = "too many wrong codes: try again in a few minutes"; return 429; }
       bool busy = false;
       for (int i = 0; i < HUB_KEYS; i++) if (keys[i].used == HK_CLAIM) { if (now() - claimAt[i] < 60000) busy = true; else memset(&keys[i], 0, sizeof keys[i]); }
       if (busy) { err = "someone else is connecting to this hub: try again in a minute"; return 409; }
@@ -139,7 +141,7 @@ struct HubPeople {
   bool openFailed(int slot) {
     if (keys[slot].used != HK_CLAIM) return false;
     memset(&keys[slot], 0, sizeof keys[slot]);
-    if (++pinFails >= 5) { pinFails = 0; pinLockUntil = (now() + 300000) | 1; }
+    if (++pinFails >= 5) { pinFails = 0; pinLock.openFor(now(), 300000); }
     return true;
   }
   // Its command opened (counter ctr). A claim with the right code makes the owner: true then.
