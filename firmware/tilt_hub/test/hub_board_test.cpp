@@ -3769,6 +3769,33 @@ static void testReplace() {
   host::advanceMs((1LL << 32) + 1000);
   CHECK(field(cmdOf(o, "/api/replace?old=a0b1c2d3e4f6&new=0011223344fe"), "err") == "only just after setup" && ctrls[0].used,
         "first heard 2^32 ms + 1 s ago: refused, nothing moved");
+
+  // The window opens on the first push since the start, for 15 minutes, and later pushes do not open it again.
+  sockaddr_in6 at = addrAt(0x0d01);
+  take(at, pushOf("0011223344fd", "a1b2c3d4", ",\"own\":0,\"b\":[]"));
+  int n = findCtrl("0011223344fd");
+  CHECK(n >= 0 && ctrls[n].met, "a new controller pushes: met");
+  host::advanceMs(600000);
+  take(at, pushOf("0011223344fd", "a1b2c3d4", ",\"own\":0,\"b\":[]"));
+  host::advanceMs(299000);
+  CHECK(ctrls[n].justMet.open(uptimeMs()), "pushed again 10 minutes in; 14 min 59 s after the first push: still open");
+  host::advanceMs(1001);
+  CHECK(field(cmdOf(o, "/api/replace?old=0011223344fe&new=0011223344fd"), "err") == "only just after setup", "15 minutes after the first push, not the last: refused");
+  take(at, pushOf("0011223344fd", "a1b2c3d4", ",\"own\":0,\"b\":[]"));
+  CHECK(field(cmdOf(o, "/api/replace?old=0011223344fe&new=0011223344fd"), "err") == "only just after setup" && ctrls[1].used, "one more push: still refused");
+}
+
+// Just before its 15 minutes, a controller met through a push may take an old one's place.
+static void testReplaceJustInTime() {
+  homeStart();
+  SimPhone o;
+  std::string resp;
+  CHECK(claim(o, "24681357", resp) == 200, "an Owner is in");
+  plugIn(0, "a0b1c2d3e4f5", 0, 1);
+  sockaddr_in6 at = addrAt(0x0d02);
+  take(at, pushOf("0011223344fc", "a1b2c3d4", ",\"own\":0,\"b\":[]"));
+  host::advanceMs(899000);
+  CHECK(cmdOf(o, "/api/replace?old=a0b1c2d3e4f5&new=0011223344fc") == "{\"ok\":1}", "14 min 59 s after its first push: replaced");
 }
 
 // The web server: its settings and routes, and every route sent a request.
@@ -4041,6 +4068,7 @@ int main(int argc, char **argv) {
   testPeopleList(wire.empty() ? "." : wire);
   testHubCommands();
   testReplace();
+  testReplaceJustInTime();
   testRoutes();
   testStatusLight();
   testBootButton();
