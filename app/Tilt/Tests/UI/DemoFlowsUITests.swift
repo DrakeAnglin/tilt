@@ -21,7 +21,11 @@ final class DemoFlowsUITests: XCTestCase {
     /// A button whose label starts with these words ("Left, Open" is the Left blind's card, "Starts, At sunrise" a picker).
     private func button(startingWith words: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", words)).firstMatch }
     private func wait(_ e: XCUIElement, _ what: String, timeout: TimeInterval = 15) {
-        if !e.waitForExistence(timeout: timeout) { XCTFail("not on screen: \(what)\n\(app.debugDescription)") }
+        // The buttons on screen go on the failure's first line: the test log keeps only that line.
+        if !e.waitForExistence(timeout: timeout) {
+            let shown = app.buttons.allElementsBoundByIndex.map(\.label).filter { !$0.isEmpty }.joined(separator: " | ")
+            XCTFail("not on screen: \(what); buttons: \(shown)\n\(app.debugDescription)")
+        }
     }
     /// Tap it, scrolling down to it first when it is below the fold.
     private func tap(_ e: XCUIElement, _ what: String) {
@@ -46,8 +50,12 @@ final class DemoFlowsUITests: XCTestCase {
         wait(field, what)
         field.tap()
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()        // the cursor at the end
-        let old = (field.value as? String) ?? ""
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count + 2) + text)
+        for _ in 0..<2 {
+            let old = (field.value as? String) ?? ""
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count + 2) + text)
+            if (field.value as? String) == text.trimmingCharacters(in: .newlines) || text.hasSuffix("\n") { return }
+        }
+        XCTFail("\(what) reads \(field.value ?? "nothing"), not \(text)")
     }
 
     func testARoomAndOneBlind() {
@@ -116,17 +124,26 @@ final class DemoFlowsUITests: XCTestCase {
         XCTAssertTrue(mine.waitForNonExistence(timeout: 15), "the schedule is gone")
     }
 
+    /// Save the Scene editor once it can be saved, and wait for it to close.
+    private func save() {
+        let save = app.navigationBars["Scene"].buttons["Save"]
+        wait(save, "the Scene editor's Save")
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 10), "Save can be tapped")
+        save.tap()
+        XCTAssertTrue(app.navigationBars["Scene"].waitForNonExistence(timeout: 20), "the Scene editor closes once saved")
+    }
+
     func testAScene() {
         launch()
         tap(button("New Scene"), "New Scene under the rooms")
         retype(app.textFields["Name"].firstMatch, "Evening", "the Scene's name")
         flip("Left")
-        tap(button("Save"), "Save the Scene")
+        save()
         tap(button("Evening"), "run the new Scene")
         hold(button("Evening"), "the new Scene, held")
         tap(button("Edit"), "Edit in the hold menu")
         retype(app.textFields["Name"].firstMatch, "Evening Glow", "the name to change")
-        tap(button("Save"), "Save the change")
+        save()
         hold(button("Evening Glow"), "the renamed Scene, held")
         tap(button("Delete"), "Delete in the hold menu")
         XCTAssertTrue(button("Evening Glow").waitForNonExistence(timeout: 15), "the Scene is gone")
