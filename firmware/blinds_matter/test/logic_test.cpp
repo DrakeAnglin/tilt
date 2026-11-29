@@ -329,6 +329,37 @@ static void tilterTests() {
   { SimTilter s; s.set.marks = Marks{300, 10, 100}; s.rod = s.gear = 50; s.blindLo = 351; s.blindHi = 4;
     float t = s.go(100);                                         // passes the PWM sensor's zero on the way
     CHECK(s.endMsg == "reached" && !s.last.stalled && near(t, 100, 5), "no reading at the sensor's zero is not a stall"); }
+  // The gear play wait ends once the rod is seen to turn (#290): a rod held part-way through a move is braked within
+  // two stall times of the hold, not when the whole wait (8 s) is over and then a stall time more.
+  { SimTilter s; s.set.graceMs = 8000; s.degPerS = 10; s.sign = 2;
+    Move m; moveFresh(m, MV_TILT, 0, s.t); m.tgt = 100;
+    uint32_t heldAt = 3000, offAt = 0;
+    while (m.kind != MV_NONE && s.t < 60000) {
+      s.step(10);
+      if (s.t == heldAt) s.lo = s.hi = s.rod;
+      moveTick(m, s, s.t);
+      if (s.t > heldAt && !offAt && !s.dir) offAt = s.t;
+    }
+    CHECK(s.endMsg == "blocked (stalled)" && s.last.stalled, "rod held 3 s into a move: \"blocked (stalled)\"");
+    CHECK(offAt >= heldAt + s.set.stallMs && offAt <= heldAt + 2 * s.set.stallMs + 250, "rod held 3 s into a move: braked one to two stall times after the hold");
+    if (offAt > heldAt + 2 * s.set.stallMs + 250) printf("    braked %u ms after the hold\n", offAt - heldAt); }
+  // Held from the start: the Angle reads 3 degrees high while the motor runs, and brush noise spikes it. Neither is the
+  // rod turning, so the whole gear play wait is given.
+  { SimTilter s; s.set.graceMs = 8000; s.sign = 2; s.spikeEvery = 7; s.spikeBy = 25; s.lo = s.hi = s.rod;
+    Move m; moveFresh(m, MV_TILT, 0, s.t); m.tgt = 100;
+    uint32_t onAt = 0, offAt = 0;
+    while (m.kind != MV_NONE && s.t < 60000) {
+      s.step(10); moveTick(m, s, s.t);
+      if (!onAt && s.dir) onAt = s.t;
+      if (onAt && !offAt && !s.dir) offAt = s.t;
+    }
+    CHECK(offAt - onAt >= 8000, "rod held from the start, reading high and noisy while running: the whole gear play wait");
+    if (offAt - onAt < 8000) printf("    motor ran %u ms\n", offAt - onAt); }
+  { SimTilter s; s.set.graceMs = 8000; s.play = 20; float t = s.go(50);   // gear play takes 8 s at this speed
+    CHECK(s.endMsg == "reached" && !s.last.stalled && near(t, 50, 5), "large gear play, slow rod: reached, no stall"); }
+  { SimTilter s; s.set.graceMs = 8000; s.set.marks = Marks{300, 10, 100}; s.rod = s.gear = 50; s.blindLo = 351; s.blindHi = 4;
+    float t = s.go(100);
+    CHECK(s.endMsg == "reached" && !s.last.stalled && near(t, 100, 5), "across the sensor's zero with an 8 s gear play wait: no stall"); }
   { SimTilter s; s.rod = s.gear = 244; s.go(50);
     CHECK(s.endMsg == "already there" && s.dir == 0, "already there: the motor never runs"); }
   { SimTilter s; s.degPerS = 15; s.lo = 250; s.spikeEvery = 3; s.spikeBy = 2;   // jitter at the stop (+-1.5 degrees)
@@ -998,6 +1029,9 @@ int main() {
   CHECK(stallCheck(900, 300, 600, 500, 10.5f, 10, 2) == STALL_YES, "barely moved: stalled");
   CHECK(stallCheck(900, 300, 600, 500, 15, 10, 2) == STALL_MOVED, "moved enough");
   CHECK(stallCheck(900, 300, 600, 500, 1, 359, 2) == STALL_MOVED, "moved enough across zero");
+  CHECK(!playTakenUp(104.9f, 100, 5) && !playTakenUp(95.1f, 100, 5), "under 5 degrees from the first running average: the gear play may not be over");
+  CHECK(playTakenUp(105, 100, 5) && playTakenUp(95, 100, 5), "5 degrees either way: the rod has turned, the gear play is taken up");
+  CHECK(playTakenUp(5, 359, 5) && !playTakenUp(2, 359, 5), "across the sensor's zero: 359 to 5 is 6 degrees, 359 to 2 only 3");
 
   // ---- secured command freshness
   uint8_t boot[4] = {1, 2, 3, 4}, nonce[12] = {1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0x01, 0x00};

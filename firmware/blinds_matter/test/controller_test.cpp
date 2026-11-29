@@ -1082,10 +1082,11 @@ static void testStall() {
   tiltTo(0, -100);
   run(2000);
   host::hold(0);                                   // held part-way through the move
+  uint32_t heldAt = millis();
   endsBy(60000);
-  ranFor = seen.offAt[0] - seen.onAt[0];
-  CHECK(ranFor >= tune.graceMs + tune.stallMs && ranFor < tune.graceMs + tune.stallMs + 100,
-        "rod held part-way: the motor braked once it stood still for the stall time after the gear play");
+  uint32_t afterHold = seen.offAt[0] - heldAt;
+  CHECK(afterHold >= tune.stallMs && afterHold <= 2 * tune.stallMs + 250,
+        "rod held part-way: the motor braked one to two stall times after the hold (the rod had turned: no gear play wait)");
   CHECK(is(bs[0].last, "blocked (stalled)") && !has(logFrom(seq), "other direction"), "it ends \"blocked (stalled)\", no turn-round after progress");
   host::letGo(0);
 }

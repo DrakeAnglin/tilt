@@ -122,8 +122,8 @@ A reversed cord would put battery + on IN2, so the continuity check matters.
 | Charging | the 6092's own USB-C, at end B of the box |
 
 ## Software
-- **Firmware** ([firmware/README.md](../firmware/README.md)): ESP-IDF and esp-matter. Soft start, slows near the
-  target, stops on a stall, follows a blind turned by hand. Schedules run on the controller, so they work with the
+- **Firmware** ([firmware/README.md](../firmware/README.md)): ESP-IDF and esp-matter. Soft start, stops early by
+  what each blind coasts, stops on a stall, follows a blind turned by hand. Schedules run on the controller, so they work with the
   phone away. The Light trigger (a Schedule that starts when it gets dark or light) reads the solar panel's input,
   which the controller already samples, once a minute around sunset or sunrise; the board cannot tell solar from USB by
   voltage, so a panel counts as seen when the input was dark at night and lit by day within 3 days.
