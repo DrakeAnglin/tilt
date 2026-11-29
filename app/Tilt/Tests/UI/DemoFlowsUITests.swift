@@ -23,7 +23,14 @@ final class DemoFlowsUITests: XCTestCase {
     private func wait(_ e: XCUIElement, _ what: String, timeout: TimeInterval = 15) {
         if !e.waitForExistence(timeout: timeout) { XCTFail("not on screen: \(what)\n\(app.debugDescription)") }
     }
-    private func tap(_ e: XCUIElement, _ what: String) { wait(e, what); e.tap() }
+    /// Tap it, scrolling down to it first when it is below the fold.
+    private func tap(_ e: XCUIElement, _ what: String) {
+        if !e.waitForExistence(timeout: 8) || !e.isHittable {
+            for _ in 0..<6 where !(e.exists && e.isHittable) { app.swipeUp(velocity: .slow); _ = e.waitForExistence(timeout: 1) }
+        }
+        wait(e, what)
+        e.tap()
+    }
     /// Flip a switch (its own knob: a tap on the row's label does not flip it).
     private func flip(_ name: String) { tap(app.switches[name].firstMatch.switches.firstMatch, "the \(name) switch") }
     private func hold(_ e: XCUIElement, _ what: String) { wait(e, what); e.press(forDuration: 1.2) }
@@ -89,7 +96,7 @@ final class DemoFlowsUITests: XCTestCase {
         tap(button("Middle"), "pick one blind")
         tap(button("Save"), "Save")
         // edit it, then delete it
-        let mine = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'When it gets' AND label CONTAINS 'Middle'")).firstMatch
+        let mine = app.buttons.matching(NSPredicate(format: "label CONTAINS 'min after'")).firstMatch
         tap(mine, "the new schedule")
         wait(app.navigationBars["Schedule"], "the schedule, to edit")
         tap(button(startingWith: "Starts"), "the Starts picker")
@@ -121,8 +128,7 @@ final class DemoFlowsUITests: XCTestCase {
     func testSettings() {
         launch()
         app.tabBars.buttons["Settings"].tap()
-        retype(app.textFields["Name"].firstMatch, "Sam", "the display name")
-        app.keyboards.buttons["Return"].firstMatch.tap()
+        retype(app.textFields["Name"].firstMatch, "Sam\n", "the display name")
         tap(button(startingWith: "Appearance"), "the Appearance picker")
         tap(button("Dark"), "dark mode")
         flip("Developer Mode")
@@ -133,8 +139,7 @@ final class DemoFlowsUITests: XCTestCase {
         wait(app.navigationBars.buttons.element(boundBy: 0), "the Developer page")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         tap(button(startingWith: "Left"), "the Left blind's settings")
-        retype(app.textFields.firstMatch, "Left2", "the blind's name")
-        app.keyboards.buttons["Return"].firstMatch.tap()
+        retype(app.textFields.firstMatch, "Left2\n", "the blind's name")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         wait(button(startingWith: "Left2"), "the blind renamed")
     }
