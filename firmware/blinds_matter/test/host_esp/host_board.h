@@ -31,7 +31,7 @@
 //                  whether a switch to it is refused, and whether it was set to start next (esp_ota_ops.h)
 //                  otherFailed: the other slot holds a firmware that did not work (the last invalid one)
 //   tasks          tasks(): the tasks made since the start (name, stack, priority) and the notifies each got; a
-//                  restart() clears them too
+//                  restart() clears them too. tasksEnded(): how many ended themselves (vTaskDelete)
 //   restarts       restarts(): how many times the firmware restarted the chip (esp_restart, or a go-back that worked).
 //                  Neither returns: they throw host::Restarted, the test catches it and restarts the board itself
 //   the chip       chipRev, heapFree, heapMin: what esp_chip_info and the free memory calls give; celsius: the chip's
@@ -99,6 +99,7 @@ struct Board {
   std::deque<Binary> binaries;
   std::function<void()> waitHook;                      // runs inside a take that would wait (duringWait)
   std::deque<Task> tasks;                              // the tasks made since the start (xTaskCreate)
+  int tasksEnded = 0;                                  // the tasks that ended themselves (vTaskDelete) since the start
   std::deque<PmLock> pmLocks;
   bool usb = false;                                    // a computer on the USB port
   std::vector<void (*)()> hooks;
@@ -221,6 +222,7 @@ inline void restart() {
   b.binaries.clear();
   b.waitHook = nullptr;
   b.tasks.clear();
+  b.tasksEnded = 0;
   b.pmLocks.clear();
   b.usb = false;
   b.lastLog.clear();
@@ -288,6 +290,7 @@ inline void fillRandom(void *p, size_t n) {
 // ---- firmware slots, restarts
 inline Slots &slots() { return board().slots; }
 inline std::deque<Task> &tasks() { return board().tasks; }
+inline int tasksEnded() { return board().tasksEnded; }
 inline int restarts() { return board().restarts; }
 [[noreturn]] inline void restarted() { board().restarts++; throw Restarted(); }
 

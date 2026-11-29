@@ -1,6 +1,29 @@
 // The ESP side of updates (the file checks are hub_file.h): a controller's firmware through the hub over Thread,
-// and the hub's own firmware over Wi-Fi. Part of hub.cpp.
+// and the hub's own firmware over Wi-Fi. Part of hub.cpp. FW_SIGN_PUB, the key the files are signed with, and TAG
+// come from whoever includes it: hub.cpp (fwkey.h) on the chip, the test program (a test key) on the Mac.
 #pragma once
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <string>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/task.h>
+#include <esp_log.h>
+#include <esp_system.h>
+#include <esp_partition.h>
+#include <esp_ota_ops.h>
+#include <esp_app_desc.h>
+#include <esp_http_server.h>
+#include <lwip/sockets.h>
+#include <cJSON.h>
+#include "hub_file.h"                            // stageCheck, hubFileCheck, ByteReader
+#include "hub_store.h"                           // ctrls, otaFor, otaAcks, hubTrial, MAX_CTRL, ms, constrain_u
+#include "hub_pair.h"                            // cleanName
+#include "hub_alerts.h"                          // alertUpdateFailed
+#include "hub_ctrl.h"                            // ask, ctrlCommand, linkOf, links, sock
 // ---- a controller's firmware through the hub: the app uploads the signed file here (fast, Wi-Fi), the hub keeps it
 // in its staging area and feeds it to the controller over Thread (protocol: blinds_matter/main/hub_link.h).
 // The hub's spare firmware slot: a controller's file is kept here while it is sent, and the hub's own next firmware
@@ -11,17 +34,21 @@ static bool stageDelta;                           // the staged file is a patch 
 static uint32_t pieceBytes = 480, piecesInFlight = 6;   // piece size and pieces in flight (?ch=&win= on the upload, for tuning). Measured: 480 x 6 is about 4 KB/s; 960 x 8 lost most pieces
 static uint32_t uploadUntil[MAX_CTRL];           // an owner allowed an upload for this controller (sealed /api/upload)
 static void otaFail(Ctrl &k, const char *why) { k.otaSt = OTA_FAILED; cleanName(k.otaErr, sizeof k.otaErr, why); ESP_LOGW(TAG, "%s: update failed: %s", k.s.id, why); alertUpdateFailed((int)(&k - ctrls), why); }
-static void otaTask(void *arg) {
-  int c = (int)(intptr_t)arg;
+// What the sending keeps from one update to the next: the last offset it logged, and the pieces lost since the pieces
+// last got smaller.
+struct OtaSeen { uint32_t logged = 0, lost = 0; };
+static OtaSeen otaSeen;
+// The staged file to controller c, start to end; on a failure, why (otaFail).
+static void otaRun(int c) {
   Ctrl &k = ctrls[c];
   uint32_t CH = pieceBytes, WIN = piecesInFlight;               // a controller that keeps its radio on takes big pieces
   std::string ans;
-  if (ctrlCommand(c, "/api/s").empty()) { otaFail(k, "the controller did not answer"); otaFor = -1; vTaskDelete(nullptr); return; }   // fresh boot id
+  if (ctrlCommand(c, "/api/s").empty()) { otaFail(k, "the controller did not answer"); return; }   // fresh boot id
   uint8_t link[32];
   std::string sz = std::to_string(stageSize) + (stageDelta ? ",d" : "") + "@" + std::to_string((long)time(nullptr)), mac = linkOf(c, link) ? links[c].proofNow(link, Proof::HubOta, sz) : "";
-  if (mac.empty()) { otaFail(k, "the hub has no key on this controller yet"); otaFor = -1; vTaskDelete(nullptr); return; }
+  if (mac.empty()) { otaFail(k, "the hub has no key on this controller yet"); return; }
   int st = ask(c, 'B', sz + "." + mac, ans, 45000);   // an older controller erases its whole slot first
-  if (st != 200) { otaFail(k, st == 403 ? "updates are locked (allow them first)" : st ? "the controller refused to start" : "no answer"); otaFor = -1; vTaskDelete(nullptr); return; }
+  if (st != 200) { otaFail(k, st == 403 ? "updates are locked (allow them first)" : st ? "the controller refused to start" : "no answer"); return; }
   xQueueReset(otaAcks);
   uint32_t acked = 0, next = 0, misses = 0, t0 = ms(), moved = ms();
   static uint8_t pkt[3 + 4 + 1200];
@@ -39,25 +66,26 @@ static void otaTask(void *arg) {
       if (acked == 0 && misses >= 1 && CH > 80) { CH = 80; WIN = 8; ESP_LOGW(TAG, "%s: small pieces (older controller)", k.s.id); }
       misses++; ESP_LOGW(TAG, "%s: no answer to pieces (%lu)", k.s.id, (unsigned long)misses); next = acked; continue; }   // nothing back: again from the last good place
     misses = 0;
-    static uint32_t logged = 0;
-    if (a.next / 50000 != logged / 50000 || !a.ok) ESP_LOGI(TAG, "%s: piece answer %s at %lu", k.s.id, a.ok ? "ok" : "MISSED", (unsigned long)a.next);
-    logged = a.next;
-    if (!a.num) { otaFail(k, "the controller dropped the update"); otaFor = -1; vTaskDelete(nullptr); return; }
+    if (a.next / 50000 != otaSeen.logged / 50000 || !a.ok) ESP_LOGI(TAG, "%s: piece answer %s at %lu", k.s.id, a.ok ? "ok" : "MISSED", (unsigned long)a.next);
+    otaSeen.logged = a.next;
+    if (!a.num) { otaFail(k, "the controller dropped the update"); return; }
     if (a.next > acked) { acked = a.next; moved = ms(); }
     if (!a.ok) {                                 // it missed a piece: go back to where it is
       next = a.next;
-      static uint32_t lost = 0;
-      if (++lost >= 12 && CH > 240) { lost = 0; CH /= 2; ESP_LOGW(TAG, "%s: many pieces lost, smaller pieces (%lu bytes)", k.s.id, (unsigned long)CH); }
+      if (++otaSeen.lost >= 12 && CH > 240) { otaSeen.lost = 0; CH /= 2; ESP_LOGW(TAG, "%s: many pieces lost, smaller pieces (%lu bytes)", k.s.id, (unsigned long)CH); }
     }
     k.otaPct = (int)(100ULL * acked / stageSize);
   }
-  if (acked < stageSize) { otaFail(k, "the controller stopped answering"); otaFor = -1; vTaskDelete(nullptr); return; }
+  if (acked < stageSize) { otaFail(k, "the controller stopped answering"); return; }
   k.otaSt = OTA_CHECKING;
   ESP_LOGI(TAG, "%s: %lu bytes sent in %lu s, checking", k.s.id, (unsigned long)stageSize, (unsigned long)((ms() - t0) / 1000));
   st = ask(c, 'E', "", ans, 15000);
   if (st != 200) { cJSON *j = cJSON_Parse(ans.c_str()); const char *e = j ? cJSON_GetStringValue(cJSON_GetObjectItem(j, "err")) : nullptr; otaFail(k, e ? e : "the controller did not take it"); if (j) cJSON_Delete(j); }
   else { k.otaSt = OTA_DONE; k.otaPct = 100; links[c].forgetBoot(); ESP_LOGI(TAG, "%s: update accepted, it restarts", k.s.id); }
-  otaFor = -1;
+}
+static void otaTask(void *arg) {
+  otaRun((int)(intptr_t)arg);
+  otaFor = -1;                                   // the spare slot is free again
   vTaskDelete(nullptr);
 }
 // The update-file checks (hub_file.h) read the staging partition as it was written.
