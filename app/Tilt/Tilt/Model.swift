@@ -40,10 +40,11 @@ final class Controller: Identifiable {
     nonisolated var id: String { _id }
     private let _id: String
 
-    init(record: ControllerRecord, key: SymmetricKey) {
+    /// `client`: how to reach it; the record's own (the secured link, or the demo room) unless a test gives another.
+    init(record: ControllerRecord, key: SymmetricKey, client: ControllerClient? = nil) {
         self.record = record
         _id = record.id
-        client = .make(record: record, key: key)
+        self.client = client ?? .make(record: record, key: key)
         lastSeen = UserDefaults.standard.object(forKey: Prefs.lastSeen(record.id)) as? Date
     }
 
