@@ -82,7 +82,7 @@ Fusion scripts run through the FusionBridge add-in: `python3 hardware/mechanical
 
 | Area | Line coverage |
 |---|---|
-| Tilt app | at least 80% |
+| Tilt app | at least 82% |
 | controller firmware | at least 100% |
 | Tilt Hub firmware | at least 99% |
 | tools | at least 99% |
