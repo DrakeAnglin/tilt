@@ -7,6 +7,7 @@
 #include <cstring>
 #include <ctime>
 #include <string>
+#include "deadline.h"                            // Deadline: every timed window
 #include "routes.h"                              // Who: the roles permitRule decides by
 #include "wire.h"                                // queryValue: the one query parser (the handlers read through it too)
 
@@ -439,8 +440,6 @@ inline const char *permitQuery(Who who, bool owner, bool hub, const std::string 
 // The role word the event log writes (people.h): the glossary's words, lowercase in running text.
 inline const char *roleWord(bool owner) { return owner ? "owner" : "guest"; }
 
-// ---- the owner's firmware update window (web.h hOtaOpen sets until; hub_link.h hubOtaBegin asks)
-// until: uptime in ms (64 bits, ardu.h uptimeMs) when the window shuts; 0 means never opened.
-// 64 bits never wrap, so a plain compare holds however long the controller has been up.
+// ---- the owner's firmware update window (web.h hOtaOpen opens update.h otaWindow; hub_link.h hubOtaBegin asks it)
+// A Deadline (deadline.h) on uptimeMs, so it stays shut once it ran out however long the controller has been up.
 const uint32_t OTA_WINDOW_MS = 300000;            // how long the window stays open: 5 minutes
-inline bool otaWindowOpen(uint64_t until, uint64_t now) { return now < until; }

@@ -328,7 +328,7 @@ static OtaReply hubOtaBegin(const std::string &in) {
   if (dot == std::string::npos || !hubMacOk(proofText(Proof::HubOta, bootId, in.substr(0, dot)), in.substr(dot + 1)))
     return {"403", "{\"err\":\"not from the Tilt Hub\"}"};
   bool allowed;
-  { QuietLock l; allowed = otaWindowOpen(otaWindow, uptimeMs()); }   // set by the owner's /api/otaopen
+  { QuietLock l; allowed = otaWindow.open(uptimeMs()); }   // set by the owner's /api/otaopen
   return hubOtaRx.begin(in.substr(0, dot), (long)time(nullptr), allowed, millis());
 }
 // One datagram from the Thread network, from the hub task (hub_chip.h; n 0 when nothing came for a second): the

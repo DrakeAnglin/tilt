@@ -1073,24 +1073,35 @@ int main() {
     CHECK(!s.empty() && !found, "people.h and hub_link.h never say \"user\": a Guest");
   }
 
-  // ---- the owner's firmware update window (web.h hOtaOpen sets it; hub_link.h hubOtaBegin asks this)
+  // ---- a timed window (deadline.h): the controller's stay-awake and update window, the hub's lock and home windows
   {
     const uint64_t B31 = 1ULL << 31, B32 = 1ULL << 32;
-    const uint64_t never[] = {1000, B31 - 1, B31, B31 + 1, B32 - 1, B32, B32 + 1, 1ULL << 40};
+    const uint64_t never[] = {0, 1, B31 - 1, B31, B31 + 1, B32 - 1, B32, B32 + 1};
+    Deadline d;
     bool shut = true;
-    for (uint64_t t : never) shut = shut && !otaWindowOpen(0, t);
-    CHECK(shut, "no window ever opened: an update is refused, however long the uptime");
-    const uint64_t now = 1000, end = now + OTA_WINDOW_MS;
-    CHECK(otaWindowOpen(end, now) && otaWindowOpen(end, end - 1), "inside the window: an update may start");
-    CHECK(!otaWindowOpen(end, end) && !otaWindowOpen(end, end + 1), "at or after the end: refused");
-    CHECK(!otaWindowOpen(end, end + B31) && !otaWindowOpen(end, end + B31 + 1) &&
-          !otaWindowOpen(end, end + B32) && !otaWindowOpen(end, end + B32 + 1), "a window that ran out stays shut");
-    const uint64_t late = (uint64_t)UINT32_MAX - 1000, lateEnd = late + OTA_WINDOW_MS;   // the old 32-bit count would wrap here
-    CHECK(lateEnd > late && otaWindowOpen(lateEnd, late) && otaWindowOpen(lateEnd, lateEnd - 1), "a window opened just before the old 32-bit wrap is open before its end");
-    CHECK(!otaWindowOpen(lateEnd, lateEnd) && !otaWindowOpen(lateEnd, lateEnd + 1), "a window opened just before the old 32-bit wrap is shut after its end");
-    const uint64_t veryLate = 1ULL << 33;
-    CHECK(otaWindowOpen(veryLate + OTA_WINDOW_MS, veryLate + OTA_WINDOW_MS - 1) &&
-          !otaWindowOpen(veryLate + OTA_WINDOW_MS, veryLate + OTA_WINDOW_MS), "a window opened after very long uptime");
+    for (uint64_t t : never) shut = shut && !d.open(t) && d.left(t) == 0;
+    CHECK(shut, "never opened: closed with nothing left, at 0, 1 and either side of 2^31 and 2^32 ms");
+    const uint64_t now = 1000, end = now + 300000;
+    d.openFor(now, 300000);
+    CHECK(d.open(now) && d.open(end - 1) && d.left(now) == 300000 && d.left(end - 1) == 1, "opened for 5 minutes: open from the start to 1 ms before the end, the time left counting down");
+    CHECK(!d.open(end) && !d.open(end + 1) && d.left(end) == 0 && d.left(end + 1) == 0, "at and after the end: closed, nothing left");
+    CHECK(!d.open(end + B31) && !d.open(end + B31 + 1) && !d.open(end + B32) && !d.open(end + B32 + 1) && d.left(end + B32) == 0,
+          "a window that ran out stays closed 2^31 and 2^32 ms later");
+    const uint64_t late = B32 - 1000, lateEnd = late + 300000;   // a 32-bit count would wrap inside this window
+    d.openFor(late, 300000);
+    CHECK(d.open(late) && d.open(B32) && d.open(lateEnd - 1) && d.left(B32) == lateEnd - B32, "opened 1 s before 2^32 ms: open until its end past 2^32");
+    CHECK(!d.open(lateEnd) && !d.open(lateEnd + 1), "and closed after it");
+    d.openFor(now, 0);
+    CHECK(!d.open(now) && d.left(now) == 0, "opened for 0 ms: closed");
+    d.openFor(now, 300000);
+    d.close();
+    CHECK(!d.open(now) && d.left(now) == 0, "closed early: closed");
+    d.openFor(now, 300000);
+    Deadline c(d), e;
+    e = d;
+    CHECK(c.open(end - 1) && !c.open(end) && c.left(now) == 300000 && e.left(now) == 300000 && !e.open(end), "a copy reads the same as the original");
+    d.close();
+    CHECK(c.open(now) && !d.open(now), "and is its own: closing the original leaves the copy open");
   }
 
   // ---- which slot a new key takes (sec.h pairDo)

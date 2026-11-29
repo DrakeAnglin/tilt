@@ -282,7 +282,7 @@ esp_err_t hTrace(httpd_req_t *r) {              // the recording of the last mov
   }
   return sendJson(r, j);
 }
-esp_err_t hAwake(httpd_req_t *r) { Lock l; keepAwakeUntil = millis() + (uint32_t)constrain(argi(r, "min"), 0, 720) * 60000; return ok(r); }
+esp_err_t hAwake(httpd_req_t *r) { Lock l; keepAwake.openFor(uptimeMs(), (uint64_t)constrain(argi(r, "min"), 0, 720) * 60000); return ok(r); }
 // Keep the firmware on trial: it is the one this controller starts from from now on (hKeep, and trialTick below).
 void trialKeep() {
   if (!otaPending) return;
@@ -324,7 +324,7 @@ esp_err_t hHomeOpen(httpd_req_t *r) {            // let Apple Home (or Alexa) ad
   openHomeWindow();
   return sendJson(r, homeCodeJson());
 }
-esp_err_t hOtaOpen(httpd_req_t *r) { Lock l; otaWindow = uptimeMs() + OTA_WINDOW_MS; event("firmware updates allowed for 5 minutes"); return ok(r); }
+esp_err_t hOtaOpen(httpd_req_t *r) { Lock l; otaWindow.openFor(uptimeMs(), OTA_WINDOW_MS); event("firmware updates allowed for 5 minutes"); return ok(r); }
 esp_err_t hHome(httpd_req_t *r);                // hub_link.h
 esp_err_t hHubJoin(httpd_req_t *r);
 esp_err_t hSwapFw(httpd_req_t *r);

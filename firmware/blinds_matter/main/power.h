@@ -1,11 +1,12 @@
 // Voltages: battery, input power (USB / solar). Battery percent and charging state.
 #pragma once
 #include "store.h"
+#include "deadline.h"
 
 float vbat = 0, vbatRest = 0, vin = 0;   // vbatRest: only updated while no motor runs (the motor pulls it down)
 bool powered = false;                    // input power present
 bool motorOn = false;                    // set by motion.h
-uint32_t keepAwakeUntil = 0;             // developer override (millis)
+Deadline keepAwake;                      // developer override (/api/awake), on uptimeMs
 
 float readMv(int pin) {
   uint32_t mv = 0;
