@@ -3318,3 +3318,7 @@ class CIWaitsForOtherWorkflows(unittest.TestCase):
         runs = [self.run_of('failure', number=1), self.run_of('success', number=2),
                 self.run_of(None, status='in_progress', workflow=9, path='.github/workflows/ci.yml')]
         self.assertEqual(self.wait(runs)[0], 0)
+
+
+if __name__ == '__main__':
+    unittest.main()
