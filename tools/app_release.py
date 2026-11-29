@@ -9,6 +9,8 @@ works: docs/developer/app-store.md, "Automatic releases".
 """
 import argparse, base64, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
+import app_listing
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 API = 'https://api.appstoreconnect.apple.com'
 BUNDLE_ID = 'app.tilt.blinds'
@@ -163,7 +165,7 @@ def wait_for_build(api, app, version, build, sleep=time.sleep, tries=90):
     raise SystemExit('build %s was not processed in time; run the workflow again' % build)
 
 
-def submit(api, app, version, build_id, notes):
+def submit(api, app, version, build_id, texts):
     """Put the build on the version, set it to release itself once approved, and send it to review."""
     listed = versions(api, app)
     started = api('GET', '/v1/reviewSubmissions', {'filter[app]': app, 'filter[platform]': 'IOS',
@@ -184,7 +186,7 @@ def submit(api, app, version, build_id, notes):
     api('PATCH', '/v1/appStoreVersions/%s/relationships/build' % ident, body=link('builds', build_id))
     for text in api('GET', '/v1/appStoreVersions/%s/appStoreVersionLocalizations' % ident)['data']:
         api('PATCH', '/v1/appStoreVersionLocalizations/' + text['id'], body={'data': {
-            'type': 'appStoreVersionLocalizations', 'id': text['id'], 'attributes': {'whatsNew': notes}}})
+            'type': 'appStoreVersionLocalizations', 'id': text['id'], 'attributes': texts}})
     if started:
         review = started[0]['id']
     else:
@@ -221,9 +223,10 @@ def main(argv, api=call, sh=run):
         for key, value in decided.items():
             print('%s=%s' % (key, value))
     else:
-        notes = release_notes()           # before the long wait, so a bad file fails at once
+        # Read before the long wait, so a bad file fails at once. The listing: app/Tilt/listing/.
+        texts = dict(app_listing.texts(ROOT), whatsNew=release_notes())
         app = app_id(api)
-        submit(api, app, args.version, wait_for_build(api, app, args.version, args.build), notes)
+        submit(api, app, args.version, wait_for_build(api, app, args.version, args.build), texts)
         print('%s (build %d) is with Apple. It releases by itself once approved.' % (args.version, args.build))
 
 

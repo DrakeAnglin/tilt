@@ -124,7 +124,27 @@ class ControllerBox(unittest.TestCase):
         cls.C = cls.T.C
 
     def test_tilts_into_the_rail_without_prying(self):
-        self.assertLessEqual(self.T.min_spread(self.T.section(), STEP=0.5, ASTEP=2.0), 0.5)
+        self.assertLessEqual(self.T.min_spread(self.T.section()), 0.5)                         # on its pads
+        self.assertLessEqual(self.T.min_spread(self.T.section(pads=False), STEP=0.5, ASTEP=2.0), 0.5)
+
+    def test_pads(self):
+        c, M = self.C, self.T.M
+        pads = M.pads()
+        self.assertEqual(len(pads), 4)
+        r = c['pad_d'] / 2
+        for x, y in pads:
+            # inside the floor's flat part: clear of the bottom bevels and the rounded ends
+            self.assertGreater(y - r, c['room_out'] + c['bevel_bot'])
+            self.assertLess(y + r, c['out_hi'] - c['bevel_bot'])
+            self.assertGreater(x - r, c['a0'] + c['bevel_bot'])
+            self.assertLess(x + r, c['L'] - c['bevel_bot'])
+            for sx, sy, _ in M.SCREWS:                                    # off the screw heads
+                self.assertGreater(math.dist((x, y), (sx, sy)), r + 3.1)
+            self.assertGreater(abs(y - c['groove_y']), 5.0)              # the lift cord's way down the middle
+
+    def test_box_on_pads_stays_under_the_lips(self):
+        c = self.C
+        self.assertLess(c['pad_t'] + c['top'], FIT.RAIL_H - FIT.LIP_H)
 
     def test_wall_behind_the_bottom_bevel(self):
         c = self.C
@@ -132,7 +152,11 @@ class ControllerBox(unittest.TestCase):
 
     def test_rod_clears_the_groove(self):
         c = self.C
-        self.assertGreaterEqual(FIT.ROD_Z - FIT.ROD_CORNER_R - c['groove_floor'], 1.75)     # room for the feet
+        f = self.T.M.facts()
+        self.assertAlmostEqual(f['rod_corners_to_groove_no_pads'], 1.8)                  # flat on the rail's floor
+        self.assertAlmostEqual(f['rod_corners_to_groove'], 1.8 - c['pad_t'])              # on its pads, taken as hard
+        # no worse than the box that turned freely on its pads in a rail (#36): a thicker pad or a shallower groove fails
+        self.assertGreaterEqual(f['rod_corners_to_groove'], -0.2 - 1e-9)
         # no bumpers: wherever the box sits across the rail, the rod must stay off the groove's sides
         play = (FIT.RAIL_W - (c['out_hi'] - c['room_out'])) / 2
         self.assertLess(play, c['groove_r'] - FIT.ROD_CORNER_R)
@@ -164,16 +188,18 @@ class ControllerV3Fit(unittest.TestCase):
             self.assertEqual(c[k], o[k], k)
         self.assertEqual(c['height'], o['top'])                       # as tall as the v2.2 box
         self.assertEqual(c['floor_z'], 2.0)                           # standing on its 2 mm pads
-        self.assertAlmostEqual(c['groove_floor'], o['groove_floor'])  # the groove is where it was, from the rail's floor
+        self.assertAlmostEqual(c['groove_floor'], o['groove_floor'])  # where the v2.2 box has it flat on the rail's floor
         self.assertAlmostEqual(c['groove_y'], o['groove_y'])
         self.assertAlmostEqual(c['bat_zc'] - c['floor_z'], o['bat_zc'])   # the cell lies where it lies in the v2.2 box
         self.assertAlmostEqual(c['bat_y'], o['bat_y'])
         self.assertAlmostEqual(V3.facts(c)['rod_corners_to_groove'], 1.8)
         self.assertEqual(len(V3.pads(c)), 4)
+        for k in ('pad_d', 'pad_t', 'pad_in'):                        # the same pads under both boxes
+            self.assertEqual(c[k], o[k], k)
 
     def test_lengths(self):
-        self.assertAlmostEqual(V3.params(3)['L'], 128.7, places=1)
-        self.assertAlmostEqual(V3.params(1)['L'], 104.8, places=1)
+        self.assertAlmostEqual(V3.params(3)['L'], 125.6, places=1)
+        self.assertAlmostEqual(V3.params(1)['L'], 105.0, places=1)
         self.assertLess(V3.params(3)['L'], V2.C['L'])
 
     def test_cell_and_contacts(self):
@@ -199,17 +225,23 @@ class ControllerV3Fit(unittest.TestCase):
 
     def test_fronts_are_flush(self):
         f = V3.facts(V3.params(3))['fronts_behind_wall_face']
-        self.assertLessEqual(f['RJ12'], 0.3)
-        self.assertLessEqual(f['DC jack'], 0.3)
+        for k in ('RJ12', 'DC jack'):                                      # flush: a hair inside the face, never proud
+            self.assertLessEqual(f[k], 0.15)
+            self.assertGreater(f[k], 0.0)
         self.assertNotIn('USB-C', f)                                       # one jack: a 5 V charger or the panels
         c = V3.params(3)
         self.assertGreater(f['button'], c['end_t'])                        # the button is all inside: a pin reaches it
         self.assertLessEqual(c['btn_hole_r'], 1.2)
         for web in V3.facts(c)['end_a_webs'].values():                     # solid wall between end A's openings
             self.assertGreaterEqual(web, 3.0)
-        self.assertGreaterEqual(V3.facts(c)['dc_plug_max_dia'], 9.5)       # a barrel plug does not cover the pin hole
+        self.assertGreaterEqual(V3.facts(c)['dc_plug_max_dia'], 9.5)       # room for a barrel plug's body
+        # the DC jack is on the back wall's side, away from port 1 and clear of the rod: a dia 8 plug is this far
+        # sideways from the groove's edge, and the jack is on the far side of the box's middle from jack 1
+        self.assertGreaterEqual(V3.facts(c)['dc_plug_to_groove_edge'], 6.0)
+        self.assertGreater(c['sol'][0], c['pcb_w'] / 2 + 10)
+        self.assertLess(c['rj_bx'][0], c['pcb_w'] / 2 - 10)
         # the board is slid home into end wall A: the room for that is at end B
-        self.assertGreaterEqual(c['end_gap_b'], c['end_t'] - c['sol_in'] + 0.5)
+        self.assertGreaterEqual(c['end_gap_b'], c['end_t'] - c['sol_in'] + 0.5 - 1e-9)
 
     def test_every_part_has_a_place(self):
         for ports in (1, 3):

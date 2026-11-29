@@ -3,7 +3,7 @@ import SwiftUI
 
 struct DeveloperView: View {
     let controller: Controller
-    @State private var dev: [String: Any] = [:]
+    @State private var dev = DevInfo([:])
     @State private var log: [String] = []
     @State private var page = 0
 
@@ -59,22 +59,33 @@ struct DeveloperView: View {
         .navigationTitle("Developer").navigationBarTitleDisplayMode(.inline)
         .task {
             while !Task.isCancelled {
-                dev = await controller.client.developerInfo()
+                dev = DevInfo(await controller.client.developerInfo())
                 if page == 2 { log = await controller.client.log() }
                 try? await Task.sleep(for: .milliseconds(700))
             }
         }
     }
 
-    private func value(_ path: String) -> Any? {
-        var cur: Any? = dev
+    private func value(_ path: String) -> Any? { dev.value(path) }
+    private func num(_ p: String) -> Double? { dev.num(p) }
+    private func str(_ p: String) -> String? { dev.str(p) }
+    private func row(_ title: String, _ p: String, _ fmt: String) -> some View { LabeledContent(title, value: dev.formatted(p, fmt)).monospacedDigit() }
+    private func text(_ title: String, _ p: String) -> some View { LabeledContent(title, value: str(p) ?? "—") }
+}
+
+/// What the controller's developer answer holds, read by path ("p.0.ang": Port 1's angle).
+struct DevInfo {
+    let raw: [String: Any]
+    init(_ raw: [String: Any]) { self.raw = raw }
+    func value(_ path: String) -> Any? {
+        var cur: Any? = raw
         for k in path.split(separator: ".") {
             if let i = Int(k), let a = cur as? [Any] { cur = a.indices.contains(i) ? a[i] : nil } else { cur = (cur as? [String: Any])?[String(k)] }
         }
         return cur is NSNull ? nil : cur
     }
-    private func num(_ p: String) -> Double? { (value(p) as? NSNumber)?.doubleValue }
-    private func str(_ p: String) -> String? { value(p) as? String }
-    private func row(_ title: String, _ p: String, _ fmt: String) -> some View { LabeledContent(title, value: num(p).map { String(format: fmt, $0) } ?? "—").monospacedDigit() }
-    private func text(_ title: String, _ p: String) -> some View { LabeledContent(title, value: str(p) ?? "—") }
+    func num(_ p: String) -> Double? { (value(p) as? NSNumber)?.doubleValue }
+    func str(_ p: String) -> String? { value(p) as? String }
+    /// A number in `fmt`, or a dash when there is none.
+    func formatted(_ p: String, _ fmt: String) -> String { num(p).map { String(format: fmt, $0) } ?? "—" }
 }

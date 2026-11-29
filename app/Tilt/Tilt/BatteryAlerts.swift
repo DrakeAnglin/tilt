@@ -7,14 +7,21 @@ import Foundation
 import Network
 import UserNotifications
 
+/// Where the phone's own notices go: the notification center in the app, a list in the tests.
+enum Notices {
+    nonisolated(unsafe) static var post: (UNNotificationRequest) -> Void = { UNUserNotificationCenter.current().add($0) }
+    nonisolated(unsafe) static var askPermission: () -> Void = { UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in } }
+}
+
 /// Shows Tilt's notices as a banner even while the app is open.
 final class NoticePresenter: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NoticePresenter()
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .list, .sound] }
+    /// A request to join opens its page when tapped: the phone's own notice ("ask.…") or an iCloud one.
+    static func opensJoin(_ r: UNNotificationRequest) -> Bool { r.identifier.hasPrefix("ask.") || r.content.userInfo["ck"] != nil }
     /// A notice was tapped: a request to join opens its page. (The completion-handler form: iOS wants it finished on the main thread.)
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
-        let r = response.notification.request
-        let join = r.identifier.hasPrefix("ask.") || r.content.userInfo["ck"] != nil
+        let join = Self.opensJoin(response.notification.request)
         DispatchQueue.main.async {
             if join { NotificationCenter.default.post(name: .tiltJoinTapped, object: nil) }
             done()
@@ -34,7 +41,7 @@ struct PhoneNotifier: Notifier {
         c.title = title
         c.body = body
         c.sound = .default
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: c, trigger: nil))
+        Notices.post(UNNotificationRequest(identifier: key, content: c, trigger: nil))
     }
 }
 
@@ -43,7 +50,7 @@ enum BatteryAlerts {
 
     /// A removed controller starts fresh if it is added again.
     static func forget(id: String) { UserDefaults.standard.removeObject(forKey: BatteryNotices.key(id: id)) }
-    static func askPermission() { UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in } }
+    static func askPermission() { Notices.askPermission() }
 
     static func check(id: String, name: String, reading: BatteryReading) {
         BatteryNotices.check(id: id, name: name, reading: reading, via: PhoneNotifier())
@@ -56,7 +63,7 @@ enum BatteryAlerts {
         c.title = n.title(name: name)
         c.body = n.body + " (This is a test.)"
         c.sound = .default
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "lowbatt.test", content: c, trigger: UNTimeIntervalNotificationTrigger(timeInterval: 5, repeats: false)))
+        Notices.post(UNNotificationRequest(identifier: "lowbatt.test", content: c, trigger: UNTimeIntervalNotificationTrigger(timeInterval: 5, repeats: false)))
     }
 
     static func scheduleRefresh() {
@@ -91,7 +98,7 @@ enum HubOffline {
     static func answered() async {
         UserDefaults.standard.removeObject(forKey: sentKey)
         UserDefaults.standard.removeObject(forKey: firstKey)
-        if let r = await wifiRouter() { UserDefaults.standard.set(r, forKey: routerKey) }
+        if let r = await router() { UserDefaults.standard.set(r, forKey: routerKey) }
     }
     /// since: when the app first missed it in a row (nil: from the background check, which keeps its own first miss,
     /// so it too tells only once the hub has been out of reach for `after`).
@@ -104,15 +111,16 @@ enum HubOffline {
         }
         if let first, Date().timeIntervalSince(first) < after { return }
         guard !UserDefaults.standard.bool(forKey: sentKey), let home = UserDefaults.standard.string(forKey: routerKey),
-              let now = await wifiRouter(), now == home else { return }
+              let now = await router(), now == home else { return }
         UserDefaults.standard.set(true, forKey: sentKey)
         let c = UNMutableNotificationContent()
         c.title = AlertWords.title(kind: "hub-offline", room: "Tilt Hub", detail: "")
         c.body = AlertWords.body(kind: "hub-offline", room: "Tilt Hub", detail: "")
         c.sound = .default
-        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "huboff", content: c, trigger: nil))
+        Notices.post(UNNotificationRequest(identifier: "huboff", content: c, trigger: nil))
     }
-    /// The Wi-Fi router this iPhone is on now (nil: not on Wi-Fi).
+    /// The Wi-Fi router this iPhone is on now (nil: not on Wi-Fi). A test puts its own here.
+    nonisolated(unsafe) static var router: () async -> String? = { await wifiRouter() }
     static func wifiRouter() async -> String? {
         await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
             let m = NWPathMonitor(requiredInterfaceType: .wifi)
@@ -133,8 +141,8 @@ enum JoinAlerts {
         UserDefaults.standard.set(true, forKey: key)
         let c = UNMutableNotificationContent()
         c.title = "\(who) wants to join \(room)"
-        c.body = "Open Tilt to approve or decline."
+        c.body = TiltWords.joinNoticeBody
         c.sound = .default
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: c, trigger: nil))
+        Notices.post(UNNotificationRequest(identifier: key, content: c, trigger: nil))
     }
 }

@@ -35,7 +35,8 @@ struct BlindsTab: View {
                             }
                             HubCard()
                             if hub.showBanner(added: Set(model.controllers.map(\.id))) { NewControllerBanner(setUp: { adding = true }, notNow: { hub.quietUntil = Date().addingTimeInterval(600) }) }
-                            if model.controllers.isEmpty && model.waiting.isEmpty {
+                            if let w = hub.rooms.welcome { HubWelcomeCard(welcome: w) }
+                            if model.controllers.isEmpty && model.waiting.isEmpty && hub.rooms.showsAddCard {
                                 VStack(spacing: 16) {
                                     SlatView(tilt: 30).frame(width: 150, height: 170)
                                     Text("Bring your blinds to life").font(.title2.weight(.semibold))
@@ -165,10 +166,7 @@ struct HubCard: View {
         case .connected:
             if hub.isOwner, let a = hub.asks.first {
                 card("\(a.name) asks to join your Tilt Hub", "Their phone shows the code \(a.code ?? ""). Let them in if it matches.") {
-                    HStack {
-                        Button("Let In") { run { try await hub.approve(cid: a.cid, true) } }.buttonStyle(.glassProminent).disabled(busy)
-                        Button("Decline") { run { try await hub.approve(cid: a.cid, false) } }.buttonStyle(.glass).disabled(busy)
-                    }
+                    HubAskButtons(person: a)
                 }
             }
         case .none:

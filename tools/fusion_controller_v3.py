@@ -202,12 +202,14 @@ def path_check():
                 return False
         return True
 
+    ON_WAY = C['win_lip'] - C['sol_in'] + 0.1          # in the lip the jack has only the opening's own clearance
+
     def free(theta, d, lift=0.0):
-        # once the board is on its way (slid 0.5 or more) every pose must also be free 0.15 mm to either side along
+        # once the DC jack's face is out of its opening's tight outer lip, every pose must also be free 0.15 mm to either side along
         # the slide and 0.15 up / 0.1 down: the path found has that much margin, it does not scrape through
         if not free0(theta, d, lift):
             return False
-        return d < 0.5 or all(free0(theta, d + dx, lift + dz) for dx, dz in ((0.15, 0), (-0.15, 0), (0, 0.15), (0, -0.1)))
+        return d < ON_WAY or all(free0(theta, d + dx, lift + dz) for dx, dz in ((0.15, 0), (-0.15, 0), (0, 0.15), (0, -0.1)))
 
     TS, DS, LS = 0.5, 0.1, 0.125          # steps: tilt (deg), slide (mm), lift (mm)
     if not free(0, 0):
@@ -219,13 +221,27 @@ def path_check():
     if all(free(*q) for q in flat) and all(free(0, n * DS, LS + lift) for lift in (1, 2, 3, 4, 5, 7, 10, 15, 20, 30, 40)):
         return 'ok (0.15 mm to spare all the way): slid %.2f mm flat out of end wall A, then lifted straight out; %.2f mm left at end wall B' % (
             n * DS, C['end_gap_b'] - n * DS)
+    # the flat way is blocked: say where, so the report shows it
+    flat_block = ''
+    for th, d, lf in flat + [(0, n * DS, LS + lift) for lift in (1, 2, 3, 4, 5, 7, 10, 15, 20, 30, 40)]:
+        bad = set()
+        for dx, dz in ((0, 0), (0.15, 0), (-0.15, 0), (0, 0.15), (0, -0.1)) if d >= ON_WAY else ((0, 0),):
+            m = pose(th, d + dx, lf + dz)
+            for nm, b in zip(names, moving):
+                cpy = tbm.copy(b)
+                tbm.transform(cpy, m)
+                if vol(cpy, tray):
+                    bad.add('%s (%+.2f, %+.2f)' % (nm, dx, dz))
+        if bad:
+            flat_block = '; flat way blocked at slide %.2f lift %.2f by %s' % (d, lf, ', '.join(sorted(bad)))
+            break
     start = (0, 0, 0)
     seen, queue = {start}, [start]
     while queue and len(seen) < 2500:
         it, id_, il = queue.pop(0)
         theta, d, lf = it * TS, id_ * DS, il * LS
         if d >= out_of_wall and all(free(theta, d, lf + lift) for lift in (1, 2, 3, 4, 5, 7, 10, 15, 20, 30, 40)):
-            return 'ok (0.15 mm to spare all the way): slid %.2f mm out of end wall A (end B up %.1f deg, lifted %.2f mm), then lifted straight out' % (d, theta, lf)
+            return 'ok (0.15 mm to spare all the way): slid %.2f mm out of end wall A (end B up %.1f deg, lifted %.2f mm), then lifted straight out' % (d, theta, lf) + flat_block
         for nt, nd, nl in ((it + 1, id_, il), (it - 1, id_, il), (it, id_ + 1, il), (it, id_ - 1, il), (it, id_, il + 1), (it, id_, il - 1)):
             if 0 <= nt <= 32 and 0 <= nd <= 40 and 0 <= nl <= 24 and (nt, nd, nl) not in seen:
                 seen.add((nt, nd, nl))

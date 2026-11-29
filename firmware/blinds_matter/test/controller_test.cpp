@@ -99,6 +99,13 @@ struct FakeChip : HubChip {
   }
   HubThread thread() override { note("thread"); return th; }
   void join(const uint8_t *ds, size_t len) override { note("join"); joinedDs.assign((const char *)ds, len); }
+  // Thread on or off (the search): its role goes to detached or off as OpenThread's does, unless a test made it joined.
+  std::vector<uint32_t> onAt, offAt;             // millis of each threadOn(true) and threadOn(false)
+  void threadOn(bool on) override {
+    note(on ? "threadOn(true)" : "threadOn(false)");
+    (on ? onAt : offAt).push_back(millis());
+    if (th.role < HUB_ROLE_CHILD) th.role = on ? 1 : 0;
+  }
   void checkInFast() override { note("checkInFast"); }
   void listenAlways(bool on) override { note("listenAlways"); radioOn = on; }
   void leaveHomes() override { note("leaveHomes"); }
@@ -120,6 +127,7 @@ static void motionStartValues() {
   for (int p = 0; p < PORTS; p++) { capLast[p] = 0; capLastMs[p] = 0; }
   pwmSaved = 0;
   hand = HandWatch();
+  handSeen = HandSeen();
   sensorPort = -1;
   traceN = 0;
   traceT0 = traceLast = 0;
@@ -158,7 +166,7 @@ static void secStartValues() {
   recover = Recover();
   lastWeb = 0;
   restartSoon = false;
-  otaWindow = 0;
+  otaWindow = Deadline();
   otaPending = false;
   appSize = 0;
   pokes = homeOpens = homes = 0;
@@ -205,7 +213,7 @@ static void firmwareStartValues() {
   eventHook = nullptr;
   vbat = vbatRest = vin = 0;
   powered = motorOn = false;
-  keepAwakeUntil = 0;
+  keepAwake = Deadline();
   vdd = 3.3f;
   lastVddProbe = 0;
   mx = nullptr;
@@ -1074,10 +1082,11 @@ static void testStall() {
   tiltTo(0, -100);
   run(2000);
   host::hold(0);                                   // held part-way through the move
+  uint32_t heldAt = millis();
   endsBy(60000);
-  ranFor = seen.offAt[0] - seen.onAt[0];
-  CHECK(ranFor >= tune.graceMs + tune.stallMs && ranFor < tune.graceMs + tune.stallMs + 100,
-        "rod held part-way: the motor braked once it stood still for the stall time after the gear play");
+  uint32_t afterHold = seen.offAt[0] - heldAt;
+  CHECK(afterHold >= tune.stallMs && afterHold <= 2 * tune.stallMs + 250,
+        "rod held part-way: the motor braked one to two stall times after the hold (the rod had turned: no gear play wait)");
   CHECK(is(bs[0].last, "blocked (stalled)") && !has(logFrom(seq), "other direction"), "it ends \"blocked (stalled)\", no turn-round after progress");
   host::letGo(0);
 }
@@ -1724,7 +1733,7 @@ static Answer send(SimPhone &p, const std::string &cmd) {
   int slot = -1;
   for (int i = 0; i < MAX_KEYS; i++) if (keys[i].used == 1 && !memcmp(keys[i].id, p.cid, 8)) slot = i;
   const RouteRule *rule = routeRule(path);
-  bool may = slot >= 0 && rule && !permitQuery(rule->who, keys[slot].role, query, p.cidHex());
+  bool may = slot >= 0 && rule && !permitQuery(rule->who, keys[slot].role, slot == hubSlot(), query, p.cidHex());
   Answer a = sendFrame(p, p.seal(cmd, bootId));
   if (may && a.st == 200 && a.out != "{\"ok\":0,\"err\":\"not paired\"}") reached.insert(path);
   return a;
@@ -2059,7 +2068,7 @@ static void testWhoMayDoWhat() {
   bool allRefused = true;
   int owners = 0;
   for (int i = 0; i < routeCount; i++) {
-    if (routes[i].who != OWNER) continue;
+    if (routes[i].who != OWNER && routes[i].who != KEEPER) continue;   // KEEPER: a plain Guest is not the hub's key
     owners++;
     Quiet q = quiet();
     Answer a = send(g, std::string(routes[i].uri) + "?cid=" + o.cidHex());
@@ -2068,7 +2077,7 @@ static void testWhoMayDoWhat() {
       printf("  %s from a Guest: %d %s\n", routes[i].uri, a.st, a.out.c_str());
     }
   }
-  CHECK(owners >= 25 && allRefused, "a Guest sends each OWNER route: a sealed \"only the owner can do that\", the handler never run");
+  CHECK(owners >= 25 && allRefused, "a Guest sends each OWNER and KEEPER route: a sealed \"only the owner can do that\", the handler never run");
   Answer a = send(o, "/api/reboot");
   CHECK(a.out == OK && restartSoon, "an Owner sends one: the handler runs");
   restartSoon = false;
@@ -2694,7 +2703,7 @@ static void testSetRefusals() {
   SchedExtra sxBefore = sx;
   static const std::string longZone(44, 'A');
   struct { const char *k, *v, *why; } cases[] = {
-      {"loc", "41.8", "bad place"}, {"loc", "91,0", "bad place"}, {"loc", "0,181", "bad place"},
+      {"loc", "41.8", "bad place"}, {"loc", "91,0", "bad place"}, {"loc", "0,181", "bad place"}, {"loc", "nan,5", "bad place"},
       {"tz", "ab", "bad time zone"}, {"tz", longZone.c_str(), "bad time zone"},
       {"battMode", "1", "not in this version"}, {"checkin", "1", "not in this version"}, {"tx", "20", "not in this version"},
       {"b9.name", "X", "no such blind"}, {"b0.zzz", "1", "unknown setting"}, {"zzz", "1", "unknown setting"}};
@@ -2724,6 +2733,40 @@ static void testResetCommand() {
   CHECK(send(r.o, "/api/reset?what=zzz").out == refused("unknown") && logSeq == seq, "what=zzz: unknown, no log line");
   motionRestart();
   CHECK(stats.moves[0] == 0 && battHist[BATT_HIST - 1] == 0 && !strcmp(cfg.name, "Blinds"), "all three kept in flash");
+}
+
+// ---- the Tilt Hub lets people in (ADR 0008): its own key answers a phone's request to join, and may remove it
+static void testHubLetsIn() {
+  Room r;
+  roomStart(r);
+  SimHub hub;
+  SimPhone p;
+  CHECK(hubIn(r.o, hub) && askJoin(p, "Dee"), "the hub let in; a phone asks to join");
+  uint32_t seq = logSeq;
+  CHECK(hub.command("/api/approve?cid=" + p.cidHex() + "&ok=1").out == OK, "the hub's key lets it in");
+  CHECK(keys[slotOf(p)].used == 1 && keys[slotOf(p)].role == 0 && has(logFrom(seq), "Dee approved (guest)") && keysInFlash(), "as a Guest");
+  CHECK(send(p, "/api/go?b=1&t=40").out == OK && near(bs[1].target, 40, 0.01), "it moves a blind");
+  CHECK(send(p, "/api/set?name=X").out == refused("only the owner can do that"), "and is refused a setting");
+  CHECK(hub.command("/api/makeowner?cid=" + p.cidHex() + "&on=1").out == OK && keys[slotOf(p)].role == 1, "the hub's key makes it an Owner");
+  CHECK(hub.command("/api/makeowner?cid=" + p.cidHex() + "&on=0").out == OK && keys[slotOf(p)].role == 0, "and a Guest again");
+  CHECK(hub.command("/api/makeowner?cid=" + hub.key.cidHex() + "&on=1").out == refused("the Tilt Hub cannot do that") && keys[hubSlot()].role == 0,
+        "the hub's key may not make itself an Owner");
+  CHECK(hub.command("/api/revoke?cid=all").out == refused("the Tilt Hub cannot do that") && owned() && slotOf(p) >= 0, "nor remove every phone");
+  {  // nor by its own id in upper case, or with a sign or a space, all of which unhex reads (#305 review M1)
+    std::string up = hub.key.cidHex();
+    for (char &ch : up) ch = (char)toupper((unsigned char)ch);
+    for (const std::string &c : {up, "+" + hub.key.cidHex().substr(1), "%20" + hub.key.cidHex().substr(1)})
+      CHECK(hub.command("/api/makeowner?cid=" + c + "&on=1").out == refused("the Tilt Hub cannot do that") && keys[hubSlot()].role == 0, c.c_str());
+    CHECK(send(r.o, "/api/makeowner?cid=" + hub.key.cidHex() + "&on=1").out == refused("the Tilt Hub cannot do that") && keys[hubSlot()].role == 0,
+          "and no Owner's phone can make the hub's key an Owner");
+  }
+  for (const char *c : {"/api/set?name=X", "/api/factory", "/api/hubkey?cid=0011223344556677", "/api/reset?what=all"})
+    CHECK(hub.command(c).out == refused("only the owner can do that"), c);
+  CHECK(send(r.g, "/api/approve?cid=" + p.cidHex() + "&ok=1").out == refused("only the owner can do that"), "a plain Guest may not let a phone in");
+  CHECK(send(r.g, "/api/revoke?cid=" + p.cidHex()).out == refused("only the owner can do that") && slotOf(p) >= 0, "nor remove one");
+  CHECK(num(hub.command("/api/revoke?cid=" + p.cidHex()).out, "ok") == 1 && slotOf(p) < 0, "the hub's key removes the phone");
+  CHECK(send(p, "/api/s").st == 401, "its next command: not paired");
+  CHECK(hub.command("/api/revoke?cid=" + r.o.cidHex()).out == refused("that is the only owner"), "the only owner stays, for the hub too");
 }
 
 // ---- moves (hGo, hStop, hJog, hAngle, hMark, hWatch, hTrace, hAwake)
@@ -2805,9 +2848,9 @@ static void testTraceAndAwake() {
         "from=300: the next page, from point 300");
   a = send(r.o, "/api/trace?from=" + std::to_string(n + 50));
   CHECK(num(a.out, "from") == n && rawOf(a.out, "p") == "[]", "from past the end: held to the count, no points");
-  CHECK(send(r.o, "/api/awake?min=5").out == OK && keepAwakeUntil == millis() + 300000, "/api/awake?min=5: 5 minutes");
-  CHECK(send(r.o, "/api/awake?min=9999").out == OK && keepAwakeUntil == millis() + 720u * 60000, "min=9999: 720 minutes");
-  CHECK(send(r.o, "/api/awake?min=0").out == OK && keepAwakeUntil == millis(), "min=0: now");
+  CHECK(send(r.o, "/api/awake?min=5").out == OK && keepAwake.left(uptimeMs()) == 300000, "/api/awake?min=5: 5 minutes");
+  CHECK(send(r.o, "/api/awake?min=9999").out == OK && keepAwake.left(uptimeMs()) == 720u * 60000, "min=9999: 720 minutes");
+  CHECK(send(r.o, "/api/awake?min=0").out == OK && keepAwake.left(uptimeMs()) == 0, "min=0: now");
 }
 
 // ---- logs (hLog, hHist, hPowerLog, hLightLog)
@@ -2922,7 +2965,7 @@ static void testKeepCommand() {
   seq = logSeq;
   CHECK(send(r.o, "/api/keep").out == OK && stats.otaOk == ok0 + 1 && logSeq == seq, "none on trial: nothing");
   seq = logSeq;
-  CHECK(send(r.o, "/api/otaopen").out == OK && otaWindow == uptimeMs() + OTA_WINDOW_MS && has(logFrom(seq), "firmware updates allowed for 5 minutes"),
+  CHECK(send(r.o, "/api/otaopen").out == OK && otaWindow.left(uptimeMs()) == OTA_WINDOW_MS && has(logFrom(seq), "firmware updates allowed for 5 minutes"),
         "/api/otaopen: updates allowed for 5 minutes, the log line");
   CHECK(send(r.o, "/api/homeopen").out == homeCodeJson() && homeOpens == 1, "/api/homeopen: the home window opened, the code answered");
 }
@@ -3604,6 +3647,7 @@ static void testHubWhere() {
   tick();
   CHECK(sameAddr(sentOf(DG_PUSH).back().to, hello.at), "for 20 minutes");
   host::advanceMs(6000);
+  hubWantsStatus = true;                           // a push due (no answer: 10 minutes apart by now)
   tick();
   CHECK(everyoneAddr(sentOf(DG_PUSH).back().to), "then to everyone again");
 
@@ -3663,14 +3707,8 @@ static void testHubTick() {
   chip().th.role = 1;
   chip().sent.clear();
   int joins = calls("join");
-  while (millis() < 60000) ticks(1);
-  CHECK(calls("join") == joins && chip().sent.empty(), "off the network: no push, no log line");
-  ticks(2);
-  CHECK(calls("join") == joins + 1, "and the network joined again after 60 s");
-  ticks(30);
-  CHECK(calls("join") == joins + 1, "not again for a minute");
-  ticks(31);
-  CHECK(calls("join") == joins + 2 && chip().sent.empty(), "then again");
+  ticks(150);
+  CHECK(calls("join") == joins && chip().sent.empty(), "off the network: no push, no log line, and the network not joined again (the search: testHubSearch)");
 
   Linked l;
   linkStart(l);
@@ -3707,6 +3745,172 @@ static void testHubTick() {
   CHECK(calls("closeCommissioning") == 1, "not again within a minute");
   ticks(2);
   CHECK(calls("closeCommissioning") == 2 && calls("openCommissioning") == 2, "once a minute, never opened again");
+}
+
+// ---- Searching (hub_search.h, through hubTick): the hub lost, Thread off between tries
+static const uint32_t MIN_MS = 60000;
+static uint32_t searchT0;                            // when the link started (the loss of the hub)
+static void searchStart(bool blinds = false) {       // a network saved, the link started, Thread detached
+  if (blinds) schedStart(); else secStart();
+  saveNet();
+  hubBegin();
+  searchT0 = millis();
+  chip().th.role = 1;
+}
+static void testHubSearch() {
+  searchStart();
+  uint32_t seq = logSeq;
+  int joins = calls("join");
+  ticks(119);
+  CHECK(calls("join") == joins && calls("threadOn(true)") == 0 && calls("threadOn(false)") == 0, "detached, a network saved: for 2 minutes no join and Thread left alone");
+  ticks(1);
+  CHECK(calls("threadOn(false)") == 1 && chip().offAt[0] - searchT0 == 2 * MIN_MS && count(logFrom(seq), "Thread: searching every 1 min") == 1,
+        "at 2:00: Thread off once, and \"Thread: searching every 1 min\"");
+  while (millis() - searchT0 < 60 * MIN_MS) ticks(1);
+  std::vector<uint32_t> on, want = {3 * MIN_MS, 4 * MIN_MS, 5 * MIN_MS, 10 * MIN_MS, 15 * MIN_MS, 20 * MIN_MS, 35 * MIN_MS, 50 * MIN_MS};
+  for (uint32_t t : chip().onAt) on.push_back(t - searchT0);
+  CHECK(on == want, "an hour detached: Thread on at 3, 4, 5, 10, 15, 20, 35 and 50 minutes");
+  bool eachOff = chip().offAt.size() == 1 + want.size();
+  for (size_t k = 0; eachOff && k < want.size(); k++) eachOff = chip().offAt[k + 1] - chip().onAt[k] == SEARCH_TRY_MS;
+  CHECK(eachOff, "each try: Thread off again 8 s later");
+  std::string l = logFrom(seq);
+  CHECK(count(l, "Thread: searching every 1 min") == 1 && count(l, "Thread: searching every 5 min") == 1 && count(l, "Thread: searching every 15 min") == 1,
+        "one line for each step");
+  CHECK(count(l, "Thread: detached") == 1 && !has(l, "Thread: off") && calls("join") == joins, "one \"Thread: detached\", no line per try, no join");
+
+  while (calls("threadOn(true)") == (int)want.size()) ticks(1);   // the try at 65:00
+  chip().th.role = HUB_ROLE_CHILD;
+  chip().sent.clear();
+  int offs = calls("threadOn(false)");
+  seq = logSeq;
+  ticks(1);
+  CHECK(has(logFrom(seq), "Thread: joined (child)") && sentOf(DG_PUSH).size() == 1, "joined during a try: logged, and a push at the next tick");
+  ticks(30);
+  CHECK(calls("threadOn(false)") == offs && !has(logFrom(seq), "searching"), "no Thread off after it");
+  chip().th.role = 1;
+  seq = logSeq;
+  ticks(120);                                      // the loss is seen at the first of these ticks
+  CHECK(calls("threadOn(false)") == offs && count(logFrom(seq), "Thread: detached") == 1, "the next loss: \"Thread: detached\", 2 eager minutes again");
+  ticks(1);
+  CHECK(calls("threadOn(false)") == offs + 1 && count(logFrom(seq), "Thread: searching every 1 min") == 1, "then Thread off, every 1 min");
+
+  secStart();
+  hubBegin();
+  chip().th.role = 1;
+  seq = logSeq;
+  ticks(3600);
+  CHECK(calls("threadOn(true)") + calls("threadOn(false)") == 0 && !has(logFrom(seq), "searching"), "detached with no network saved, for an hour: Thread left alone, no searching line");
+
+  Room r;
+  roomStart(r);
+  saveNet();
+  hubBegin();
+  chip().th.role = 1;
+  ticks(25 * 60);
+  joins = calls("join");
+  offs = calls("threadOn(false)");
+  std::string other = NET;
+  other.back() = other.back() == '3' ? '4' : '3';
+  CHECK(send(r.o, "/api/hubjoin?ds=" + other).out == OK && calls("join") == joins + 1 && chip().joinedDs == strOf(other),
+        "searching, /api/hubjoin with a new network: joined");
+  ticks(119);
+  CHECK(calls("threadOn(false)") == offs, "and no Thread off for the next 2 minutes");
+  ticks(1);
+  CHECK(calls("threadOn(false)") == offs + 1, "then off, the new network searched for every 1 min");
+}
+
+// The 15-minute step (Thread off between the tries at 20:00 and 35:00), every blind read once by the look-round.
+static void searchAt15(bool follow) {
+  searchStart(true);
+  syncMode = follow;
+  seconds(25 * 60);
+  lastWeb = millis();
+  run(3500);
+  lastWeb = 0;
+}
+static void testHubSearchWakes() {
+  searchAt15(false);
+  host::setWallClock(localAt(2026, 11, 23, 6, 59, 59));
+  putSched(0, 1, 127, 0x01, 420, -50);
+  int n = calls("threadOn(true)");
+  seconds(1, true);
+  CHECK(targetIs(0, -50) && calls("threadOn(true)") == n, "searching, a Schedule starts a move");
+  seconds(1, true);
+  CHECK(calls("threadOn(true)") == n + 1, "Thread on at the next tick");
+  endsBy(60000);
+
+  searchAt15(false);
+  n = calls("threadOn(true)");
+  lockedDo([] { powered = true; vin = 4.25f; });
+  uint32_t t = millis();
+  seconds(2);
+  CHECK(calls("threadOn(true)") == n + 1 && chip().onAt.back() - t == 2000, "input power connects: Thread on at the tick after");
+
+  searchAt15(true);
+  n = calls("threadOn(true)");
+  host::turnByHand(0, -27);
+  CHECK(runUntil([] { return sensorPort == 0; }, 5000) && calls("threadOn(true)") == n, "Follow on, a blind turned by hand: seen at the look-round");
+  t = millis();
+  seconds(1, true);
+  CHECK(calls("threadOn(true)") == n + 1 && chip().onAt.back() - t <= 1000, "Thread on within a second");
+
+  searchAt15(false);
+  n = calls("threadOn(true)");
+  host::turnByHand(0, -27);
+  seconds(62, true);
+  CHECK(calls("threadOn(true)") == n + 1 && !moving(), "Follow off, a blind turned by hand: Thread on after the next look-round, nothing moves");
+}
+
+// Child, but the hub never answers: the status push slows down the same way, never under the normal 10 minutes.
+static void testHubPushPace() {
+  secStart();
+  hubBegin();
+  std::vector<uint32_t> at;
+  size_t n = 0;
+  uint32_t t0 = millis();
+  while (millis() - t0 < 60 * MIN_MS) {
+    ticks(1);
+    size_t k = sentOf(DG_PUSH).size();
+    if (k != n) { at.push_back(millis()); n = k; }
+  }
+  std::vector<uint32_t> gaps;
+  for (size_t k = 1; k < at.size(); k++) gaps.push_back(at[k] - at[k - 1]);
+  bool fast = gaps.size() > 32, steps = fast, capped = fast;
+  for (size_t k = 0; fast && k < 24; k++) fast = gaps[k] == 5000;
+  for (size_t k = 24; steps && k < 30; k++) steps = gaps[k] == (k < 27 ? MIN_MS : 5 * MIN_MS);
+  for (size_t k = 30; capped && k < gaps.size(); k++) capped = gaps[k] == 10 * MIN_MS;
+  CHECK(fast, "no answer: pushes 5 s apart for 2 minutes");
+  CHECK(steps, "then 1 minute apart three times, 5 minutes three times");
+  CHECK(capped, "then every 10 minutes, never more");
+  n = sentOf(DG_PUSH).size();
+  host::advanceMs(1000);
+  SimHub h;
+  h.hello();
+  tick();
+  CHECK(sentOf(DG_PUSH).size() == n + 1, "a hello from the hub: a push at once");
+  ticks(1);
+  lockedDo([] { strlcpy(cfg.name, "Den", sizeof cfg.name); });
+  tick();
+  CHECK(sentOf(DG_PUSH).size() == n + 2, "a changed status: a push at once");
+  chip().th.role = 1;
+  ticks(1);
+  chip().th.role = HUB_ROLE_CHILD;
+  n = sentOf(DG_PUSH).size();
+  ticks(5);
+  CHECK(sentOf(DG_PUSH).size() == n + 1, "joined again: 5 s apart again");
+}
+
+// New firmware on trial with the hub gone: the search's tries fall inside the 5 minutes, and it still goes back.
+static void testHubSearchTrial() {
+  trialStart();
+  saveNet();
+  hubBegin();
+  chip().th.role = 1;
+  host::slots().otherHasFirmware = true;
+  seconds(298);
+  CHECK(otaPending && calls("threadOn(true)") == 2, "on trial, the hub gone: tries at 3:00 and 4:00, still on trial");
+  CHECK(seconds(5) && host::slots().state == host::SLOT_GONE_BACK, "and back to the firmware before at 5 minutes");
+  host::slots().otherHasFirmware = false;
 }
 
 static void testHubThreadFacts() {
@@ -3923,6 +4127,127 @@ static void testBackupRestore() {
   CHECK(send(q.o, "/api/restore?o=0&end=1&d=" + hexOfS(in)).out == OK, "a backup with another Schedule in slot 3");
   CHECK(lite.l[2].day == 0 && lite.l[4].day == 20261123, "that slot's Light trigger latch cleared, the others kept");
   CHECK(!strcmp(cfg.name, "Caf\xC3\xA9 \"East\"") && strlen(cfg.b[1].name) == sizeof cfg.b[1].name - 1, "names kept as typed, every string ended");
+}
+
+// A restore keeps every value inside the ranges the app's set path allows (logic.h, wire.h slotInRange); a bad place
+// refuses the whole backup. F-5: a restored tune can never switch the stall stop off.
+static std::string hexOfStr(const std::string &s) { return hexOf((const uint8_t *)s.data(), (int)s.size()); }
+static std::string restoreOne(SimPhone &o, const std::string &blob) { return send(o, "/api/restore?o=0&end=1&d=" + hexOfStr(blob)).out; }
+static const size_t B_CFG = 9, B_TUNE = 9 + sizeof(Settings), B_SX = 9 + sizeof(Settings) + sizeof(Tune);
+static void testRestoreRanges() {
+  Room r;
+  roomStart(r);
+  std::string blob = strOf(jsonStr(send(r.o, "/api/backup").out, "d"));
+  Tune bad = tune;
+  bad.graceMs = 0xFFFF; bad.stallMs = 0; bad.stallDeg10 = 0; bad.moveMaxS = 0xFFFF;
+  std::string in = blob;
+  memcpy(&in[B_TUNE], &bad, sizeof bad);
+  CHECK(restoreOne(r.o, in) == OK, "a backup with the tune 65535 / 0 / 0 / 65535: taken");
+  CHECK(rawOf(send(r.o, "/api/dev").out, "tune") == "{\"grace\":30000,\"stall\":200,\"deg10\":1,\"max\":600,\"lead10\":80}",
+        "the status shows the tune held to its ranges: 30000 / 200 / 1 / 600");
+  // F-5: with that tune a held rod still stops on a stall, within the grace and the stall time.
+  uint32_t stalls = stats.stalls[0];
+  host::hold(0);
+  seenReset();
+  tiltTo(0, 50);
+  bool ended = endsBy(200000);
+  uint32_t ranFor = seen.offAt[0] - seen.onAt[0];
+  CHECK(ended && seen.offAt[0] && ranFor <= 30000u + 200u + 100u && stats.stalls[0] == stalls + 1 && is(bs[0].last, "blocked (stalled)"),
+        "then a move with the rod held: the motor off within grace plus stall time, a stall counted");
+  host::letGo(0);
+  motionRestart();
+  CHECK(tune.graceMs == 30000 && tune.stallMs == 200 && tune.stallDeg10 == 1 && tune.moveMaxS == 600, "and the same after a restart (saved in flash)");
+
+  // Blinds and a Schedule slot out of range: each brought into range.
+  Room q;
+  roomStart(q);
+  blob = strOf(jsonStr(send(q.o, "/api/backup").out, "d"));
+  Settings c;
+  memcpy(&c, &blob[B_CFG], sizeof c);
+  SchedExtra x;
+  memcpy(&x, &blob[B_SX], sizeof x);
+  c.b[0].speed = 0; c.b[1].speed = 255; c.b[0].fav = 127; c.b[1].fav = -128; c.b[0].hidden = 9; c.b[0].motSign = 0; c.b[1].motSign = 100; c.b[2].motSign = -100;
+  c.closeUp = 7;
+  c.sched[2] = {5, 0xFF, 0xFF, 65535, 127};
+  x.x[2] = {9, 255, 30000, 42};
+  in = blob;
+  memcpy(&in[B_CFG], &c, sizeof c);
+  memcpy(&in[B_SX], &x, sizeof x);
+  CHECK(restoreOne(q.o, in) == OK, "a backup with blinds and a slot out of range: taken");
+  std::string cj = send(q.o, "/api/cfg").out;
+  std::vector<std::string> b = items(rawOf(cj, "b")), sc = items(rawOf(cj, "sched"));
+  CHECK(b.size() == 3 && num(b[0], "speed") == 50 && num(b[1], "speed") == 100 && num(b[0], "fav") == 100 && num(b[1], "fav") == -100 && num(b[0], "hid") == 1,
+        "/api/cfg: speed 50 and 100, favorite 100 and -100, hidden 1");
+  CHECK(cfg.b[0].motSign == 1 && cfg.b[1].motSign == 2 && cfg.b[2].motSign == -2 && cfg.b[0].hidden == 1 && cfg.closeUp == 1 && num(cj, "closeUp") == 1,
+        "motor direction 0 to 1 (the default), 100 to 2, -100 to -2; closeUp 7 to 1");
+  CHECK(sc.size() == SCHEDS && num(sc[2], "on") == 1 && num(sc[2], "days") == 127 && num(sc[2], "mask") == 7 && num(sc[2], "min") == 1439 && num(sc[2], "tilt") == 100 &&
+            num(sc[2], "kind") == 4 && num(sc[2], "off") == 180 && num(sc[2], "ramp") == 60 && num(sc[2], "gid") == 42,
+        "/api/cfg: the slot at its limits, mask to the Ports, days to 7 bits, its gid kept");
+
+  // A bad place: the whole backup refused, nothing changed.
+  Settings c0 = cfg;
+  Tune t0 = tune;
+  SchedExtra x0 = sx;
+  uint8_t sw0[4] = {syncMode, parMode, hkSeparate, pwmSaved};
+  std::string f0 = flashNow();
+  bool all = true;
+  for (int k = 0; k < 2; k++) {
+    SchedExtra px;
+    memcpy(&px, &blob[B_SX], sizeof px);
+    if (k == 0) { px.lat = 91; px.lon = 0; } else { px.lat = 41.88f; px.lon = INFINITY; }
+    in = blob;
+    memcpy(&in[B_SX], &px, sizeof px);
+    in[in.size() - 4] = (char)(1 - syncMode);
+    all = restoreOne(q.o, in) == refused("bad place") && all;
+  }
+  uint8_t sw1[4] = {syncMode, parMode, hkSeparate, pwmSaved};
+  CHECK(all && !memcmp(&cfg, &c0, sizeof cfg) && !memcmp(&tune, &t0, sizeof tune) && !memcmp(&sx, &x0, sizeof sx) && !memcmp(sw0, sw1, 4) && flashNow() == f0,
+        "lat 91, an infinite lon: \"bad place\", and settings, tune, Schedules, switches and flash as before");
+
+  // The switch bytes: each to 0/1, the PWM ports to the Ports' bits. Every wand turn noted is forgotten.
+  in = blob;
+  in[in.size() - 4] = 7; in[in.size() - 3] = 9; in[in.size() - 2] = 3; in[in.size() - 1] = (char)0xFF;
+  lockedDo([] { hand.ref[0] = 12; hand.ref[1] = -30; hand.ref[2] = 0; });
+  CHECK(restoreOne(q.o, in) == OK && syncMode == 1 && parMode == 1 && hkSeparate == 1 && pwmSaved == 7, "switches 7, 9, 3, 255: Follow 1, par 1, hksep 1, PWM only the 3 Ports");
+  CHECK(num(send(q.o, "/api/cfg").out, "sync") == 1 && isnan(hand.ref[0]) && isnan(hand.ref[1]) && isnan(hand.ref[2]),
+        "Follow on after a restore: no old wand turn is followed");
+}
+
+// A start puts what flash holds in range too (a controller that took a bad backup before this check), and saves only
+// when something changed.
+static void testStartRanges() {
+  firstStart();
+  start();
+  const char *keys[] = {"tune", "lmax", "sync", "par", "hksep", "pwm", "schx"};
+  bool none = true;
+  for (const char *k : keys) none = none && !host::flashHas("blinds", k);
+  CHECK(none, "a normal start: nothing more written (no tune, lmax, switches or Schedule extras saved)");
+  Tune t = {TUNE_MAGIC, 0, 0, 0, 65535};
+  host::putFlashBlob("blinds", "tune", &t, sizeof t);
+  host::putFlashU8("blinds", "lmax", 5);
+  host::putFlashU8("blinds", "sync", 7);
+  host::putFlashU8("blinds", "pwm", 0xFF);
+  Settings c = cfg;
+  c.b[1].speed = 0;
+  host::putFlashBlob("blinds", "cfg", &c, sizeof c);
+  SchedExtra x = sx;
+  x.lat = 95; x.lon = 10; x.x[1].kind = 200;
+  host::putFlashBlob("blinds", "schx", &x, sizeof x);
+  host::setMilliVolts(PIN_VIN, 3300);
+  start(ESP_RST_POWERON, {}, true);
+  CHECK(tune.graceMs == 0 && tune.stallMs == 200 && tune.stallDeg10 == 1 && tune.moveMaxS == 600 && leadMax10 == 20, "a saved tune of 0 / 0 / 0 / 65535 and lmax 5: 0 / 200 / 1 / 600 and 20");
+  Tune ft;
+  std::vector<uint8_t> fb = host::flashBlob("blinds", "tune");
+  CHECK(fb.size() == sizeof ft && (memcpy(&ft, fb.data(), sizeof ft), ft.stallMs == 200 && ft.stallDeg10 == 1 && ft.moveMaxS == 600) &&
+            host::flashBlob("blinds", "lmax") == std::vector<uint8_t>{20},
+        "the repaired tune and lead limit in flash");
+  CHECK(syncMode == 1 && pwmSaved == 7 && cfg.b[1].speed == 50 && sx.x[1].kind == 4 && isnan(sx.lat) && isnan(sx.lon), "Follow 7 to 1, PWM to the Ports, speed 0 to 50, kind 200 to 4, a bad place to no place");
+  SchedExtra fx;
+  fb = host::flashBlob("blinds", "schx");
+  CHECK(fb.size() == sizeof fx && (memcpy(&fx, fb.data(), sizeof fx), isnan(fx.lat)) && host::flashBlob("blinds", "sync") == std::vector<uint8_t>{1} &&
+            host::flashBlob("blinds", "pwm") == std::vector<uint8_t>{7},
+        "and saved so");
+  unplugAll();
 }
 
 static void testFactory() {
@@ -4275,8 +4600,8 @@ static void testPassWaits() {
   CHECK(passOnce() == 20 && host::pmLockHeld(awakeLock), "a computer on USB: awake");
   host::setUsb(false);
   CHECK(passOnce() == 500, "the computer gone: dozing again");
-  keepAwakeUntil = millis() + 5000;
-  CHECK(passOnce() == 20, "asked to stay awake (keepAwakeUntil): awake");
+  keepAwake.openFor(uptimeMs(), 5000);
+  CHECK(passOnce() == 20, "asked to stay awake (keepAwake): awake");
   host::advanceMs(5000);
   CHECK(passOnce() == 500, "until then");
   // A request: awake for 15 s; uiActive for 8 s, so the motion code reads the blind once a second. The lock is taken
@@ -4297,6 +4622,32 @@ static void testPassWaits() {
   CHECK(passOnce() == 20, "14 s after a request: awake");
   host::advanceMs(1000);
   CHECK(passOnce() == 500 && host::takeFaults() == 0, "15 s after: dozing; no board fault (no release without an acquire)");
+}
+
+// Long uptime (issue #215): a stay-awake that was never asked for, or that ran out, stays out. The old 32-bit compare
+// read it as asked for again from day 24.9 to day 49.7.
+static void testPassWaitsLongUptime() {
+  const int64_t B31 = 1LL << 31, B32 = 1LL << 32;
+  passStart();
+  blind(0, 290);
+  passFor(61000 - millis());
+  lastWeb = 0;                                     // no web request: only the stay-awake ask is under test
+  host::advanceMs(B31 + 1000 - (int64_t)uptimeMs());
+  CHECK(passOnce() == 500, "never asked to stay awake, 2^31 ms + 1 s up: dozing");
+  host::advanceMs(B32 + 1000 - (int64_t)uptimeMs());
+  CHECK(passOnce() == 500, "never asked to stay awake, 2^32 ms + 1 s up: dozing");
+  host::advanceMs(B32 + 120000 - (int64_t)uptimeMs());
+  CHECK(passOnce() == 500, "2^32 ms + 2 min up: no first-minute stay-awake again");
+  Room r;
+  roomStart(r);
+  host::setMilliVolts(PIN_VBAT, 1950);
+  lastWeb = 0;
+  passFor(61000 - millis());
+  CHECK(send(r.o, "/api/awake?min=5").out == OK, "asked to stay awake for 5 minutes");
+  lastWeb = 0;
+  CHECK(passOnce() == 20, "asked: awake");
+  host::advanceMs(300000 + B31);
+  CHECK(passOnce() == 500, "5 minutes + 2^31 ms later: dozing");
 }
 
 static void testUiActive() {
@@ -4497,6 +4848,7 @@ int main(int argc, char **argv) {
   testRevoke();
   testKeyName();
   testApprove();
+  testHubLetsIn();
   testMakeOwner();
   testRecoverRefused();
   testRecoverWhole();
@@ -4541,12 +4893,18 @@ int main(int argc, char **argv) {
   testHubPushProofs();
   testHubWhere();
   testHubTick();
+  testHubSearch();
+  testHubSearchWakes();
+  testHubPushPace();
+  testHubSearchTrial();
   testHubThreadFacts();
   testHubUpdate();
   testHomeCommand();
   testHubNetwork();
   testHubKeyCommand();
   testBackupRestore();
+  testRestoreRanges();
+  testStartRanges();
   testFactory();
   testSwapFw();
   testLongAnswers();
@@ -4557,6 +4915,7 @@ int main(int argc, char **argv) {
   testHomeBattery();
   testPassTimers();
   testPassWaits();
+  testPassWaitsLongUptime();
   testUiActive();
   testPassRestart();
   testLetters();

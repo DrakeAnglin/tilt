@@ -129,8 +129,8 @@ uint32_t blindsPass() {
   // With nothing to do, the chip dozes between check-ins with the hub (USB charger and solar too; Home and the
   // web app still reach it). It stays fully awake: while moving, for a minute after a start, while
   // a computer is on its USB port, while someone uses the web app, or when asked to (/api/awake).
-  bool stay = DEV_STAY_AWAKE || busy || now < 60000 || usb_serial_jtag_is_connected() ||
-              (lastWeb && now - lastWeb < 15000) || (int32_t)(keepAwakeUntil - now) > 0 || hubOtaBusy();
+  bool stay = DEV_STAY_AWAKE || busy || uptimeMs() < 60000 || usb_serial_jtag_is_connected() ||
+              (lastWeb && now - lastWeb < 15000) || keepAwake.open(uptimeMs()) || hubOtaBusy();
   if (!stay && s.held) { esp_pm_lock_release(awakeLock); s.held = false; }
   if (now - s.lastS >= 10000) {                  // a status line for whoever is watching the USB log
     s.lastS = now;

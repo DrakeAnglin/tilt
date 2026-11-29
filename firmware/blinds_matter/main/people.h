@@ -142,6 +142,7 @@ esp_err_t hMakeOwner(httpd_req_t *r) {           // owner: give another phone th
   bool on = arg(r, "on") != "0";                 // on=0: back to a Guest
   for (int i = 0; i < MAX_KEYS; i++) if (keys[i].used == 1 && !memcmp(keys[i].id, id, 8)) {
     if (!on && i == secClient) return fail(r, "you cannot change yourself");
+    if (on && i == hubSlot()) return fail(r, "the Tilt Hub cannot do that");   // the hub's key stays a Guest (ADR 0008)
     keys[i].role = on ? 1 : 0; keysSave(); event("%s is now %s %s", keys[i].name, on ? "an" : "a", roleWord(on)); return ok(r);
   }
   return fail(r, "no such phone");

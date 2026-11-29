@@ -17,14 +17,22 @@ static std::string hubCommand(int slot, const std::string &cmd);  // hub_api.h
 static HubPeople people;
 static uint8_t hboot[4];
 static SemaphoreHandle_t keyMx;
-static void keysSave(const HubPeople &p) { nvs_set_blob(nv, "hkeys", p.keys, sizeof p.keys); nvs_commit(nv); }
+static_assert(MAX_CTRL == HUB_CTRLS, "Hub access holds one id per controller on the hub");
+// The keys in "hkeys" (its size never changes: a different size forgets every phone), Hub access and grants in "hacc".
+static void keysSave(const HubPeople &p) {
+  nvs_set_blob(nv, "hkeys", p.keys, sizeof p.keys);
+  nvs_set_blob(nv, "hacc", &p.access, sizeof p.access);
+  nvs_commit(nv);
+}
 static void pinBegin();
 static void keysBegin() {
   keyMx = xSemaphoreCreateMutex();
-  people.clock = ms;
+  people.clock = uptimeMs;
   people.save = keysSave;
   size_t n = sizeof people.keys;
   if (nvs_get_blob(nv, "hkeys", people.keys, &n) != ESP_OK || n != sizeof people.keys) memset(people.keys, 0, sizeof people.keys);
+  n = sizeof people.access;                      // none yet (a hub updated from 0.3.20): everyone reads as all, no grants
+  if (nvs_get_blob(nv, "hacc", &people.access, &n) != ESP_OK || n != sizeof people.access) memset(&people.access, 0, sizeof people.access);
   n = sizeof htopic;
   if (nvs_get_blob(nv, "htopic", htopic, &n) != ESP_OK || n != sizeof htopic) { esp_fill_random(htopic, sizeof htopic); nvs_set_blob(nv, "htopic", htopic, sizeof htopic); nvs_commit(nv); }
   esp_fill_random(hboot, sizeof hboot);
@@ -101,6 +109,27 @@ static int pairDo(const std::string &b, std::string &out, bool ask) {
   xSemaphoreGive(keyMx);
   return 200;
 }
+
+// ---- the people commands' way to the controllers (hub_people.h PeopleSeam; the rules and the join run on the Mac).
+// keyMx is a leaf: it is held only while the people change, never while stateMx is taken or a controller is asked.
+static int ask(int c, char type, const std::string &payload, std::string &ans, uint32_t waitMs);   // hub_ctrl.h
+static std::string ctrlCommand(int c, const std::string &cmd);                                     // hub_ctrl.h
+struct HubReach : PeopleSeam {
+  void lock() override { xSemaphoreTake(keyMx, portMAX_DELAY); }
+  void unlock() override { xSemaphoreGive(keyMx); }
+  static int ctrlOf(const std::string &id) { xSemaphoreTake(stateMx, portMAX_DELAY); int c = findCtrl(id.c_str()); xSemaphoreGive(stateMx); return c; }
+  CtrlReach reach(const std::string &id) override {   // ready: let in there, and heard from in the last 30 s
+    xSemaphoreTake(stateMx, portMAX_DELAY);
+    int c = findCtrl(id.c_str());
+    CtrlReach r = c < 0 ? CR_UNKNOWN : ctrls[c].s.keyState != KEY_IN ? CR_NOT_IN : ctrls[c].addrOk && ms() - ctrls[c].seen < 30000 ? CR_IN : CR_QUIET;
+    xSemaphoreGive(stateMx);
+    return r;
+  }
+  int ask(const std::string &id, const std::string &body, std::string &ans) override { int c = ctrlOf(id); return c < 0 ? 0 : ::ask(c, 'A', body, ans, 4000); }
+  std::string command(const std::string &id, const std::string &cmd) override { int c = ctrlOf(id); return c < 0 ? "" : ctrlCommand(c, cmd); }
+  void told(const char *what, const char *name) override { ESP_LOGI(TAG, "%s%s%s", name, *name ? " " : "", what); }
+};
+static void peopleJobs(int c) { HubReach r; runJobs(people, r, ctrls[c].s.id); }   // the care task, as a controller checks in
 
 // POST /hub/x: id (8) | nonce (12: boot 4 | counter 8) | ciphertext | tag (16); the answer: nonce | ciphertext | tag.
 static int secDo(const std::string &b, std::string &resp) {

@@ -15,6 +15,7 @@ on:
     paths:
       - .github/workflows/app-release.yml
       - tools/app_release.py
+      - tools/app_listing.py
       - tools/app_archive.sh
       - tools/app_tests.sh
       - app/Tilt/**

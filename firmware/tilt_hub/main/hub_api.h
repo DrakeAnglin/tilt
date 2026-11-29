@@ -91,7 +91,8 @@ static void childSignal(const Ctrl &k, int &rssi, int &lqi) {
 }
 static void announceHub();
 // ---- what the hub tells its people (inside the secured channel; the public /hub only says "a Tilt Hub, owned or not")
-static std::string infoJson() {
+// A Guest sees only the controllers it may use, and no new ones nearby (those are for setting up: an Owner's).
+static std::string infoJson(int slot, bool owner) {
   wifi_ap_record_t ap = {};
   int wifiRssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
   esp_openthread_lock_acquire(portMAX_DELAY);
@@ -104,6 +105,7 @@ static std::string infoJson() {
   for (int c = 0; c < MAX_CTRL; c++) {
     if (!ctrls[c].used) continue;
     Ctrl &k = ctrls[c];
+    if (!owner) { xSemaphoreTake(keyMx, portMAX_DELAY); bool may = people.mayUse(slot, k.s.id); xSemaphoreGive(keyMx); if (!may) continue; }
     int rssi, lqi;
     childSignal(k, rssi, lqi);
     char nums[200];
@@ -123,7 +125,7 @@ static std::string infoJson() {
   xSemaphoreTake(newMx, portMAX_DELAY);
   first = true;
   for (auto &n : newOnes) {
-    if (!n.seen || ms() - n.seen > 300000) continue;
+    if (!owner || !n.seen || ms() - n.seen > 300000) continue;
     char line[100];
     snprintf(line, sizeof line, "%s{\"ble\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"rssi\":%d,\"ageS\":%lu}", first ? "" : ",", n.addr[5], n.addr[4], n.addr[3], n.addr[2], n.addr[1], n.addr[0],
              n.rssi, (unsigned long)((ms() - n.seen) / 1000));
@@ -174,7 +176,7 @@ static std::string replaceJson(const char *o, const char *n2) {
   }
   xSemaphoreGive(stateMx);
   if (why) return std::string("{\"ok\":0,\"err\":\"") + why + "\"}";
-  if (matterUp) chip::DeviceLayer::PlatformMgr().ScheduleWork(applyStatus, (intptr_t)b);
+  homeShow(b);
   return "{\"ok\":1}";
 }
 static std::string netJson() {
@@ -194,30 +196,16 @@ static std::string hubCommand(int slot, const std::string &cmd) {
   bool owner = people.keys[slot].role == 1;
   if (const char *why = hubPermit(path, owner ? HUB_OWNER : HUB_GUEST)) return std::string("{\"ok\":0,\"err\":\"") + why + "\"}";
   if (path == "/api/info") {                    // owners also get the hub's alert name (their phones watch it for its pushes)
-    std::string j = infoJson();
+    std::string j = infoJson(slot, owner);
     return owner ? "{\"topic\":\"" + hexOf(htopic, 16) + "\"," + j.substr(1) : j;
   }
-  if (path == "/api/keys") {                     // the hub's people (as a controller lists its phones: wire.h keyJson)
-    xSemaphoreTake(keyMx, portMAX_DELAY);
-    std::string j = people.listJson(slot, owner, askCode);
-    xSemaphoreGive(keyMx);
-    return j;
-  }
-  if (path == "/api/keyname") {                  // this phone renames itself (only itself: no cid here)
-    xSemaphoreTake(keyMx, portMAX_DELAY);
-    const char *err = people.rename(slot, qv(q, "name").c_str());
-    xSemaphoreGive(keyMx);
-    if (err) return std::string("{\"ok\":0,\"err\":\"") + err + "\"}";
-    return "{\"ok\":1}";
-  }
-  if (path == "/api/leave") {                    // this phone leaves the hub (everywhere, not just on the phone)
-    xSemaphoreTake(keyMx, portMAX_DELAY);
-    PeopleResult res = people.apply(PO_LEAVE, slot);
-    xSemaphoreGive(keyMx);
-    if (res.err) return std::string("{\"ok\":0,\"err\":\"") + res.err + "\"}";
-    ESP_LOGI(TAG, "%s left the hub", res.name);
-    announceHub();                               // no owner left: it says so (a new person can connect)
-    return "{\"ok\":1}";
+  {                                              // the people: hub_people.h peopleCommand (the list, rename, join, let in, remove...)
+    HubReach reach;
+    PeopleAnswer a = peopleCommand(people, reach, slot, path, q, askCode);
+    if (a.handled) {
+      if (a.announce) announceHub();             // no owner left: it says so (a new person can connect)
+      return a.json;
+    }
   }
   if (path == "/api/light") {                    // test: which light is which on this board (lights.h). For a minute.
     lightTestUntil = (ms() + 60000) | 1;
@@ -225,26 +213,6 @@ static std::string hubCommand(int slot, const std::string &cmd) {
     if (l == "15") { gpio_set_level(GPIO_NUM_15, qv(q, "v") == "1" ? 1 : 0); return "{\"ok\":1}"; }
     if (l == "8") { rgbSet(atoi(qv(q, "r").c_str()), atoi(qv(q, "g").c_str()), atoi(qv(q, "b").c_str())); return "{\"ok\":1}"; }
     return "{\"ok\":0,\"err\":\"l=15&v=0|1 or l=8&r=&g=&b=\"}";
-  }
-  if (path == "/api/resetpeople") {              // forget every phone: the next one to connect becomes the owner.
-    xSemaphoreTake(keyMx, portMAX_DELAY);        // (Its controllers, their Home tiles and Apple Home stay.)
-    people.apply(PO_RESET, slot);
-    xSemaphoreGive(keyMx);
-    ESP_LOGW(TAG, "people reset: waiting for a new owner");
-    announceHub();
-    return "{\"ok\":1}";
-  }
-  if (path == "/api/approve" || path == "/api/revoke" || path == "/api/makeowner") {
-    uint8_t id[8];
-    if (!unhex(qv(q, "cid").c_str(), id, 8)) return "{\"ok\":0,\"err\":\"bad id\"}";
-    PeopleOp op = path == "/api/approve" ? (qv(q, "ok") == "1" ? PO_APPROVE : PO_DENY)
-                : path == "/api/makeowner" ? (qv(q, "on") == "1" ? PO_MAKEOWNER : PO_UNOWNER) : PO_REVOKE;
-    xSemaphoreTake(keyMx, portMAX_DELAY);
-    PeopleResult res = people.apply(op, slot, id, qv(q, "owner") == "1");
-    xSemaphoreGive(keyMx);
-    if (res.err) return std::string("{\"ok\":0,\"err\":\"") + res.err + "\"}";
-    if (op == PO_APPROVE) ESP_LOGI(TAG, "%s let into the hub", res.name);
-    return "{\"ok\":1}";
   }
   if (path == "/api/net") return netJson();
   if (path == "/api/mem" && owner) {             // where the memory goes: free, biggest block, and each task's stack low point
@@ -271,25 +239,7 @@ static std::string hubCommand(int slot, const std::string &cmd) {
     xSemaphoreGive(stateMx);
     return c >= 0 ? "{\"ok\":1}" : "{\"ok\":0,\"err\":\"no such controller\"}";
   }
-  if (path == "/api/homecode" && matterUp) {      // open Apple Home's pairing now (Apple's add screen comes next)
-    // Also when the hub still counts a home: the owner asked, and that home may be gone (removed in its own app
-    // without the hub hearing of it). Matter allows a hub in several homes. The automatic window (above) stays for a
-    // hub in no home only. The check and the window change happen in one go (under the lock), so the code given is
-    // always the one the window takes.
-    chip::DeviceLayer::PlatformMgr().LockChipStack();
-    auto &mgr = chip::Server::GetInstance().GetCommissioningWindowManager();
-    bool busy = homeBeingAdded();
-    if (!busy) {
-      // A window open for an Alexa code takes only that code: swap it for one that takes the hub's own code.
-      if (mgr.IsCommissioningWindowOpen() && shareUntil && (int32_t)(shareUntil - ms()) > 0) { mgr.CloseCommissioningWindow(); shareUntil = 0; }
-      if (!mgr.IsCommissioningWindowOpen())
-        mgr.OpenBasicCommissioningWindow(chip::System::Clock::Seconds16(900), chip::CommissioningWindowAdvertisement::kAllSupported);
-    }
-    chip::DeviceLayer::PlatformMgr().UnlockChipStack();
-    if (busy) return BUSY_JSON;
-    homeWindowUntil = (ms() + 900000) | 1;
-  }
-  if (path == "/api/homecode") return "{\"ok\":1,\"code\":\"" + homeManual + "\",\"qr\":\"" + homeQr + "\"," + homesJson() + "}";
+  if (path == "/api/homecode") return homeCodeJson();   // the hub's own code, its window opened now (hub_matter.h)
   if (path == "/api/sharecode") return shareCodeJson();   // a one-time code for a second home app (Alexa)
   if (path == "/api/backups") return backupsJson();
   if (path == "/api/backup") return backupJson(qv(q, "id").c_str());
@@ -334,67 +284,4 @@ static void httpBegin() {
                      {"/hub/x/hello", HTTP_GET, hHello, nullptr}, {"/hub/x/pair", HTTP_POST, hPair, nullptr}, {"/hub/x/ask", HTTP_POST, hAsk, nullptr},
                      {"/hub/x", HTTP_POST, hSecure, nullptr}, {"/hub/api/update", HTTP_POST, hHubUpdate, nullptr}};
   for (auto &x : u) httpd_register_uri_handler(srv, &x);
-}
-
-// ---- a one-time code for another home app (Alexa, Google Home, SmartThings), issue #18
-// Matter lets a device be in several homes. A hub already in one gets the next by an "enhanced" pairing window: a
-// fresh random code, good for 15 minutes and one home, over the home Wi-Fi only (Apple Home's "Turn On Pairing Mode"
-// does the same). Every Matter home app must take this kind of code. A hub in no home yet gives its own code, opened
-// as for Apple Home (Bluetooth too, so the app can give it Wi-Fi). Asking again while a code is still good gives
-// the same code, so a second tap does not break the first.
-static std::string shareCodeJson() {
-  if (!matterUp) return "{\"ok\":0,\"err\":\"the hub's Matter is not running yet: try again in a minute\"}";
-  chip::DeviceLayer::PlatformMgr().LockChipStack();
-  auto &srv = chip::Server::GetInstance();
-  auto &mgr = srv.GetCommissioningWindowManager();
-  bool homed = srv.GetFabricTable().FabricCount() > 0;
-  bool same = homed && shareUntil && (int32_t)(shareUntil - ms()) > 60000 && mgr.IsCommissioningWindowOpen();
-  bool busy = homeBeingAdded();
-  chip::DeviceLayer::PlatformMgr().UnlockChipStack();
-  if (busy && !same) return BUSY_JSON;            // its window stays; the code still good is given (same) as before
-  if (!homed) {                                  // the first home: the hub's own code (like /api/homecode)
-    homeWindowUntil = (ms() + 900000) | 1;
-    chip::DeviceLayer::PlatformMgr().ScheduleWork([](intptr_t) {
-      auto &m = chip::Server::GetInstance().GetCommissioningWindowManager();
-      if (!m.IsCommissioningWindowOpen()) m.OpenBasicCommissioningWindow(chip::System::Clock::Seconds16(900), chip::CommissioningWindowAdvertisement::kAllSupported);
-    }, 0);
-    return "{\"ok\":1,\"code\":\"" + homeManual + "\",\"qr\":\"" + homeQr + "\",\"mins\":15,\"first\":1," + homesJson() + "}";
-  }
-  if (!same) {
-    uint32_t pin;
-    uint16_t disc;
-    uint8_t salt[32];
-    do esp_fill_random(&pin, sizeof pin); while (!setupPinValid(pin %= 100000000));   // the radio is on: true random
-    esp_fill_random(&disc, sizeof disc);
-    disc &= 0xFFF;
-    esp_fill_random(salt, sizeof salt);
-    chip::Crypto::Spake2pVerifier v;
-    if (v.Generate(1000, chip::ByteSpan(salt), pin) != CHIP_NO_ERROR) return "{\"ok\":0,\"err\":\"could not make a code\"}";
-    chip::DeviceLayer::PlatformMgr().LockChipStack();
-    chip::FabricIndex fi = chip::kUndefinedFabricIndex;
-    chip::VendorId vid = chip::VendorId::Common;
-    for (const auto &f : srv.GetFabricTable()) { fi = f.GetFabricIndex(); vid = f.GetVendorId(); break; }   // "opened by": its first home
-    if (homeBeingAdded()) { chip::DeviceLayer::PlatformMgr().UnlockChipStack(); return BUSY_JSON; }   // began just now
-    mgr.CloseCommissioningWindow();             // a window still open (the start-up one, an older code) goes
-    CHIP_ERROR e = mgr.OpenEnhancedCommissioningWindow(chip::System::Clock::Seconds32(900), disc, v, 1000, chip::ByteSpan(salt), fi, vid);
-    chip::DeviceLayer::PlatformMgr().UnlockChipStack();
-    if (e != CHIP_NO_ERROR) { ESP_LOGE(TAG, "share window: %" CHIP_ERROR_FORMAT, e.Format()); return "{\"ok\":0,\"err\":\"the hub could not open pairing\"}"; }
-    chip::PayloadContents p;
-    p.vendorID = CONFIG_DEVICE_VENDOR_ID;
-    p.productID = CONFIG_DEVICE_PRODUCT_ID;
-    p.rendezvousInformation.Emplace(chip::RendezvousInformationFlag::kOnNetwork);
-    p.discriminator.SetLongValue(disc);
-    p.setUpPINCode = pin;
-    char manual[chip::kManualSetupLongCodeCharLength + 1], qr[chip::QRCodeBasicSetupPayloadGenerator::kMaxQRCodeBase38RepresentationLength + 1];
-    chip::MutableCharSpan m(manual), q(qr);
-    if (chip::ManualSetupPayloadGenerator(p).payloadDecimalStringRepresentation(m) != CHIP_NO_ERROR ||
-        chip::QRCodeBasicSetupPayloadGenerator(p).payloadBase38Representation(q) != CHIP_NO_ERROR)
-      return "{\"ok\":0,\"err\":\"could not make a code\"}";
-    shareManual = manualCodeDashed(std::string(m.data(), m.size()));
-    shareQr.assign(q.data(), q.size());
-    shareUntil = (ms() + 900000) | 1;
-    ESP_LOGI(TAG, "pairing open for another home app for 15 minutes");
-  }
-  int mins = (int)(((int32_t)(shareUntil - ms())) / 60000);
-  return "{\"ok\":1,\"code\":\"" + shareManual + "\",\"qr\":\"" + shareQr + "\",\"mins\":" + std::to_string(mins < 1 ? 1 : mins) + "," + homesJson() + "}";
 }

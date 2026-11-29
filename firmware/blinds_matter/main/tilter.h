@@ -12,7 +12,9 @@
 #include "logic.h"
 
 // ---- limits (stall and time limits are settings: Tune in store.h)
-const float SAME_DIR_GRACE_MS = 2500;           // stall wait when the motor carries on the way it last turned (no gear play)
+// The gear play wait (Move::grace) is the longest the gear play may take; it ends early once the rod turns PLAY_OVER_DEG.
+const float SAME_DIR_GRACE_MS = 2500;           // the wait when the motor carries on the way it last turned (no gear play)
+const float PLAY_OVER_DEG = 5.0f;               // the rod has turned this much: the gear play is taken up (a still reading wanders +-1.5)
 const float TOL_DEG = 2.0f;                     // "reached"
 const float OVER_OK_DEG = 5.0f;                 // past the target by less than this: leave it (turning back costs the gear play)
 const int START_DUTY = 45;                      // percent
@@ -61,7 +63,9 @@ struct Move {
   int angDir = 0, travel = 0, nudges = 0, rawDir = 0;
   bool stalled = false, flipped = false, refSet = false, graceSet = false, fromRun = false;
   int8_t signBefore = 0;        // the motor direction before this move turned round (put back if that did not help)
-  uint32_t grace = 8000;
+  uint32_t grace = 8000;        // the gear play wait: the longest the play may take; it ends early once the rod turns (playTakenUp)
+  float playRef = NAN;          // this run's first quarter-second average with the motor running (the rod has not turned yet)
+  int playHits = 0;             // quarter-second averages in a row that say the rod has turned
   float lastA = NAN;
   int lastDir = 0, turnBacks = 0;
   const char *endMsg = nullptr;
@@ -178,6 +182,7 @@ inline void beginRun(Move &m, Tilter &t, float a) {
   m.stallRef = m.spRef = m.winRef = m.fAng = a;
   m.winAcc = 0; m.winN = 0; m.hn = 0; m.hit = 0;
   m.graceSet = false;
+  m.playRef = NAN; m.playHits = 0;
   m.stalled = false;
   m.runErr = m.bestErr = fabsf(moveErr(m, t, a));
   m.fePrev = NAN;
@@ -302,6 +307,13 @@ inline void moveTick(Move &m, Tilter &t, uint32_t now) {   // 100 times a second
         }
       } else if (t.noReading()) m.fePrev = NAN;
     }
+    // The gear play is taken up once the rod turns, on two quarter-second averages in a row (one burst of bad readings
+    // is not the rod turning): the wait ends now. The stall check, the speed log and a seek's end check all follow it.
+    if (el <= m.grace && newWin && !t.noReading()) {
+      if (std::isnan(m.playRef)) m.playRef = m.fAng;
+      else if (!playTakenUp(m.fAng, m.playRef, PLAY_OVER_DEG)) m.playHits = 0;
+      else if (++m.playHits >= 2) { m.grace = el; m.stallT = now; m.stallRef = m.fAng; }
+    } else if (t.noReading()) m.playHits = 0;
     if (el > m.grace && now - m.spT >= 500) {           // speed, for the log (after the gear play is taken up)
       float v = fabsf(angDiff(m.fAng, m.spRef)) * 1000.0f / (now - m.spT);
       if (v < m.slowest) m.slowest = v;
@@ -309,7 +321,8 @@ inline void moveTick(Move &m, Tilter &t, uint32_t now) {   // 100 times a second
       m.spRef = m.fAng;
     } else if (el <= m.grace) { m.spT = now; m.spRef = m.fAng; }
     if (t.noReading()) m.stallT = now;            // PWM sensor passing its zero: no reading for a few degrees, not a stall
-    // Stall: no check while the gear play is taken up, then the angle has to change by stallDeg every stallMs.
+    // Stall: no check during the gear play wait (until the rod turns, or the longest the play may take), then the angle
+    // has to change by stallDeg every stallMs.
     StallVerdict sv = stallCheck(el, m.grace, now - m.stallT, s.stallMs, m.fAng, m.stallRef, s.stallDeg);
     if (sv == STALL_YES) { m.stalled = true; toSettle(m, t, nullptr); return; }
     if (sv == STALL_MOVED) { m.stallT = now; m.stallRef = m.fAng; }

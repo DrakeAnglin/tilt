@@ -13,7 +13,9 @@ actor DemoHub: ControllerTransport {
     static let hubCid = "00000000000000d0"
 
     private var started = Date()
-    private var people: [[String: Any]] = [["cid": "demo", "name": "You", "owner": 1, "me": 1, "wait": 0, "code": ""]]
+    private var people: [[String: Any]] = [["cid": "demo", "name": "You", "owner": 1, "me": 1, "wait": 0, "code": "", "all": 1]]
+    /// Someone asking to join the demo hub, so Let In can be tried.
+    func addAsk(cid: String, name: String, code: String) { people.append(["cid": cid, "name": name, "owner": 0, "me": 0, "wait": 1, "code": code]) }
 
     private func cmdPath(_ command: String) -> String { String(command.split(separator: "?").first ?? "") }
     func answer(_ command: String) -> Data {
@@ -33,10 +35,23 @@ actor DemoHub: ControllerTransport {
                    "c": [room], "homes": [], "home": 0, "new": []]
         case HubApi.keys:
             out = ["ok": 1, "keys": people]
-        case cmdPath(HubApi.approve(cid: "", true, owner: false)):
+        case cmdPath(HubApi.decline(cid: "")):
             if let i = people.firstIndex(where: { $0["cid"] as? String == q["cid"] }), people[i]["wait"] as? Int == 1 {
-                if q["ok"] == "1" { people[i]["wait"] = 0; people[i]["owner"] = q["owner"] == "1" ? 1 : 0 } else { people.remove(at: i) }
+                if q["ok"] == "1" { people[i]["wait"] = 0; people[i]["owner"] = q["owner"] == "1" ? 1 : 0; setRooms(i, q) } else { people.remove(at: i) }
             } else { out = ["ok": 0, "err": "no such phone"] }
+        case cmdPath(HubApi.access(cid: "", .all)):
+            if let i = people.firstIndex(where: { $0["cid"] as? String == q["cid"] && $0["wait"] as? Int == 0 }) {
+                if people[i]["owner"] as? Int == 1 { out = ["ok": 0, "err": "an owner can use every room"] } else { setRooms(i, q) }
+            } else { out = ["ok": 0, "err": "no such phone"] }
+        case cmdPath(HubApi.makeOwner(cid: "", true)):
+            if let i = people.firstIndex(where: { $0["cid"] as? String == q["cid"] && $0["wait"] as? Int == 0 }) {
+                people[i]["owner"] = q["on"] == "1" ? 1 : 0
+                if q["on"] == "1" { setRooms(i, ["all": "1"]) }
+            } else { out = ["ok": 0, "err": "no such phone"] }
+        case cmdPath(HubApi.join(controller: "", pub: "")):
+            out = ["ok": 0, "err": "the demo room is on this iPhone already", "why": "access"]   // the demo's one room is the demo room
+        case cmdPath(HubApi.have(controller: "", cid: "")):
+            break
         case cmdPath(HubApi.rename(to: "")):
             let n = NameRule.fit(q["name"]?.removingPercentEncoding ?? "", bytes: NameRule.phoneBytes)
             if n.isEmpty { out = ["ok": 0, "err": "a name is needed"] } else if let i = people.firstIndex(where: { $0["me"] as? Int == 1 }) { people[i]["name"] = n }
@@ -56,5 +71,12 @@ actor DemoHub: ControllerTransport {
             break                                    // everything else just succeeds
         }
         return (try? JSONSerialization.data(withJSONObject: out)) ?? Data("{\"ok\":1}".utf8)
+    }
+    /// Hub access as the hub keeps it: all, or the ids (an Owner always all).
+    private func setRooms(_ i: Int, _ q: [String: String]) {
+        let ids = (q["ids"] ?? "").split(separator: ",").map(String.init)
+        let all = q["all"] == "1" || ids.isEmpty || people[i]["owner"] as? Int == 1
+        people[i]["all"] = all ? 1 : 0
+        if all { people[i]["ids"] = nil } else { people[i]["ids"] = ids }
     }
 }

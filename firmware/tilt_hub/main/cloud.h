@@ -242,10 +242,11 @@ static bool ckSend(const char *env, Alert &a, bool unsure) {
   return false;
 }
 static bool netUp();
-// The iCloud task's own state: per environment, the failures in a row and when it may try again (ms; 0: now).
+// The iCloud task's own state: per environment, the failures in a row and its wait before the next try (uptimeMs;
+// never opened: try now).
 struct CloudRun {
   uint32_t fails[CK_NENV];
-  uint32_t nextTry[CK_NENV];
+  Deadline wait[CK_NENV];
 };
 static CloudRun cloudRun;
 static void cloudTask(void *);                   // hub.cpp: waits, then cloudPass(), for ever
@@ -258,8 +259,7 @@ static uint32_t cloudPass() {
   if (!ckKeyOk || !netUp() || time(nullptr) < 1700000000) return waitMs;   // no key, no Wi-Fi or no clock yet: wait
   bool memWait = false;
   for (int e = 0; e < CK_NENV && !memWait; e++) {
-    if (run.nextTry[e] && (int32_t)(run.nextTry[e] - ms()) > 0) continue;
-    run.nextTry[e] = 0;
+    if (run.wait[e].open(uptimeMs())) continue;
     for (;;) {                                   // this environment's waiting alerts, oldest first
       xSemaphoreTake(alertMx, portMAX_DELAY);
       int i = -1;
@@ -291,14 +291,16 @@ static uint32_t cloudPass() {
       if (ok) { ESP_LOGI(TAG, "alert %lu (%s, %s) sent to %s", (unsigned long)a.n, a.kind, a.name, CK_ENVS[e]); run.fails[e] = 0; continue; }
       run.fails[e]++;
       uint32_t back = run.fails[e] >= 6 ? 900000 : 15000u << run.fails[e];   // 30 s, 1, 2, 4, 8 min, then 15 minutes
-      run.nextTry[e] = (ms() + back) | 1;
+      run.wait[e].openFor(uptimeMs(), back);
       ESP_LOGW(TAG, "alert %lu not sent to %s yet (%s): again in %lu s", (unsigned long)a.n, CK_ENVS[e], ckLastErr, (unsigned long)(back / 1000));
       break;
     }
   }
   if (memWait) return 60000;
-  for (int e = 0; e < CK_NENV; e++)              // wake for the next environment that is backing off
-    if (run.nextTry[e]) { int32_t left = (int32_t)(run.nextTry[e] - ms()); waitMs = left < 1000 ? 1000 : (uint32_t)left < waitMs ? (uint32_t)left : waitMs; }
+  for (int e = 0; e < CK_NENV; e++) {            // wake for the next environment that is backing off
+    uint64_t left = run.wait[e].left(uptimeMs());
+    if (left) waitMs = left < 1000 ? 1000 : left < waitMs ? (uint32_t)left : waitMs;
+  }
   return waitMs;
 }
 static int alertsWaiting() {

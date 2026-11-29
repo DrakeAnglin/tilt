@@ -69,11 +69,15 @@ _Avoid_: state, position, stuck
 ### People and access
 
 **Owner**:
-A phone with full rights on a controller or the Tilt Hub. The first phone to pair is an Owner, and an Owner can make another phone an Owner, so there can be more than one. Can change settings, run Setup, make Schedules, and let in, remove or change the role of other phones.
+A phone with full rights on a controller or the Tilt Hub. The first phone to pair is an Owner, and an Owner can make another phone an Owner, so there can be more than one. Can change settings, run Setup, make Schedules, and let in, remove or change the role of other phones. An Owner of the Tilt Hub is an Owner of every controller on it.
 
 **Guest**:
-A phone an Owner let in without owner rights. Can move blinds and make or change Scenes; cannot change settings, run Setup, make Schedules or manage access.
+A phone an Owner let in without owner rights. Can move blinds and make or change Scenes; cannot change settings, run Setup, make Schedules or manage access. A Guest of the Tilt Hub is a Guest on the controllers its **Hub access** gives it.
 _Avoid_: user, member
+
+**Hub access**:
+The controllers a person let into the Tilt Hub may use: all of them (those added later too), or chosen ones. An Owner always has all. The Owner picks it at Let In and can change it later; the hub then lets the phone in on, or removes it from, each controller ([ADR 0008](docs/adr/0008-the-tilt-hub-lets-people-in.md)). The app calls a controller a room here.
+_Avoid_: permissions, invite
 
 **Matter user**:
 Someone using the blinds through Apple Home or Alexa. Never holds an app key, so is neither Owner nor Guest.
@@ -105,7 +109,7 @@ _Avoid_: pairing label (Pairing is a phone getting its key)
 A phone gaining its own secret key for one controller or for the Tilt Hub, over the app's secured channel.
 
 **Join request**:
-A phone's ask to be let in to a controller or the Tilt Hub that an Owner has not answered yet; both phones show the same 4-digit code.
+A phone's ask to be let in to a controller or the Tilt Hub that an Owner has not answered yet; both phones show the same 4-digit code. For a phone it let in, the Tilt Hub answers the phone's Join request on each controller itself, at once, with its own key: no code to compare there, because the Owner already checked the phone on the hub.
 _Avoid_: pending pairing, invite
 
 **Calibration**:
@@ -149,5 +153,9 @@ _Avoid_: charge source, charge state
 The controller sleeps between check-ins with the Tilt Hub (about once a second) to save the battery, so a command waits up to a second. Normal; the user never sees it, and a command still works.
 
 **Unreachable**:
-The controller has not answered after a timeout. The app shows it with **Last seen**; Matter and the app use the same word.
+The controller has not answered after a timeout. The app shows it with **Last seen**; Matter and the app use the same word. After the Tilt Hub comes back, a controller can stay Unreachable for up to 15 minutes (it is **Searching**).
 _Avoid_: offline, asleep (to the user)
+
+**Searching**:
+The controller has lost the Tilt Hub and looks for it less and less often (after 2 minutes, every 1, then 5, then 15 minutes at most) to save the battery; it looks at once when it wakes for its own reasons, such as a Manual move. An internal word: the user sees Unreachable.
+_Avoid_: detached, offline
