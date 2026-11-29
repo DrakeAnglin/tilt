@@ -172,8 +172,8 @@ class ControllerV3Fit(unittest.TestCase):
         self.assertEqual(len(V3.pads(c)), 4)
 
     def test_lengths(self):
-        self.assertAlmostEqual(V3.params(3)['L'], 131.8, places=1)
-        self.assertAlmostEqual(V3.params(1)['L'], 99.8, places=1)
+        self.assertAlmostEqual(V3.params(3)['L'], 137.8, places=1)
+        self.assertAlmostEqual(V3.params(1)['L'], 104.1, places=1)
         self.assertLess(V3.params(3)['L'], V2.C['L'])
 
     def test_cell_and_contacts(self):
@@ -195,7 +195,8 @@ class ControllerV3Fit(unittest.TestCase):
             f = V3.facts(V3.params(ports))
             for k in ('esp_tips_to_lid', 'contact_top_to_lid', 'jack_to_groove_channel'):
                 self.assertGreater(f[k], 0.5, k)
-            self.assertGreater(f['jack_top_to_seam'], 0.2)
+            self.assertGreater(f['jack_top_to_opening'], 0.2)
+            self.assertAlmostEqual(f['jack_sill_to_seam'], 0.15)           # floor tray and housing meet at the jacks' sills
 
     def test_fronts_are_flush(self):
         f = V3.facts(V3.params(3))['fronts_behind_wall_face']
@@ -207,15 +208,13 @@ class ControllerV3Fit(unittest.TestCase):
         self.assertGreater(f['button'], c['end_t'])                        # the button is all inside: a pin reaches it
         self.assertLessEqual(c['btn_hole_r'], 1.2)
         for web in V3.facts(c)['end_a_webs'].values():                     # solid wall between end A's openings
-            self.assertGreaterEqual(web, 3.0)
+            self.assertGreaterEqual(web, 2.5)
         self.assertGreaterEqual(V3.facts(c)['dc_plug_max_dia'], 9.5)       # room for a barrel plug's body
-        # the DC jack is on the back wall's side, away from port 1 and clear of the rod: a dia 8 plug is this far
-        # sideways from the groove's edge, and the jack is on the far side of the box's middle from jack 1
-        self.assertGreaterEqual(V3.facts(c)['dc_plug_to_groove_edge'], 6.0)
-        self.assertGreater(c['sol'][0], c['pcb_w'] / 2 + 10)
-        self.assertLess(c['rj_bx'][0], c['pcb_w'] / 2 - 10)
-        # the board is slid home into end wall A: the room for that is at end B
-        self.assertGreaterEqual(c['end_gap_b'], c['end_t'] - c['sol_in'] + 0.5 - 1e-9)
+        # end A, from the room side: port 1, the DC jack, the reset pin hole, all between the two corner posts
+        self.assertLess(c['rj_bx'][0], c['sol'][0])
+        self.assertLess(c['sol'][0], c['btn'][0])
+        self.assertGreaterEqual(c['rj_bx'][0] - c['rj_w'] / 2, c['post_in'][0] + c['post_d'] / 2)
+        self.assertLessEqual(c['btn'][0] + c['btn_frame'] / 2, c['pcb_w'] - c['post_in'][0] - c['post_d'] / 2 + 1e-9)
 
     def test_every_part_has_a_place(self):
         for ports in (1, 3):
@@ -271,8 +270,8 @@ class ControllerV3Fit(unittest.TestCase):
                    'U3 TL431', 'Q5 2N3906', 'R trip 14.3k', 'R trip 10.0k', 'R drive 2.2k', 'R drive 4.7k',
                    'R guard gate 100k', 'R bypass gate 100k', 'R hold 1M'):
             self.assertIn(nm, cs)
-            self.assertLess(cs[nm][4], c['esp_by'] + c['esp_l'])           # all before the ESP's far end: a short power path
-        self.assertAlmostEqual(c['ct_by0'], 16.3)                          # the cell starts right behind the DC jack
+            self.assertLess(cs[nm][4], c['esp_by'] + c['esp_l'] + 7.0)     # all by the ESP's far end at most: a short power path
+        self.assertAlmostEqual(c['ct_by0'], 15.5)                          # the cell starts right behind the reset button
 
     def test_layout_check_finds_a_misplaced_part(self):
         c = V3.params(3)
@@ -295,17 +294,27 @@ class ControllerV3Fit(unittest.TestCase):
     def test_jacks_and_holes(self):
         self.assertEqual(len(V3.jacks(V3.params(1))), 1)
         self.assertEqual(len(V3.jacks(V3.params(3))), 3)
-        self.assertEqual(len(V3.holes(V3.params(1))), 3)
-        self.assertEqual(len(V3.holes(V3.params(3))), 4)
-        self.assertEqual(len(set(round(y, 3) for x, y in V3.holes(V3.params(3)))), 1)     # the screws are in one line
-        self.assertAlmostEqual(V3.holes(V3.params(3))[0][1], V3.params(3)['groove_y'])    # down the middle
         self.assertEqual(len(V3.outline_pts()), 8)
         c = V3.params(3)
-        ys = sorted(y for p, y, xf, xr, s in V3.jacks(c) if s > 0)        # jacks 2 and 3: a wide wall between them
-        self.assertGreater(ys[1] - ys[0] - c['rj_w'], 10.0)
-        for hx, hy in V3.holes(c):                                         # no screw head under a foam pad
-            for px, py in V3.pads(c):
-                self.assertGreater(math.hypot(hx - px, hy - py), c['pad_d'] / 2 + 3.1)
+        ys = sorted(y for p, y, xf, xr, s in V3.jacks(c) if s > 0)        # jacks 2 and 3: solid wall between them
+        self.assertGreater(ys[1] - ys[0] - c['rj_w'], 6.0)
+
+    def test_four_corner_screws(self):
+        """One screw in each corner of the box, whatever its length, each within a pad's reach of a foam pad so the
+        pad covers the screw's middle; the posts they screw into are part of the housing's corners."""
+        for ports in (1, 3):
+            c = V3.params(ports)
+            hs = V3.holes(c)
+            self.assertEqual(len(hs), 4)
+            for hx, hy in hs:
+                self.assertLess(min(hx, c['L'] - hx), 6.0)
+                self.assertLess(min(hy - c['room_out'], c['out_hi'] - hy), 6.0)
+                self.assertLess(min(math.hypot(hx - px, hy - py) for px, py in V3.pads(c)), c['pad_d'] / 2)
+        self.assertEqual(len(V3.board_holes(V3.params(1))), 4)
+        self.assertEqual(len(V3.board_holes(V3.params(3))), 6)             # the main board's end B holes stay, empty
+        # every opening is a notch closed by the floor tray's rim: the board goes in with no slide, so no room is kept for one
+        self.assertAlmostEqual(V3.params(1)['end_gap_b'], V3.params(1)['end_gap'])
+        self.assertNotIn('pull_r', V3.params(1))                           # no finger notch in the back wall
 
     def test_tilts_into_the_rail_on_its_pads(self):
         T = _load(os.path.join(_HERE, 'Controller', 'tilt_in.py'))
@@ -400,7 +409,7 @@ class ControllerV3Board(unittest.TestCase):
             self.assertAlmostEqual(NET.FIXED['J%d' % (5 + k)][0] + 3.18, c['rj_bx'][k - 1])
         self.assertAlmostEqual(NET.FIXED['SW1'][1] - c['btn_reach'], c['btn_tip'] - px)
         self.assertAlmostEqual(NET.FIXED['BT1'][1] - NET.FIXED['BT2'][1], c['bat_l'] + c['ct_l_extra'])
-        self.assertEqual([NET.FIXED['H%d' % k][:2] for k in (1, 2, 3)], [tuple(h) for h in c['holes']])
+        self.assertEqual([NET.FIXED['H%d' % k][:2] for k in range(1, 7)], [tuple(h) for h in V3.board_holes(c)])
         self.assertAlmostEqual(NET.FIXED['J1'][1] - 9 * 2.54, c['esp_by'] + (c['esp_l'] - 9 * 2.54) / 2)   # rows centered under the ESP
 
     def test_the_outline_is_the_study_s(self):

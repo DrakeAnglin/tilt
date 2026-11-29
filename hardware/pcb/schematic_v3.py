@@ -69,7 +69,7 @@ for _n in (1, 2, 3):
     _r, _c = 20 + 10 * (_n - 1), 10 + 10 * (_n - 1)
     GROUPS.append(('Port %d' % _n, [P[_n]['jack'], P[_n]['fuse'], P[_n]['switch']] + ['R%d' % (_r + k) for k in range(6)]
                    + ['C%d' % (_c + k) for k in range(5)], (40, 195 + 32 * (_n - 1)), (24, 0)))
-GROUPS.append(('Screw holes; wire links to the end section', ['H1', 'H2', 'H3', 'H4', 'W1', 'W2'], (330, 105), (14, 0)))
+GROUPS.append(('Screw holes; wire links to the end section', ['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'W1', 'W2'], (330, 105), (14, 0)))
 
 
 def main():

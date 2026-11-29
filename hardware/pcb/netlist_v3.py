@@ -159,8 +159,8 @@ for _n in (1, 2, 3):
     _add('C%d' % (_c + 4), '100nF', 'C', {1: p + 'EN', 2: 'GND'}, 'P%d C EN 100n' % _n, 'static')
 _add('W1', 'wire link (3 blinds only)', 'LINK', {1: 'VBAT', 2: 'VBAT_T'}, STUDY.LINKS[0], 'battery line to the end section: leave out for one blind')
 _add('W2', 'wire link (3 blinds only)', 'LINK', {1: '+3V3', 2: '+3V3_T'}, STUDY.LINKS[1], '3.3 V to the end section: leave out for one blind')
-for _k in range(4):
-    _add('H%d' % (_k + 1), 'M3', 'HOLE', {}, note='screw hole' if _k < 3 else 'screw hole, end section')
+for _k in range(6):
+    _add('H%d' % (_k + 1), 'M3', 'HOLE', {}, note='corner screw hole' if _k < 4 else 'corner screw hole, end section')
 
 BY_REF = {p['ref']: p for p in PARTS}
 
@@ -189,7 +189,7 @@ FIXED = {
     'BT2': (_cell_x, C['ct_by0'], 0), 'BT1': (_cell_x, C['ct_by0'] + C['ct_span'], 180),
     'J6': _jack(1), 'J7': _jack(2), 'J8': _jack(3),
 }
-for _k, (_hx, _hy) in enumerate(list(C['holes']) + [C['hole_tab']]):
+for _k, (_hx, _hy) in enumerate(STUDY.board_holes(C)):
     FIXED['H%d' % (_k + 1)] = (_hx, _hy, 0)
 
 # Small parts: the middle of the study's footprint. Turn: degrees added to the part's lying direction, to bring the
