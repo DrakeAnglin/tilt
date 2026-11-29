@@ -8,10 +8,11 @@
 #include "hub_store.h"                           // ctrls, MAX_CTRL, KEY_IN, otaFor, ms
 #include "hub_matter.h"                          // matterUp, inHome, matterChip
 #include "hub_care.h"                            // newOnes, threadChip
+#include "deadline.h"                            // Deadline: the light test (blinds_matter/main)
 static bool netUp();                             // hub_api.h
 static void rgbSet(uint8_t r, uint8_t g, uint8_t b);   // lights.h
 
-static volatile uint32_t lightTestUntil = 0;     // millis: /api/light sets the lights until then (statusPass waits)
+static Deadline lightTest;                       // /api/light sets the lights while open (statusPass waits)
 
 // ---- the status light (docs: firmware/tilt_hub/README.md, the app's hub page). Off when all is well; bright and
 // plain when something needs a look. The most urgent one shows:
@@ -65,10 +66,7 @@ static uint32_t statusWant(int tick) {
 static void statusPass() {
   StatusSeen &s = statusSeen;
   int tick = s.tick++;
-  if (lightTestUntil) {                          // the owner's light test (/api/light); 0: none (so no false "on" after 25 days)
-    if ((int32_t)(lightTestUntil - ms()) > 0) { s.shown = 0xFFFFFFFF; return; }
-    lightTestUntil = 0;
-  }
+  if (lightTest.open(uptimeMs())) { s.shown = 0xFFFFFFFF; return; }   // the owner's light test (/api/light); after it the color goes out again
   if (tick % 10 == 0) {                          // once a second: Thread, Wi-Fi and Matter
     s.role = threadChip().look().role;
     s.wifi = netUp();

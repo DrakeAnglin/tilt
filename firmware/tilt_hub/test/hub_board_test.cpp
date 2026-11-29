@@ -382,8 +382,8 @@ static void hubStartValues() {
   topicAsk = TopicAsk{};
   stage = nullptr; stageSize = 0; stageDelta = false;
   pieceBytes = 480; piecesInFlight = 6;
-  memset(uploadUntil, 0, sizeof uploadUntil);
-  hubUpdUntil = 0;
+  for (auto &u : upload) u.close();
+  hubUpdate.close();
   otaSeen = OtaSeen();
   careSeen = CareSeen();
   memset(newOnes, 0, sizeof newOnes);
@@ -406,7 +406,7 @@ static void hubStartValues() {
   fakeMatter = FakeMatter();
   hubhost::setIp("10.0.0.5");
   colors.clear();
-  lightTestUntil = 0;
+  lightTest.close();
   resetHeld = 0;
   windowSeen = addingSeen = false;
   statusSeen = StatusSeen();
@@ -1810,6 +1810,19 @@ static void testCare() {
   ctrls[0].seen = 0;
   care();
   CHECK(ctrlCalls == 0, "not heard in the last minute: not asked");
+
+  // Long uptime (issue #311): an ask 2^32 ms + 1 s ago is not "just asked". The old 32-bit time (ms | 1) read it so.
+  cloudFirstStart();
+  ctrlAt(0, "a0b1c2d3e4f5", "Den");
+  host::advanceMs(100000);
+  ctrls[0].seen = ms();
+  ctrlAnswer = "not json";
+  care();
+  CHECK(ctrlCalls == 1, "no topic: asked once");
+  host::advanceMs((1LL << 32) + 1000);
+  ctrls[0].seen = ms();
+  care();
+  CHECK(ctrlCalls == 2, "2^32 ms + 1 s later the controller checks in: asked again at once");
 }
 
 static void testUpdates() {
@@ -2689,7 +2702,7 @@ static httpd_req_t requestOf(const std::string &body, const std::string &query =
 static bool tasksNamed(const char *name) { for (auto &t : host::tasks()) if (t.name == name) return true; return false; }
 static std::string spareHas(size_t n) { std::vector<uint8_t> &b = hubhost::spare().bytes; return b.size() < n ? "" : std::string(b.begin(), b.begin() + n); }
 static int beginsSent(const FakeCtl &f) { int n = 0; for (auto &g : f.got) n += g[0] == 'B'; return n; }
-static void allowUpload(int c) { uploadUntil[c] = (ms() + 300000) | 1; }   // as hub_api.h's sealed /api/upload does
+static void allowUpload(int c) { upload[c].openFor(uptimeMs(), 300000); }   // as hub_api.h's sealed /api/upload does
 // Controller c on the link, running 2.2.0, ready for an update from the hub.
 static FakeCtl &updatable(int c, const char *fw = "2.2.0") {
   FakeCtl &f = onLink(c, "a0b1c2d3e4f5");
@@ -2724,7 +2737,7 @@ static void testUploadAllowed() {
   hubTrial = true;
   r = requestOf(file);
   hUpload(&r, 1);
-  CHECK(r.status == "409 Conflict" && r.sent.find("trying its own new firmware") != std::string::npos && hubhost::spare().writes == 0 && uploadUntil[1], "the hub on trial: 409, the spare slot untouched, the allowance kept");
+  CHECK(r.status == "409 Conflict" && r.sent.find("trying its own new firmware") != std::string::npos && hubhost::spare().writes == 0 && upload[1].open(uptimeMs()), "the hub on trial: 409, the spare slot untouched, the allowance kept");
   hubTrial = false;
   const esp_partition_t *keep = stage;
   stage = nullptr;
@@ -2752,7 +2765,7 @@ static void testUploadAllowed() {
   CHECK(hUpload(&r, 1) == ESP_OK && r.status == "200 OK" && r.sent == "{\"ok\":1,\"hub\":1}" && r.type == "application/json", "allowed: stored, checked, 200");
   CHECK(spareHas(file.size()) == file && stageSize == file.size() && !stageDelta, "the file in the spare slot as it came (two \"try again\" reads on the way)");
   CHECK(hubhost::spare().erases == 1 && pieceBytes == 1200 && piecesInFlight == 1, "one erase; the piece size and pieces in flight from the query, kept in their ranges");
-  CHECK(uploadUntil[1] == 0 && otaFor == 1 && tasksNamed("ota") && ctrls[1].otaSt == OTA_SENDING && ctrls[1].otaPct == 0, "the allowance used up; the update task started for it");
+  CHECK(!upload[1].open(uptimeMs()) && otaFor == 1 && tasksNamed("ota") && ctrls[1].otaSt == OTA_SENDING && ctrls[1].otaPct == 0, "the allowance used up; the update task started for it");
   CHECK(host::lastLog().find("firmware stored") != std::string::npos, "logged");
   otaFor = -1;
   int writes = hubhost::spare().writes;
@@ -2773,7 +2786,7 @@ static void testUploadAllowed() {
   // The hub's own update coming in: the spare slot is its, nothing else may write it meanwhile.
   testKeyOwn();
   std::string hub = ownFile("tilt_hub", "0.3.9", 120000);
-  hubUpdUntil = (ms() + 300000) | 1;
+  hubUpdate.openFor(uptimeMs(), 300000);
   allowUpload(1);
   httpd_req_t h = requestOf(hub);
   httpd_req_t during = requestOf(file);
@@ -2947,12 +2960,12 @@ static void testHubUpdate() {
   httpd_req_t r = requestOf(file);
   hHubUpdate(&r);
   CHECK(r.status == "403 Forbidden" && r.sent.find("has to allow this update first") != std::string::npos && hubhost::spare().writes == 0, "no allowance: 403, nothing written");
-  hubUpdUntil = (ms() + 300000) | 1;
+  hubUpdate.openFor(uptimeMs(), 300000);
   host::advanceMs(300002);
   r = requestOf(file);
   hHubUpdate(&r);
   CHECK(r.status == "403 Forbidden", "an allowance more than 5 minutes old: 403");
-  hubUpdUntil = (ms() + 300000) | 1;
+  hubUpdate.openFor(uptimeMs(), 300000);
   hubTrial = true;
   r = requestOf(file);
   hHubUpdate(&r);
@@ -2972,12 +2985,12 @@ static void testHubUpdate() {
   hHubUpdate(&r);
   CHECK(r.status == "400 Bad Request", "no spare slot: 400");
   stage = keep;
-  CHECK(hubUpdUntil != 0 && hubhost::spare().writes == 0, "refused before reading: the allowance kept, nothing written");
+  CHECK(hubUpdate.open(uptimeMs()) && hubhost::spare().writes == 0, "refused before reading: the allowance kept, nothing written");
 
   r = requestOf(file);
   r.timeouts = 1;
   CHECK(hHubUpdate(&r) == ESP_OK && r.status == "200 OK" && r.sent == "{\"ok\":1,\"fw\":\"0.3.9\"}" && r.type == "application/json", "a good file: 200 with its version");
-  CHECK(spareHas(file.size()) == file && host::slots().bootOther && tasksNamed("restart") && otaFor == -1 && hubUpdUntil == 0, "in the spare slot, set to start next, a restart on the way; the allowance used up");
+  CHECK(spareHas(file.size()) == file && host::slots().bootOther && tasksNamed("restart") && otaFor == -1 && !hubUpdate.open(uptimeMs()), "in the spare slot, set to start next, a restart on the way; the allowance used up");
   CHECK(host::lastLog().find("hub firmware 0.3.9 accepted") != std::string::npos, "logged");
   r = requestOf(file);
   hHubUpdate(&r);
@@ -2996,7 +3009,7 @@ static void testHubUpdate() {
     updateStart();
     testKeyOwn();
     host::slots().bootOther = false;
-    hubUpdUntil = (ms() + 300000) | 1;
+    hubUpdate.openFor(uptimeMs(), 300000);
     r = requestOf(b.file);
     hHubUpdate(&r);
     CHECK(r.status == b.status && r.sent.find(b.why) != std::string::npos && !host::slots().bootOther && !tasksNamed("restart") && otaFor == -1, b.what);
@@ -3005,12 +3018,12 @@ static void testHubUpdate() {
   testKeyOwn();
   host::slots().bootOther = false;
   host::slots().refuseSwitch = true;
-  hubUpdUntil = (ms() + 300000) | 1;
+  hubUpdate.openFor(uptimeMs(), 300000);
   r = requestOf(file);
   hHubUpdate(&r);
   CHECK(r.status == "500 Internal Server Error" && !tasksNamed("restart"), "the switch to it refused: 500, no restart");
   host::slots().refuseSwitch = false;
-  hubUpdUntil = (ms() + 300000) | 1;
+  hubUpdate.openFor(uptimeMs(), 300000);
   r = requestOf(file.substr(0, 50000));
   r.content_len = file.size();
   CHECK(hHubUpdate(&r) == ESP_FAIL && otaFor == -1 && !tasksNamed("restart"), "the connection closes halfway: ESP_FAIL, the spare slot free again");
@@ -3023,11 +3036,11 @@ static void testCloudBusy() {
   otaFor = 2;
   CHECK(cloudBusy(), "a controller being updated: busy");
   otaFor = -1;
-  hubUpdUntil = (ms() + 300000) | 1;
+  hubUpdate.openFor(uptimeMs(), 300000);
   CHECK(cloudBusy(), "the hub's own update allowed: busy for its 5 minutes");
   host::advanceMs(300001);
   CHECK(!cloudBusy(), "and not after");
-  hubUpdUntil = 0;
+  hubUpdate.close();
   allowUpload(3);
   CHECK(cloudBusy(), "a controller's upload allowed: busy");
   host::advanceMs(300001);
@@ -3568,6 +3581,75 @@ static void testPeopleList(const std::string &wireDir) {
   CHECK(firstDiffering(fix, list).empty(), ("/api/keys: the same as wire/keys.json " + firstDiffering(fix, list)).c_str());
 }
 
+// Long uptime (issue #311): an allowance nobody used stays closed 2^31 ms and 2^32 ms after it ran out, and keeps
+// cloudBusy false. The old 32-bit end with a signed compare read it as open again (the owner gate passed).
+static void testAllowanceLongUptime() {
+  const int64_t B31 = 1LL << 31, B32 = 1LL << 32;
+  SimPhone o, g;
+  ownerAndGuest(o, g);
+  updatable(1);
+  hubhost::wipeSpare();
+  testKeyOwn();
+  std::string hub = ownFile("tilt_hub", "0.3.9", 120000);
+  std::string file = fileOf("tilt-2.3.0.bin.signed");
+  httpd_req_t r;
+  CHECK(cmdOf(o, "/api/hubupdate") == "{\"ok\":1}", "an Owner allows a hub update");
+  host::advanceMs(300000 + B31);
+  r = requestOf(hub);
+  hHubUpdate(&r);
+  CHECK(r.status == "403 Forbidden" && r.sent.find("has to allow this update first") != std::string::npos && hubhost::spare().writes == 0 && !cloudBusy(),
+        "nobody uploads, 5 minutes + 2^31 ms later: 403, nothing written, not busy");
+  host::advanceMs(B32 - B31);
+  r = requestOf(hub);
+  hHubUpdate(&r);
+  CHECK(r.status == "403 Forbidden" && hubhost::spare().writes == 0 && !cloudBusy(), "and 2^32 ms after it: the same");
+
+  CHECK(cmdOf(o, "/api/upload?id=a0b1c2d3e4f5") == "{\"ok\":1}", "an Owner allows an upload for a controller");
+  host::advanceMs(300000 + B31);
+  r = requestOf(file);
+  hUpload(&r, 1);
+  CHECK(r.status == "403 Forbidden" && r.sent.find("has to allow this update first") != std::string::npos && hubhost::spare().writes == 0 && otaFor == -1 && !cloudBusy(),
+        "nobody uploads, 5 minutes + 2^31 ms later: 403, nothing written or sent, not busy");
+  host::advanceMs(B32 - B31);
+  r = requestOf(file);
+  hUpload(&r, 1);
+  CHECK(r.status == "403 Forbidden" && hubhost::spare().writes == 0 && otaFor == -1 && !cloudBusy(), "and 2^32 ms after it: the same");
+
+  // Never allowed, on a hub up 2^31 ms and then 2^32 ms.
+  updateStart();
+  updatable(1);
+  for (int64_t at : {B31, B32}) {
+    host::advanceMs(at - host::nowUs() / 1000);
+    r = requestOf(hub);
+    hHubUpdate(&r);
+    httpd_req_t u = requestOf(file);
+    hUpload(&u, 1);
+    CHECK(r.status == "403 Forbidden" && u.status == "403 Forbidden" && !cloudBusy(), "never allowed, long up: both 403, not busy");
+  }
+
+  // Still opens: for 5 minutes, one upload each.
+  ownerAndGuest(o, g);
+  updatable(1);
+  hubhost::wipeSpare();
+  testKeyOwn();
+  CHECK(cmdOf(o, "/api/hubupdate") == "{\"ok\":1}" && hubUpdate.left(uptimeMs()) == 300000, "/api/hubupdate: open for 5 minutes");
+  host::advanceMs(299999);
+  r = requestOf(hub);
+  CHECK(hHubUpdate(&r) == ESP_OK && r.status == "200 OK", "a good file 299999 ms later: taken");
+  r = requestOf(hub);
+  hHubUpdate(&r);
+  CHECK(r.status == "403 Forbidden", "one more right after: 403 (one per allowance)");
+  testKeyFiles();
+  CHECK(cmdOf(o, "/api/upload?id=a0b1c2d3e4f5") == "{\"ok\":1}" && upload[1].left(uptimeMs()) == 300000, "/api/upload: open for 5 minutes");
+  host::advanceMs(299999);
+  r = requestOf(file);
+  CHECK(hUpload(&r, 1) == ESP_OK && r.status == "200 OK", "a good file 299999 ms later: taken");
+  otaFor = -1;
+  r = requestOf(file);
+  hUpload(&r, 1);
+  CHECK(r.status == "403 Forbidden", "one more right after: 403 (one per allowance)");
+}
+
 // Every command in hubCommand, as an Owner and as a Guest.
 static void testHubCommands() {
   SimPhone o, g;
@@ -3582,12 +3664,12 @@ static void testHubCommands() {
     std::string a = cmdOf(g, c, &st);
     CHECK(st == 200 && field(a, "err") == "only the hub's owner can do that", (std::string("a Guest: ") + c + " refused").c_str());
   }
-  CHECK(!lightTestUntil && !hubUpdUntil && !uploadUntil[1] && alertsWaiting() == waiting && hubOwned(), "a Guest's refused commands: nothing done");
+  CHECK(!lightTest.open(uptimeMs()) && !hubUpdate.open(uptimeMs()) && !upload[1].open(uptimeMs()) && alertsWaiting() == waiting && hubOwned(), "a Guest's refused commands: nothing done");
   CHECK(cmdOf(g, "/api/keys").find("\"keys\":[") != std::string::npos, "a Guest may list the hub's people (hub_people.h)");
   const char *OK = "{\"ok\":1}";
 
   // the lights, by hand for a minute
-  CHECK(cmdOf(o, "/api/light?l=15&v=1") == OK && host::board().level[15] == 1 && lightTestUntil == ((ms() + 60000) | 1), "/api/light l=15 v=1: the one-color LED on, the light test for a minute");
+  CHECK(cmdOf(o, "/api/light?l=15&v=1") == OK && host::board().level[15] == 1 && lightTest.left(uptimeMs()) == 60000, "/api/light l=15 v=1: the one-color LED on, the light test for a minute");
   CHECK(cmdOf(o, "/api/light?l=15&v=0") == OK && host::board().level[15] == 0, "l=15 v=0: off");
   CHECK(cmdOf(o, "/api/light?l=8&r=255&g=16&b=1") == OK && !colors.empty() && colors.back() == 0xFF1001, "l=8: the color light set");
   CHECK(field(cmdOf(o, "/api/light?l=3"), "err") == "l=15&v=0|1 or l=8&r=&g=&b=", "another light: how to ask");
@@ -3603,8 +3685,8 @@ static void testHubCommands() {
   CHECK(mem.find("\"tasks\":{\"cloud\":4096}") != std::string::npos, "and each task's stack low point");
   // a test alert, the hub's own update, a controller's
   CHECK(cmdOf(o, "/api/testalert") == OK && alertsWaiting() == waiting + 1, "/api/testalert: an alert to the hub's owners, queued");
-  CHECK(cmdOf(o, "/api/hubupdate") == OK && hubUpdUntil == ((ms() + 300000) | 1), "/api/hubupdate: one hub update, for 5 minutes");
-  CHECK(cmdOf(o, "/api/upload?id=a0b1c2d3e4f5") == OK && uploadUntil[1] == ((ms() + 300000) | 1), "/api/upload: one upload for that controller, for 5 minutes");
+  CHECK(cmdOf(o, "/api/hubupdate") == OK && hubUpdate.left(uptimeMs()) == 300000, "/api/hubupdate: one hub update, for 5 minutes");
+  CHECK(cmdOf(o, "/api/upload?id=a0b1c2d3e4f5") == OK && upload[1].left(uptimeMs()) == 300000, "/api/upload: one upload for that controller, for 5 minutes");
   CHECK(field(cmdOf(o, "/api/upload?id=ffffffffffff"), "err") == "no such controller", "/api/upload for an unknown id: said so");
   // the codes for the home apps (hub_matter.h)
   homeManual = "1234-567-8901";
@@ -3825,9 +3907,25 @@ static void testStatusLight() {
 
   lightStart();
   lightFor(1);
-  lightTestUntil = (ms() + 1000) | 1;
-  CHECK(lightFor(10).empty() && lightTestUntil, "the owner's light test: the light left as set");
-  CHECK(lightFor(2) == std::vector<uint32_t>{0} && !lightTestUntil, "the test over: the color sent again");
+  lightTest.openFor(uptimeMs(), 1000);
+  CHECK(lightFor(10).empty(), "the owner's light test: the light left as set for its second");
+  CHECK(lightFor(2) == std::vector<uint32_t>{0}, "the test over: the color sent again");
+  // Long uptime (issue #311): 2^31 ms and 2^32 ms after a light test, and on a hub that never had one, the light is
+  // not held: a change of status shows.
+  for (int64_t later : {1LL << 31, 1LL << 32}) {
+    host::advanceMs(later);
+    addingSeen = true;
+    std::vector<uint32_t> sent = lightFor(5);
+    CHECK(std::find(sent.begin(), sent.end(), BLUE) != sent.end(), "2^31 ms or 2^32 ms after the light test: being added shows");
+    addingSeen = false;
+    lightFor(5);
+  }
+  lightStart();
+  host::advanceMs((1LL << 31) - host::nowUs() / 1000);
+  addingSeen = true;
+  std::vector<uint32_t> sent = lightFor(5);
+  CHECK(std::find(sent.begin(), sent.end(), BLUE) != sent.end(), "no light test ever, 2^31 ms up: being added shows");
+  addingSeen = false;
   matterUp = false;
   int work = (int)fm().work.size();
   lightFor(20);
@@ -3924,6 +4022,7 @@ int main(int argc, char **argv) {
   testOtaFailures();
   testHubUpdate();
   testCloudBusy();
+  testAllowanceLongUptime();
   testBackups();
   testTrial();
   testThreadAndScan();

@@ -31,8 +31,8 @@
 #include "hub_matter.h"                          // matterChip, homesJson, homeShow, homeCodeJson, shareCodeJson
 #include "hub_ctrl.h"                            // ask
 #include "hub_care.h"                            // threadChip, newOnes, backupSlot, BackupMeta
-#include "hub_update.h"                          // hUpload, hHubUpdate, uploadUntil, hubUpdUntil
-#include "hub_status.h"                          // lightTestUntil, rgbSet
+#include "hub_update.h"                          // hUpload, hHubUpdate, upload, hubUpdate
+#include "hub_status.h"                          // lightTest, rgbSet
 // ---- the app: http://<hub>/c/<id>/x...  (the same requests as to a controller on Wi-Fi)
 static std::string hubIp() {
   esp_netif_ip_info_t info = {};
@@ -233,7 +233,7 @@ static std::string hubCommand(int slot, const std::string &cmd) {
     }
   }
   if (path == "/api/light") {                    // test: which light is which on this board (lights.h). For a minute.
-    lightTestUntil = (ms() + 60000) | 1;
+    lightTest.openFor(uptimeMs(), 60000);
     std::string l = qv(q, "l");
     if (l == "15") { gpio_set_level(GPIO_NUM_15, qv(q, "v") == "1" ? 1 : 0); return "{\"ok\":1}"; }
     if (l == "8") { rgbSet(atoi(qv(q, "r").c_str()), atoi(qv(q, "g").c_str()), atoi(qv(q, "b").c_str())); return "{\"ok\":1}"; }
@@ -256,11 +256,11 @@ static std::string hubCommand(int slot, const std::string &cmd) {
     return j + "}}";
   }
   if (path == "/api/testalert") { alertRaise(htopic, "test", 9, "Tilt Hub"); return "{\"ok\":1}"; }   // a push to the hub's owners, to try the path
-  if (path == "/api/hubupdate") { hubUpdUntil = (ms() + 300000) | 1; return "{\"ok\":1}"; }   // one hub update, 5 minutes
+  if (path == "/api/hubupdate") { hubUpdate.openFor(uptimeMs(), 300000); return "{\"ok\":1}"; }   // one hub update, 5 minutes
   if (path == "/api/upload") {                   // allow one firmware upload for this controller, for 5 minutes
     xSemaphoreTake(stateMx, portMAX_DELAY);
     int c = findCtrl(qv(q, "id").c_str());
-    if (c >= 0) uploadUntil[c] = (ms() + 300000) | 1;
+    if (c >= 0) upload[c].openFor(uptimeMs(), 300000);
     xSemaphoreGive(stateMx);
     return c >= 0 ? "{\"ok\":1}" : "{\"ok\":0,\"err\":\"no such controller\"}";
   }
