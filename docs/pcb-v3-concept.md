@@ -33,7 +33,7 @@ A mock-up from the [fit study](#fit-study-the-board-in-the-box): the real board 
 | Reset | unplug the cell | a button behind a pin hole in the end wall |
 | One blind | same long board | cut the end section off: 34 mm shorter, and nothing on the board is left empty |
 | Charger or solar | cannot tell | one sense line on the jack: a steady 5 V is a charger |
-| Soldering | about 45 through-hole parts + a crimped harness | about 87 parts for three ports (about 59 for one). All have wire legs except six chips that are not made that way ([decision 1](#1-hand-soldered-with-ordinary-through-hole-parts)) |
+| Soldering | about 45 through-hole parts + a crimped harness | about 90 parts for three ports (about 60 for one). All have wire legs except six chips that are not made that way ([decision 1](#1-hand-soldered-with-ordinary-through-hole-parts)) |
 | Box | 157.4 × 51.8 × 23.0 mm | 137.8 × 51.8 × 23.0 mm, or 104.1 mm long for one blind. Same width and height; the rod groove is where the v2.2 box has it flat on the rail's floor, measured from the rail (on pads v3 keeps 1.8 mm under the rod's corners, v2.2 does not) |
 | Cost per board, 3 ports, no ESP or cell | about $21 | about $16–18 |
 
@@ -67,38 +67,30 @@ board, as on v2.2.
   charger, 1 A or more** (a 5 V adapter with that plug, or a USB-to-barrel cable on any phone charger), or one to
   six 6 V panels. The parts list will name the charger.
 - **Why that needs a few extra parts:** the chip switches off above 6.5 V, and a panel in sun with no load sits at
-  about 7 V. Three plain diodes in series (1N4001) bring a panel under 6.5 V. A 5 V charger through those diodes
-  would arrive too low, so a switch shorts the diodes whenever the jack is under about 6.1 V. The switch is a
-  transistor (half of an AO4805); a TL431 and a 2N3906 watch the jack's voltage and work it. v3 has no zener clamp:
-  it would burn the panels' whole power as heat in the box whenever the cell is full.
-  - **5 V charger:** the switch is on. The chip sees the charger's voltage less about 0.03 V and charges at
-    540 mA.
-  - **Panels:** with no load they are above 6.1 V, so the switch is off, the chip sees about 1.6 V less and
-    starts. Charging pulls one to four panels under 6.1 V; the switch closes, and the chip holds them near 4.3 V
-    and takes what current they give. Five or six panels in full sun stay above 6.1 V. They then charge
-    through the diodes: simulated at 0.37 A for six panels, with 0.96 W of heat in the three diodes.
-  - **Cell full:** the panels rest at their open voltage. The board draws about 2 mA from them.
-- **A wrong charger: safe at 12 to 24 V, not yet at 9 V.** Simulated (below): with 12 or 24 V in the jack the chip
-  sees more than 6.5 V and stays off (it survives 30 V), with 0.04 to 0.16 W of heat in resistors. A plug wired
+  7 V or more. So between the jack and the chip is a transistor (half of an AO4805) that does three things:
+  - **5 V charger:** fully on. The chip sees the charger's voltage less 0.02 V and charges at 540 mA.
+  - **Panels:** it holds the chip's side at 5.9 V whatever the panels' voltage. One to four panels are pulled down
+    to 4.4 V by the chip, which takes all they give. Five or six in full sun give more than the chip takes; they
+    sit near 6.8 V and the transistor drops the difference (0.5 W, or 0.9 W when cold).
+  - **Above 8.3 V at the jack:** off. Nothing reaches the chip.
+  A TL431 watches the chip's side (5.9 V), a second TL431 the jack's side (8.3 V); either one turns the transistor
+  off through a 2N3906. The transistor's gate moves slowly (a 1 µF capacitor), so it starts off and comes on over
+  about a tenth of a second, and the 5.9 V is steady. v3 has no zener clamp and no series diodes.
+- **A wrong charger does no harm.** 9, 12 or 24 V: the transistor stays off, with under 0.1 W of heat. A plug wired
   backwards (center negative) is blocked by the AO4805's other transistor: no current at 5, 12 or 24 V.
-  **With 9 V the circuit as drawn does charge, through the three diodes, and they make about 1.5 W of heat.** That
-  is a defect found by the simulation; the input circuit is being reworked for it before any board is ordered.
+  **One gap:** a charger of 6.5 to 8.3 V does charge, and the transistor then takes the difference as heat: 0.3 W
+  at 6.5 V, 0.8 W at 7.5 V, 1.1 W at 8 V. That is inside its rating, but warm. The cut-off cannot be lower: a cold
+  panel with no load reaches 7.9 V and must not be shut out.
 - **The amps on a charger's label do not matter.** The board takes about 0.55 A. A weaker charger charges slower:
   the chip backs off when its input sags to 4.3 V.
 - **A long, thin charger cable** can lose 0.1 to 0.2 V. The chip then lowers its current earlier near the end of a
   charge. The cell still fills.
 - **Simulated, not yet built.** `hardware/pcb/sim_v3_input.py` runs this circuit in the ngspice that ships with
-  KiCad: 15 cases (a 5 V charger at 4.75, 5.00 and 5.25 V; one to six panels; a cold panel; weak light; 9, 12 and
-  24 V; a backwards plug at 5, 12 and 24 V), each at three corners of the parts' tolerances. 39 of 45 runs meet
-  their requirement. What it shows:
-  - **5 V charger:** 0.54 A at every corner, with the chip at 4.6 to 5.1 V and 0.02 W of heat.
-  - **One to four panels in full sun:** the chip takes all they give (0.13 to 0.53 A) with the switch on and no
-    heat to speak of. Weak light (a tenth of full sun): still charging.
-  - **Six panels in full sun:** only 0.37 A, less than four panels give, with 0.96 W in the diodes. Cold (7.9 V
-    open): 0.54 A with 1.46 W. More panels than four gain nothing in full sun with this circuit.
-  - **9 V charger:** charges at 0.54 A with 1.46 W of heat. A defect.
-  - One of the 45 runs did not finish (six cold panels, typical parts): the simulator could not step through the
-    switch-over. To be looked at with the rework.
+  KiCad: 20 cases (a 5 V charger at 4.75, 5.00 and 5.25 V; one to six panels, warm and cold; weak and dim light;
+  6.5, 7.5, 8, 9, 12 and 24 V; a backwards plug at 5, 12 and 24 V), each at three corners of the parts'
+  tolerances. **All 60 runs meet their requirement**, and in every one the chip's input is steady (no swing).
+  The first version of this circuit (a switch across three diodes) failed two of them, which is why it changed:
+  a 9 V charger charged with 1.5 W of heat, and six panels gave less than four.
   The chips are modeled from their datasheet numbers, not from makers' SPICE models, so this proves the circuit's
   logic and margins, not the real parts' curves. The bench test ([open items](#open-items-before-the-layout))
   stays, as the check of the simulation, not in place of it.
@@ -167,6 +159,12 @@ lies on v2.2, between a fixed contact (+) and a spring contact (−) soldered to
   board side of it. A backwards cell is shorted through the diode, and the fuse or the cell's own protection opens.
   The chips see about −0.6 to −0.9 V for a moment instead of −4 V. That is still past their −0.3 V rating, and the
   4 A fuse is slow, so this leans on the cell's own protection and has to pass a bench test before it is trusted.
+  **Simulated (`hardware/pcb/sim_v3_rest.py`): the line goes to −1.3 V at about 29 A** until the cell's protection
+  opens. That is worse than the estimate above and is an open fault of this design
+  ([#327](https://github.com/DrakeAnglin/tilt/issues/327)). A blocking transistor in the cell's line was tried in the
+  simulator and fails two ways (it costs too much voltage at a low cell, and with a charger plugged in it turns on
+  against a backwards cell). A printed gate in front of the + contact, so a flat end cannot touch it, is the next
+  thing to try.
 - A thin printed gate in front of the + contact, which a button top passes and a flat end does not, may still be
   possible. It is tried with the sample parts, as an extra.
 - **A cell with a lead** (about 66 mm) lies in the same notch and plugs into a 2-pin JST-XH header on the same
@@ -218,10 +216,41 @@ joined to the board by a 19 mm neck with a printed **cut line**.
   flashing mode with the BOOT button: unplug the charger first.
 - GPIO8 also carries one of the SuperMini's lights. Whether it still reads cleanly is part of the first bench test.
 - GPIO15 is free again (rev 5 used it to sense USB).
-### 9. No low-light harvester
-A window with no direct sun gives about 1 mA per panel, which no linear charger can use. A harvester chip costs $5–6
-and brings in about 5 mAh a day per panel. Left out.
+### 9. Solar in weak light: how many panels
+The panels are what keeps a blind running, and most windows do not put them in direct sun all day.
 
+- **Charging starts at about 1.2 mA from the panels** (simulated). The charger chip itself takes up to 1 mA and the
+  board's own parts 0.2 mA; every milliamp above that reaches the cell. Panels in parallel add their currents, and
+  the 1.2 mA is paid once, however many there are.
+- **What the board needs:** about 15 to 22 mAh a day once the firmware sleeps properly (0.5 mA idle plus the day's
+  moves). At today's measured drain (25 to 30 mA, [#6](https://github.com/DrakeAnglin/tilt/issues/6)) it is 600 to
+  700 mAh a day, which only hours of direct sun on several panels can give.
+
+| Light at the panels | One panel gives | Into the cell per day: 1 panel | 2 | 4 | 6 |
+|---|---|---|---|---|---|
+| Direct sun through the glass, 2 hours | 13 to 100 mA | 24 to 198 mAh | 50 to 398 | 100 to 798 | 155 to 1080 |
+| Bright window, no direct sun, 8 hours | 6 to 13 mA | 38 to 94 | 86 to 198 | 182 to 406 | 278 to 614 |
+| North window, clear day, 8 hours | 0.3 to 5 mA | 0 to 30 | 0 to 70 | 0 to 150 | 5 to 230 |
+| Overcast, at the window, 8 hours | 1 to 2 mA at most | 0 to 6 | 6 to 22 | 22 to 54 | 38 to 86 |
+
+These are estimates: the light levels are published figures for windows (they differ a lot between sources), and
+a panel's current is taken as following the light. Six panels in direct sun are held to the chip's 540 mA.
+
+- **What to fit, once the firmware sleeps:** one panel where it gets an hour or more of direct sun or sits in a
+  bright window; two for margin. Four at a north window. Six at a north window in a dull climate, and expect to
+  top up by cable in the darkest months.
+- **Measure, do not guess:** hold a multimeter set to milliamps across one panel at the window at midday. Take
+  1.2 mA off the total for all panels, multiply by the hours of that light, and compare with the 15 to 22 mAh.
+- **The panel must also hold 4.4 V.** A 6 V panel (12 cells) does down to roughly 1 to 2 % of full sun. Below
+  that it gives nothing, whatever its current. This is an estimate from published cell data, not measured.
+- **What the board does to keep the power coming:** it takes only 0.2 mA for itself; a 100 kΩ resistor lets the
+  chip's input fall to zero in the dark, which resets the chip's safety timer every night (in weak light the timer
+  runs for 20 hours); in weak light the cell is held near 4.1 V, not 4.2 V, because the chip calls the charge done
+  under 54 mA.
+- **Not known:** at power-up the chip runs a short test at 100 mA. Whether it gets through that on a few
+  milliamps is not in its datasheet. It is part of the charger bench test.
+- **A harvester chip** would start from a tenth of a milliamp and is the real answer for a dim window. It costs
+  $5 to $6 and comes only in a leadless package, so it is not on this board.
 ### 10. No capacitor for the tilter on this board
 A capacitor only helps a motor driver if it sits next to the driver, and the driver is at the other end of the cord.
 The controller carries the reservoir for motor starts: the 470 µF on battery +.
@@ -229,15 +258,15 @@ The controller carries the reservoir for motor starts: the 470 µF on battery +.
 ## The circuit
 
 ```
-DC jack ── guard ──┬── switch (on under 6.1 V) ──┬─► IN  BQ21040  OUT ── BAT ──┬── 1 M / 1 M ─► GPIO3
- (5 V charger      │                             │        │   │                ├── 4 A fuse ── cell + contact / JST-XH
-  or panels)       └── ►|─►|─►| (3 × 1N4001) ────┘        │   └ 10 k sensor    │                      (cell −: GND)
-       (sense→GPIO0)                        status→GPIO8 ─┘     by the cell    ├── 1N5822 to GND (backwards-cell diode), 470 µF
-                                                + light                        ├── RT9080 3.3 V ─► ESP 3V3 pin, sensor switches ×3
-                                                                               │        ▲ reset button holds it off
-                                                                               └── 1.1 A fuse ×3 ─► RJ12 pin 1
-guard and switch: the two P-channel FETs of one AO4805. A TL431 with 14.3 k / 10.0 k and a 2N3906 turn the switch off
-  above 6.1 V at the jack (5.92 to 6.26 V over tolerance and temperature).
+DC jack ── guard ── pass FET ──► IN  BQ21040  OUT ── BAT ──┬── 1 M / 1 M ─► GPIO3
+ (5 V charger       (on at 5 V; holds 5.9 V   │   │              ├── 4 A fuse ── cell + contact / JST-XH
+  or panels)         for panels; off above    │   └ 10 k sensor  │                      (cell −: GND)
+       (sense→GPIO0)  8.3 V at the jack)      │     by the cell  ├── 1N5822 to GND (backwards-cell diode), 470 µF
+                                 status→GPIO8 ┘                  ├── RT9080 3.3 V ─► ESP 3V3 pin, sensor switches ×3
+                                     + light                     │        ▲ reset button holds it off
+                                                                 └── 1.1 A fuse ×3 ─► RJ12 pin 1
+guard and pass FET: the two P-channel FETs of one AO4805. Two TL431s on one node, with a 2N3906, work the pass FET's
+  gate: one holds the charger's side at 5.91 V (41.2 k / 30.1 k), one turns it off above 8.28 V at the jack (69.8 k / 30.1 k).
 RJ12 (unchanged): 1 battery +, 2 IN1, 3 GND, 4 angle, 5 EN, 6 IN2
   IN1, IN2: ESP pin ─ 220 Ω ─ jack      angle: jack ─ 1 k ─ ESP pin, 100 nF
   EN: 3.3 V ─ AO3401A (ESP pin low = on, slowed so the 3.3 V line does not dip) ─ 6.8 Ω ─ jack
@@ -276,13 +305,12 @@ Numbers are from the datasheet named, read 2026-11-27. "Stock" parts are already
 | Cell fuse | Bourns **MF-RG400** (radial) | [mfrg.pdf](https://www.bourns.com/docs/Product-Datasheets/mfrg.pdf) | holds 4 A (2.8 A at 60 °C), 16 V; 21 to 60 mΩ (60 after a trip; the aim was 50); 9.9 × 3.0 × 12.8 mm. The 3 A one (MF-RG300) is up to 98 mΩ, which would cost the 3.3 V line too much at a low cell |
 | Backwards-cell diode | **1N5822** (3 A Schottky) | onsemi 1N5820 series | to read at the schematic: surge rating |
 | Input switches | Alpha & Omega **AO4805** (SOIC-8, two P-channel FETs) | [AO4805](https://www.aosmd.com/res/data_sheets/AO4805.pdf) | 30 V; gate ±25 V; 29 mΩ at 4.5 V drive (the sheet does not say whether that is typical or the most) |
-| Input comparator | TI **TL431BILP** (TO-92, 0.5 %) | [tl431.pdf](https://www.ti.com/lit/ds/symlink/tl431.pdf) | with 14.3 k / 10.0 k (1 %) it trips at 6.09 V: 5.92 to 6.26 V over tolerance and temperature |
+| Input regulator and cut-off ×2 | TI **TL431BILP** (TO-92, 0.5 %) | [tl431.pdf](https://www.ti.com/lit/ds/symlink/tl431.pdf) | one holds 5.91 V with 41.2 k / 30.1 k (1 %), one cuts off at 8.28 V with 69.8 k / 30.1 k |
 | Its transistor | **2N3906** (TO-92) | [onsemi](https://www.onsemi.com/pdf/datasheet/2n3906-d.pdf) | any small PNP |
 | Guard's gate zener | 12 V, **1N5242B** or BZX79-C12 | to read at the schematic | keeps the guard's gate inside ±25 V with 24 V in the jack |
 | DC jack | Same Sky (CUI) **PJ-007** | [pj-007.pdf](https://www.sameskydevices.com/product/resource/pj-007.pdf) | for a 3.5 × 1.35 mm plug; through-hole; 7.4 mm high; 24 V, 3.5 A |
 | Reset button | C&K **PTS645VL39-2 LFS** | [datasheet](https://www.farnell.com/datasheets/3762905.pdf) | right-angle, through-hole; its tip is 3.85 mm in front of its legs and 4.05 mm above the board |
 | Temperature sensor | Vishay **NTCLE100E3103JB0** (10 k) | [ntcle100.pdf](https://www.vishay.com/docs/29049/ntcle100.pdf) | B 3977; with 1.0 kΩ in series, charging is allowed from about 5 to 43 °C (worked out from the charger's thresholds) |
-| Input diodes ×3 | **1N4001** | [onsemi](https://www.onsemi.com/pdf/datasheet/1n4001-d.pdf) | 1.1 V at most at 1 A; low leakage; their drop at 1 mA (about 0.5 V each) is an estimate |
 | ESP32-C6 chip | Espressif | [datasheet](https://documentation.espressif.com/esp32-c6_datasheet_en.html) | 3.0–3.6 V supply; start-up pins; transmit peaks up to about 315 mA |
 | ESP32-C6 SuperMini board | no maker's datasheet | bench-measured | pin order as on v2.2 |
 | RJ12 jack | Amphenol **87180-066LF** | stock | as v2.2 |
@@ -324,13 +352,16 @@ board with US duty, which is why rev 4 was dropped.
    the cell, the sensor switched by an AO3401A with 6.8 Ω: stall a motor, start three together. The ESP must not
    restart, and the sensor must read. Measure the sensor's supply at the tilter.
 4. **Bench test: the charger and its one-jack input.** One BQ21040 on a breakout with the input parts in front of
-   it. The input circuit is on paper only, so this test decides it:
+   it. The simulation says what to expect; this test checks the simulation against the real parts:
    - a 5 V charger (and one at 4.75 V through a long cable): about 540 mA;
-   - one panel, three and six panels in sun: charging starts by itself, and how much current each gives;
-   - the panels' voltage with no load, cold (if it stays at or under 7.4 V, two diodes are enough);
+   - one panel, three and six panels in sun: charging starts by itself; the chip's side sits at 5.9 V with six;
+   - one panel in a dim window: the smallest current that still charges (the simulation says 1.2 mA), and whether
+     the chip gets through its 100 mA start-up test on a few milliamps;
+   - the panels' voltage with no load, cold (the cut-off at 8.3 V must stay above it);
    - a full cell in bright sun: nothing warm, and charging starts again after a load;
-   - 9, 12 and 24 V, and a backwards plug: nothing warm, nothing damaged, charging works again afterwards;
-   - plugging in 24 V with the cable live (ringing), and the moment charging ends (the switch must not chatter).
+   - 6.5 to 8 V: it charges, and how warm the AO4805 gets; 9, 12 and 24 V and a backwards plug: nothing warm,
+     nothing damaged, charging works again afterwards;
+   - the chip's side on a scope while a panel is covered and uncovered: steady at 5.9 V, no swinging.
 5. **Shorted EN line.** The 6.8 Ω resistor is rated 2 W (it carries about 1.6 W into a shorted cord), and the
    firmware switches a port off within a second when no sensor answers, and leaves it off after a restart during
    switch-on. Bench: short pin 5 to ground; the ESP stays up and the port is reported.
@@ -400,8 +431,8 @@ It is not a print file yet.
 | Check, both lengths | Result |
 |---|---|
 | Box | 137.8 mm (3 ports) or 104.1 mm (1 port) × 51.8 × 23.0 mm, on 2 mm pads. v2.2 is 157.4 mm long |
-| Every part has a place | 80 small parts (52 for one port) plus the connectors: none off the board, none overlapping, none too tall for the room above it |
-| Parts against each other, the floor tray and the housing | no collisions (120 bodies; 88 for one port) |
+| Every part has a place | 81 small parts (53 for one port) plus the connectors: none off the board, none overlapping, none too tall for the room above it |
+| Parts against each other, the floor tray and the housing | no collisions (121 bodies; 89 for one port) |
 | Nothing outside the box's outside shape | none |
 | Rod groove | the square rod's corners clear it by 1.8 mm with the box on its pads |
 | Tilting into the rail | goes in without spreading the rail's walls (the top bevel is 3.5 mm; v2.2 has 3.0) |

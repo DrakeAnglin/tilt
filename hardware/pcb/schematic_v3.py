@@ -35,7 +35,7 @@ SYM = {  # footprint key -> (library, symbol)
     'SOIC8': ('Tilt', 'AO4805'),
 }
 # TL431 in TO-92: 1 reference, 2 anode, 3 cathode. 2N3906's symbol is drawn from Q_PNP_EBC: 1 emitter, 2 base, 3 collector
-BY_REF = {'U3': ('Reference_Voltage', 'TL431LP'), 'Q5': ('Transistor_BJT', 'Q_PNP_EBC')}
+BY_REF = {'U3': ('Reference_Voltage', 'TL431LP'), 'U4': ('Reference_Voltage', 'TL431LP'), 'Q5': ('Transistor_BJT', 'Q_PNP_EBC')}
 FLAGS = ('GND', 'CHG_IN')                        # nets fed from a connector or the cell: tell ERC they are powered
 
 
@@ -61,7 +61,7 @@ OURS = {'AO4805': AO4805}
 P = N.PORT
 GROUPS = [  # (title, refs, (x, y) of the first, (dx, dy) between them)
     ('ESP32-C6 SuperMini (sockets)', ['J1', 'J2'], (40, 45), (45, 0)),
-    ('DC jack and its input: a 5 V charger or the panels', ['J4', 'Q4', 'R1', 'D1', 'D2', 'D3', 'D4', 'U3', 'R2', 'R3', 'Q5', 'R4', 'R5', 'R6', 'R7', 'R8', 'R13', 'R14', 'C3'], (140, 45), (15, 0)),
+    ('DC jack and its input: a 5 V charger or the panels', ['J4', 'Q4', 'R1', 'D1', 'U3', 'R2', 'R3', 'U4', 'R4', 'R5', 'Q5', 'R6', 'R7', 'R8', 'R18', 'C9', 'R19', 'R13', 'R14', 'C3'], (140, 45), (15, 0)),
     ('Charger', ['U1', 'C1', 'C2', 'R9', 'R10', 'R11', 'TH1', 'R12', 'D5'], (40, 105), (26, 0)),
     ('Cell, fuse, 3.3 V', ['BT1', 'BT2', 'J5', 'F4', 'D6', 'C5', 'R15', 'R16', 'C4', 'U2', 'C6', 'C7', 'R17', 'C8', 'SW1'], (40, 150), (24, 0)),
 ]

@@ -252,8 +252,8 @@ class ControllerV3Fit(unittest.TestCase):
         self.assertGreater(len(V3.comps(V3.params(3))), len(V3.comps(V3.params(1))))   # ports 2 and 3 left off
         names = [p[0] for p in V3.comps(V3.params(3))]
         self.assertEqual(len(names), len(set(names)))
-        self.assertEqual(len(names), 80)                                   # none dropped for want of a slot
-        self.assertEqual(len(V3.comps(V3.params(1))), 52)
+        self.assertEqual(len(names), 81)                                   # none dropped for want of a slot
+        self.assertEqual(len(V3.comps(V3.params(1))), 53)
         for must in ('R EN pull-up', 'C EN', 'Charge light'):
             self.assertIn(must, names)
         for must in ('U1 charger BQ21040', 'U2 regulator RT9080', 'R DC sense a', 'C DC sense 100n', 'F cell fuse MF-RG400', 'C 470uF',
@@ -295,9 +295,9 @@ class ControllerV3Fit(unittest.TestCase):
     def test_one_jack_input_parts_are_by_the_jack(self):
         c = V3.params(3)
         cs = {p[0]: p for p in V3.comps(c)}
-        for nm in ('Q4 input switches AO4805', 'D in 1 1N4001', 'D in 2 1N4001', 'D in 3 1N4001', 'Z guard gate 12V',
-                   'U3 TL431', 'Q5 2N3906', 'R trip 14.3k', 'R trip 10.0k', 'R drive 2.2k', 'R drive 4.7k',
-                   'R guard gate 100k', 'R bypass gate 100k', 'R hold 1M'):
+        for nm in ('Q4 input switches AO4805', 'Z guard gate 12V', 'U3 TL431 (hold 5.9 V)', 'U4 TL431 (off above 8.3 V)',
+                   'Q5 2N3906', 'R hold a', 'R hold b', 'R cut a', 'R cut b', 'R drive a', 'R drive b', 'R gate slow',
+                   'R guard gate', 'R pass gate', 'C gate slow 1u'):
             self.assertIn(nm, cs)
             self.assertLess(cs[nm][4], c['esp_by'] + c['esp_l'] + 7.0)     # all by the ESP's far end at most: a short power path
         self.assertAlmostEqual(c['ct_by0'], 15.5)                          # the cell starts right behind the reset button
@@ -384,10 +384,11 @@ class ControllerV3Board(unittest.TestCase):
         self.assertEqual(NET.BY_REF['U1']['pads'], {'1': 'TS', '2': 'VBAT', '3': 'CHG', '4': 'ISET', '5': 'GND', '6': 'CHG_IN'})
         self.assertEqual(NET.BY_REF['U2']['pads'], {'1': 'VBAT', '2': 'GND', '3': 'REG_EN', '4': '', '5': '+3V3'})
         # AO4805: 1 S2, 2 G2, 3 S1, 4 G1, 5-6 D1, 7-8 D2
-        self.assertEqual(NET.BY_REF['Q4']['pads'], {'1': 'VPROT', '2': 'BYP_G', '3': 'VPROT', '4': 'GUARD_G', '5': 'DCIN',
+        self.assertEqual(NET.BY_REF['Q4']['pads'], {'1': 'VPROT', '2': 'PASS_G', '3': 'VPROT', '4': 'GUARD_G', '5': 'DCIN',
                                                     '6': 'DCIN', '7': 'CHG_IN', '8': 'CHG_IN'})
-        self.assertEqual(NET.BY_REF['U3']['pads'], {'1': 'TRIP', '2': 'GND', '3': 'TL_K'})         # TO-92: ref, anode, cathode
-        self.assertEqual(NET.BY_REF['Q5']['pads'], {'1': 'VPROT', '2': 'Q5_B', '3': 'BYP_G'})      # emitter, base, collector
+        self.assertEqual(NET.BY_REF['U3']['pads'], {'1': 'HOLD', '2': 'GND', '3': 'TL_K'})         # TO-92: ref, anode, cathode
+        self.assertEqual(NET.BY_REF['U4']['pads'], {'1': 'CUT', '2': 'GND', '3': 'TL_K'})          # the two share a cathode node
+        self.assertEqual(NET.BY_REF['Q5']['pads'], {'1': 'VPROT', '2': 'Q5_B', '3': 'Q5_C'})       # emitter, base, collector
         for k in (1, 2, 3):
             q = NET.BY_REF['Q%d' % k]['pads']
             self.assertEqual((q['1'], q['2'], q['3']), ('P%d_GATE' % k, '+3V3' if k == 1 else '+3V3_T', 'P%d_SW' % k))
@@ -397,13 +398,19 @@ class ControllerV3Board(unittest.TestCase):
 
     def test_the_power_paths(self):
         nets = NET.nets()
-        # one jack: guard, then the bypass switch beside three diodes in series, into the charger
+        # one jack: guard FET, then a pass FET that holds the charger's side at 5.9 V and is off above 8.3 V at the jack
         self.assertEqual(NET.BY_REF['J4']['pads'], {'1': 'DCIN', '2': 'GND', '3': 'GND'})
-        self.assertEqual([(NET.BY_REF[d]['pads']['2'], NET.BY_REF[d]['pads']['1']) for d in ('D2', 'D3', 'D4')],
-                         [('VPROT', 'DIN_A'), ('DIN_A', 'DIN_B'), ('DIN_B', 'CHG_IN')])
         self.assertEqual(NET.BY_REF['D1']['pads'], {'1': 'VPROT', '2': 'GUARD_G'})     # zener: cathode to the source
-        self.assertEqual((NET.BY_REF['R2']['value'], NET.BY_REF['R3']['value']), ('14.3k 1%', '10.0k 1%'))
-        self.assertAlmostEqual(2.495 * (1 + 14.3 / 10.0), 6.06, places=2)             # the trip point, V
+        hold = [float(NET.BY_REF[r]['value'].split('k')[0]) for r in ('R2', 'R3')]
+        cut = [float(NET.BY_REF[r]['value'].split('k')[0]) for r in ('R4', 'R5')]
+        self.assertAlmostEqual(2.495 * (1 + hold[0] / hold[1]), 5.91, places=2)        # under the charger chip's 6.45 V
+        self.assertAlmostEqual(2.495 * (1 + cut[0] / cut[1]), 8.28, places=2)          # over a cold panel's 7.9 V, under a 9 V charger
+        self.assertEqual((NET.BY_REF['R2']['pads']['1'], NET.BY_REF['R4']['pads']['1']), ('CHG_IN', 'VPROT'))
+        self.assertFalse([p['ref'] for p in NET.PARTS if '1N4001' in p['value']])      # no series diodes left
+        # the slow gate: with 24 V at the jack the gate is left under a volt from off
+        up, down = 2.2, 100.0
+        self.assertLess(24.0 * up / (up + down), 1.0)
+        self.assertEqual(NET.BY_REF['C9']['pads'], {'1': 'PASS_G', '2': 'VPROT'})
         self.assertNotIn('VBUS', nets)                                                 # no USB-C on the board
         # the cell's line is fused and guarded; a port's battery + only through its own fuse
         self.assertEqual(NET.BY_REF['F4']['pads'], {'1': 'VBAT', '2': 'CELL+'})

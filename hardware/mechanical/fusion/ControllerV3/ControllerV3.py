@@ -221,7 +221,6 @@ SOT23 = (3.6, 4.4, 1.3)       # SOT-23, SOT-23-5 and -6 with their legs' pads (t
 PR02 = (4.2, 17.2, 3.9)       # Vishay PR02 2 W: body dia 3.9 x 10 (12 over its caps), legs 15 apart
 SOIC8 = (5.4, 7.6, 1.8)        # SOIC-8 with its legs' pads
 TO92 = (4.9, 5.6, 6.0)        # TO-92, legs in a line
-DV = (3.3, 5.6, 9.0)          # a 1N4001 standing
 DO201 = (5.8, 16.5, 5.3)      # 1N5822 lying: body dia 5.3 x 9.5, legs 12.7 apart, dia 3.2 pads
 
 
@@ -276,22 +275,21 @@ def comps(c=None):
             _p('R TS 237k', 3.7, y + 7.6 + ROW, along='x'), _p('R charge light', 8.9, y + 7.6 + ROW, along='x')]
     # the rest of the room between the sockets is left for the tracks from the ESP's pins
     out.append(_p('C EN', 3.7, y + 7.6 + 2 * ROW + 0.3, CK, 'x', 'cap'))     # the regulator's on/off capacitor
-    # --- one jack for a 5 V charger or the panels (docs/pcb-v3-concept.md, "One jack"). End A, from the room side:
+    # --- one jack for a 5 V charger or the panels (docs/pcb-v3-concept.md, decision 2). End A, from the room side:
     # port 1's jack, the DC jack, the reset button, all between the two corner posts. Between the two jacks stand
-    # two of the three series diodes and the guard's gate resistor; behind them the two switches in one SOIC-8; then,
-    # beside the ESP at the cell's edge (the 3 mm left beside the ESP's socket is where the tracks from its pins run),
-    # the third diode, the gate's zener, the comparator's five resistors, its transistor and the bypass gate resistor
-    out += [_p('D in 1 1N4001', 20.2, 0.6, DV, shape='stand'), _p('D in 2 1N4001', 20.2, 6.3, DV, shape='stand'),
-            _p('R guard gate 100k', 20.2, 12.0, along='x'),
-            _p('Q4 input switches AO4805', 19.0, 15.7, SOIC8, 'x', 'chip'),
-            _p('U3 TL431', 26.9, 9.7, TO92, 'x', 'box')]
-    y = 21.2
-    out += [_p('D in 3 1N4001', 21.0, y, DV, 'x', 'stand'), _p('Z guard gate 12V', 21.5, y + 3.3, along='x')]
-    y += 6.4
-    names = ['R trip 14.3k', 'R trip 10.0k', 'R drive 2.2k', 'R drive 4.7k', 'R hold 1M']
+    # the cut-off's TL431, the slow gate's capacitor, the guard's gate resistor and its zener; behind them the two
+    # FETs in one SOIC-8; the regulator's TL431 beside the DC jack; then, beside the ESP at the cell's edge (the
+    # 3 mm left beside the ESP's socket is where the tracks from its pins run), the eight resistors and the 2N3906
+    out += [_p('U4 TL431 (off above 8.3 V)', 20.2, 0.6, TO92, shape='box'),
+            _p('C gate slow 1u', 20.2, 6.3, CK, shape='cap'), _p('R guard gate', 23.4, 7.6),
+            _p('Z guard gate 12V', 20.2, 13.6, along='x'),
+            _p('Q4 input switches AO4805', 19.0, 16.8, SOIC8, 'x', 'chip'),
+            _p('U3 TL431 (hold 5.9 V)', 26.9, 9.7, TO92, 'x', 'box')]
+    y = 22.3
+    names = ['R hold a', 'R hold b', 'R cut a', 'R cut b', 'R drive a', 'R drive b', 'R gate slow']
     out += [_p(nm, 21.5, y + ROW * k, along='x') for k, nm in enumerate(names)]
     y += ROW * len(names) + 0.1
-    out += [_p('Q5 2N3906', 21.6, y, TO92, shape='box'), _p('R bypass gate 100k', 21.5, y + 5.7, along='x')]
+    out += [_p('Q5 2N3906', 21.6, y, TO92, shape='box'), _p('R pass gate', 21.5, y + 5.7, along='x')]
     # --- past the ESP: port 1's fuse standing at the room-side edge, and its power parts
     ft, fl, fh = c['fuse']
     out.append(('P1 fuse MF-R110', 0.4, 0.4 + ft, e1 + 1.0, e1 + 1.0 + fl, fh, 'box'))
@@ -303,10 +301,10 @@ def comps(c=None):
     # --- the battery line: backwards-cell diode along the cell's edge; then the header for a cell with a lead, the
     # charge light, the fuse and the 470 uF (the tall ones clear of a cable in the ESP's own USB)
     cl, ct_, ch = c['fuse_cell']
-    out += [_p('D backwards cell 1N5822', 20.9, e1 + 6.0, DO201, shape='axial'),
-            ('Temperature sensor NTC', 24.5, 26.6, e1 + 22.7, e1 + 27.3, 6.0, 'box'),  # its bead is bent over to touch the cell
+    out += [_p('D backwards cell 1N5822', 20.9, e1 + 7.0, DO201, shape='axial'),
+            ('Temperature sensor NTC', 24.5, 26.6, e1 + 23.7, e1 + 28.3, 6.0, 'box'),  # its bead is bent over to touch the cell
             ('JST-XH header', 0.6, 9.1, e1 + 18.2, e1 + 25.1, 7.0, 'box'),             # its plug stands 10 high
-            _p('Charge light', 9.4, e1 + 18.2, LED3, 'x', 'box'), _p('R bleed 10k', 9.4, e1 + 23.0, along='x'),
+            _p('Charge light', 9.4, e1 + 18.2, LED3, 'x', 'box'), _p('R bleed', 9.4, e1 + 23.0, along='x'),
             ('C 470uF', 0.5, 9.1, e1 + 26.8, e1 + 35.4, 11.5, 'radial'),
             ('F cell fuse MF-RG400', 9.3, 9.3 + ct_, e1 + 26.8, e1 + 26.8 + cl, ch, 'box'),
             # the regulator with its two capacitors and its on/off resistor, at end B's room-side corner

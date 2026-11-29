@@ -106,7 +106,10 @@ Design proposal: [docs/pcb-v3-concept.md](../../docs/pcb-v3-concept.md). Nothing
 - [schematic_v3.py](schematic_v3.py) writes [controller-v3/controller-v3.kicad_sch](controller-v3/controller-v3.kicad_sch). KiCad's ERC: 0 violations.
 - [footprints_v3.py](footprints_v3.py) writes the four footprints KiCad's libraries lack, into `controller-v3/Tilt.pretty`.
 - [sim_v3_input.py](sim_v3_input.py) simulates the one-jack input in KiCad's own ngspice: a 5 V charger, one to six
-  panels, wrong chargers and a backwards plug, at the parts' tolerance corners. It found two faults (a 9 V charger
-  charges with 1.5 W of heat; six panels give less than four), so that circuit is being reworked.
+  panels, weak light, wrong chargers and a backwards plug, at the parts' tolerance corners. 60 of 60 runs pass. (Its
+  first version found two faults in the circuit, which was reworked for them.)
+- [sim_v3_rest.py](sim_v3_rest.py) simulates the rest: the sensor's power switch, the reset button, the sense
+  dividers and a cell put in backwards. All pass but the backwards cell, which is an open fault
+  ([#327](https://github.com/DrakeAnglin/tilt/issues/327)).
 - [board_v3.py](board_v3.py) places and routes. **The copper is not finished:** the tries so far left 16 to 20 of about
   250 connections open, so no board file is checked in.
