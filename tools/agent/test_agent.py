@@ -214,6 +214,7 @@ class CleanWorktreesTest(unittest.TestCase):
         self.wts = os.path.join(self.repo, '.claude', 'worktrees')
         self.lock = os.path.join(self.tmp, 'build.lock')
         self.heads, self.search = {}, {}  # gh pr list --head <branch> / --search <sha>
+        self.numbers, self.search_fails = 100, False
         os.makedirs(self.repo)
         self.git('init', '-q', '-b', 'main')
         with open(os.path.join(self.repo, '.gitignore'), 'w') as f:
@@ -239,11 +240,14 @@ class CleanWorktreesTest(unittest.TestCase):
         return path, self.commit(name, cwd=path)
 
     def pr(self, state, head, branch=None, by_commit=None):
-        p = {'number': 100 + len(self.heads) + len(self.search), 'state': state, 'headRefOid': head}
+        """One more pull request (the newest so far); returns its number."""
+        self.numbers += 1
+        p = {'number': self.numbers, 'state': state, 'headRefOid': head}
         if branch:
-            self.heads[branch] = p
+            self.heads.setdefault(branch, []).append(p)
         if by_commit:
             self.search.setdefault(by_commit, []).append(p)
+        return p['number']
 
     def build_folder(self, path):
         b = os.path.join(path, 'firmware', 'x', 'build')
@@ -267,13 +271,15 @@ class CleanWorktreesTest(unittest.TestCase):
         os.makedirs(bin_dir, exist_ok=True)
         fake = os.path.join(bin_dir, 'gh')
         with open(fake + '.json', 'w') as f:
-            json.dump({'heads': self.heads, 'search': self.search}, f)
-        # Fake gh: prints what the script's --jq would make of "gh pr list --head <branch>" or "--search <sha>".
+            json.dump({'heads': self.heads, 'search': self.search, 'search_fails': self.search_fails}, f)
+        # Fake gh: prints what the script's --jq would make of "gh pr list --head <branch>" (every one, newest
+        # first, as GitHub answers) or "--search <sha>"; fails on --search when told to.
         with open(fake, 'w') as f:
             f.write('#!/usr/bin/env python3\nimport sys, json\nd = json.load(open(sys.argv[0] + ".json"))\na = sys.argv\n'
                     'line = lambda p: print(f"{p[\'number\']} {p[\'state\']} {p[\'headRefOid\']}")\n'
-                    'if "--head" in a:\n    p = d["heads"].get(a[a.index("--head") + 1])\n    p and line(p)\n'
-                    'elif "--search" in a:\n    [line(p) for p in d["search"].get(a[a.index("--search") + 1], [])]\n'
+                    'if "--head" in a:\n    [line(p) for p in reversed(d["heads"].get(a[a.index("--head") + 1], []))]\n'
+                    'elif "--search" in a:\n    d["search_fails"] and sys.exit("search failed")\n'
+                    '    [line(p) for p in d["search"].get(a[a.index("--search") + 1], [])]\n'
                     'else:\n    sys.exit("unexpected gh " + " ".join(a[1:]))\n')
         os.chmod(fake, 0o755)
         env = dict(os.environ, PATH=bin_dir + os.pathsep + os.environ['PATH'], TILT_BUILD_LOCK=self.lock)
@@ -333,6 +339,64 @@ class CleanWorktreesTest(unittest.TestCase):
         out = self.run_clean()
         self.assertEqual(self.left(), ['twice'], out)
         self.assertIn('worktree-twice', self.branches())
+
+    def test_an_open_pull_request_by_commit_wins_over_a_merged_one_by_branch(self):
+        path, head = self.add('again', 'b-again')
+        self.pr('MERGED', head, branch='b-again', by_commit=head)
+        n = self.pr('OPEN', head, branch='other-name', by_commit=head)
+        out = self.run_clean()
+        self.assertEqual(self.left(), ['again'], out)
+        self.assertIn('b-again', self.branches())
+        self.assertIn('keep   again: pull request #%d is OPEN' % n, out)
+
+    def test_dry_run_does_not_remove_one_with_an_open_pull_request_by_commit(self):
+        _, head = self.add('again', 'b-again')
+        self.pr('MERGED', head, branch='b-again', by_commit=head)
+        self.pr('OPEN', head, branch='other-name', by_commit=head)
+        out = self.run_clean('--dry-run')
+        self.assertNotIn('would remove again', out)
+
+    def test_an_older_open_pull_request_of_the_branch_wins_over_its_newest(self):
+        _, head = self.add('reopened', 'b-reopened')
+        self.pr('OPEN', head, branch='b-reopened')
+        self.pr('CLOSED', head, branch='b-reopened')
+        out = self.run_clean()
+        self.assertEqual(self.left(), ['reopened'], out)
+        self.assertIn('b-reopened', self.branches())
+
+    def test_only_finished_pull_requests_by_either_lookup_remove_it(self):
+        _, head = self.add('done', 'b-done')
+        self.pr('MERGED', head, branch='b-done', by_commit=head)
+        self.pr('CLOSED', head, by_commit=head)
+        out = self.run_clean()
+        self.assertEqual(self.left(), [], out)
+        self.assertNotIn('b-done', self.branches())
+
+    def test_an_open_pull_request_with_another_head_is_other_work(self):
+        _, head = self.add('done', 'b-done')
+        self.pr('MERGED', head, branch='b-done')
+        self.pr('OPEN', 'f' * 40, by_commit=head)
+        out = self.run_clean()
+        self.assertEqual(self.left(), [], out)
+
+    def test_a_live_session_with_an_open_pull_request_by_commit_keeps_its_build_folder(self):
+        path, head = self.add('live', 'b-live')
+        self.pr('MERGED', head, branch='b-live')
+        self.pr('OPEN', head, by_commit=head)
+        self.session_lock(path, os.getpid())
+        build = self.build_folder(path)
+        out = self.run_clean()
+        self.assertEqual(self.left(), ['live'], out)
+        self.assertTrue(os.path.exists(build), out)
+        self.assertNotIn('trimmed', out)
+
+    def test_a_failed_search_keeps_it_even_when_the_branch_says_merged(self):
+        _, head = self.add('done', 'b-done')
+        self.pr('MERGED', head, branch='b-done')
+        self.search_fails = True
+        out = self.run_clean()
+        self.assertEqual(self.left(), ['done'], out)
+        self.assertIn('keep   done: could not ask GitHub', out)
 
     def test_a_session_lock_with_no_pid_keeps_the_worktree(self):
         path, head = self.add('nopid', 'b-nopid')

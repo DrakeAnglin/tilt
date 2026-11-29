@@ -2,9 +2,10 @@
 # Remove the worktrees under .claude/worktrees/ whose pull request is merged or closed, and trim the rest.
 #   tools/agent/clean_worktrees.sh            remove them (and their local branches and build folders)
 #   tools/agent/clean_worktrees.sh --dry-run  only say what would go
-# The pull request is found by the worktree's branch name; with none (the app names the local branch
-# worktree-<x> while the pull request's branch is often <x>), or on a detached HEAD, by the worktree's
-# HEAD commit: the pull request whose head commit is exactly HEAD.
+# The pull request is looked up both ways: by the worktree's branch name (every one it has), and, unless
+# that found an open one, by the worktree's HEAD commit (the app names the local branch worktree-<x> while
+# the pull request's branch is often <x>; a detached HEAD has no name): pull requests whose head commit is
+# exactly HEAD. An open pull request with this head, under any branch name or base, keeps the worktree.
 # A worktree is kept when anything in it could be lost: uncommitted changes, commits that never
 # reached its pull request, or no pull request at all. A detached HEAD goes like any other worktree when
 # its commit is a finished pull request's head; a branch is deleted only when there is one.
@@ -71,16 +72,22 @@ trim() {
 }
 
 # Sets PR to "<number> <state> <head>" (empty when there is none). Fails when GitHub cannot be asked.
+# One rule: an open one wins. First every pull request of the branch (newest first); an open one decides.
+# Otherwise the search by head commit, where only one whose head is exactly HEAD counts; an open one decides.
+# Otherwise the branch's newest, else the first by head commit. A finished answer is never enough to remove
+# on when the search could not be asked.
 find_pr() {
-  PR=""
+  PR="" BYBR="" BYSHA=""
   if [ -n "$BR" ]; then
-    PR=$(gh pr list --head "$BR" --state all --limit 1 --json number,state,headRefOid --jq '.[0] // empty | "\(.number) \(.state) \(.headRefOid)"' </dev/null 2>/dev/null) || return 1
+    BYBR=$(gh pr list --head "$BR" --state all --json number,state,headRefOid --jq '.[] | "\(.number) \(.state) \(.headRefOid)"' </dev/null 2>/dev/null) || return 1
+    PR=$(printf '%s\n' "$BYBR" | awk '$2 == "OPEN" { print; exit }')
+    [ -n "$PR" ] && return 0
   fi
+  BYSHA=$(gh pr list --state all --search "$HEAD" --json number,state,headRefOid --jq '.[] | "\(.number) \(.state) \(.headRefOid)"' </dev/null 2>/dev/null) || return 1
+  BYSHA=$(printf '%s\n' "$BYSHA" | awk -v h="$HEAD" '$3 == h')
+  PR=$(printf '%s\n' "$BYSHA" | awk '$2 == "OPEN" { print; exit }')
   [ -n "$PR" ] && return 0
-  PR=$(gh pr list --state all --search "$HEAD" --json number,state,headRefOid --jq '.[] | "\(.number) \(.state) \(.headRefOid)"' </dev/null 2>/dev/null) || return 1
-  # Several with this head (closed and opened again, or a second base): an open one wins, so the worktree stays.
-  PR=$(printf '%s\n' "$PR" | awk -v h="$HEAD" '$3 == h { if ($2 == "OPEN") { print; found = 1; exit } if (first == "") first = $0 }
-    END { if (!found && first != "") print first }')
+  PR=$(printf '%s\n%s\n' "$BYBR" "$BYSHA" | awk 'NF { print; exit }')
 }
 
 git -C "$ROOT" worktree prune
