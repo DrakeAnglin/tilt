@@ -101,11 +101,14 @@ using namespace chip::app::Clusters;
 #include "hub_chip_matter.h"                     // and the Matter SDK's calls for it
 #include "hub_ctrl.h"                            // the link to the controllers
 #include "hub_care.h"                            // backups, the care task, new controllers
+#include "hub_chip_thread.h"                     // and OpenThread's calls for it
+#include "hub_chip_ble.h"                        // and the Bluetooth scan's
 #include "hub_update.h"                          // firmware updates
 #include "hub_api.h"                             // what the app asks the hub
 static void cloudTask(void *) { for (uint32_t w = 5000;; w = cloudPass()) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(w)); }
 static void moveTask(void *) { for (;;) movePass(portMAX_DELAY); }
 static void udpTask(void *) { for (;;) udpPass(); }
+static void careTask(void *) { careFirst(); for (uint32_t w = 5000;; w = carePass()) vTaskDelay(pdMS_TO_TICKS(w)); }
 
 // ---- Thread: the hub's own network, made once and kept
 static void threadBegin() {
