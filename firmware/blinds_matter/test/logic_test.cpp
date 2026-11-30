@@ -251,13 +251,14 @@ static void tilterTests() {
   // Issue #344: a reading that stays in the blind spot is not "passing its zero". The motor must not run on to the time limit.
   { SimTilter s; s.blindLo = 0; s.blindHi = 360; s.go(50);
     CHECK(s.endMsg == "stopped: no reading from the sensor", "a blind spot with no end: the move stops and says why");
-    CHECK(s.last.runMs <= s.set.graceMs + BLIND_STOP_MS + 100, "a blind spot with no end: no later than the gear play wait and BLIND_STOP_MS"); }
+    CHECK(s.last.runMs <= s.set.graceMs + BLIND_STOP_MS + 100, "a blind spot with no end: no later than the gear play wait and BLIND_STOP_MS");
+    CHECK(s.mem.lead[0] == TiltMemory().lead[0] && s.mem.lead[1] == TiltMemory().lead[1], "a blind spot with no end: no run-on learned from a guess"); }
   { SimTilter s; s.blindLo = 0; s.blindHi = 360; s.blipEvery = 3000; s.blipMs = 20; s.go(50);   // a fresh blip now and then
     CHECK(s.endMsg == "stopped: no reading from the sensor" && s.last.runMs < 60000, "a flickering blind spot: stopped long before the time limit"); }
   { SimTilter s; s.blindLo = 0; s.blindHi = 360;                // and a seek, which a stall ends, is bounded the same way
     Move m; moveFresh(m, MV_JOG, 0, s.t); m.jogDir = -1; m.pct = 100; m.seek = true; m.deadline = s.t + 100000;
     while (m.kind != MV_NONE && s.t < 120000) { s.step(10); moveTick(m, s, s.t); }
-    CHECK(s.endMsg == "stopped: no reading from the sensor" && m.runMs < 40000, "a blind seek: stopped, not run to its deadline"); }
+    CHECK(s.endMsg == "stopped: no reading from the sensor" && s.last.runMs < 40000, "a blind seek: stopped, not run to its deadline"); }
   { SimTilter s; float t = s.go(50);
     CHECK(s.endMsg == "reached" && near(t, 50, 5), "reaches a Target through gear play and the high reading"); }
   { SimTilter s; s.go(50); float before = s.mem.lead[0];

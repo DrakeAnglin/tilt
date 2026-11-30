@@ -337,8 +337,9 @@ inline void moveTick(Move &m, Tilter &t, uint32_t now) {   // 100 times a second
     if (el <= m.grace) { m.progRef = m.fAng; m.progT = now; }
     else if (!t.noReading() && playTakenUp(m.fAng, m.progRef, PLAY_OVER_DEG)) { m.progRef = m.fAng; m.progT = now; }
     else if (now - m.progT >= BLIND_STOP_MS && (m.kind != MV_JOG || m.seek)) {
+      m.nudges = MAX_NUDGES + 1; toSettle(m, t, "stopped: no reading from the sensor");
       m.fromRun = false;                          // a guessed angle: no run-on to learn from it
-      m.nudges = MAX_NUDGES + 1; toSettle(m, t, "stopped: no reading from the sensor"); return;
+      return;
     }
   } else if (m.st == MS_LOOK) {               // motor off: is a hand turning it, or was it the motor?
     float a = t.angle();
