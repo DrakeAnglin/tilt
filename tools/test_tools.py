@@ -1249,6 +1249,33 @@ class BlindsClientTalks(unittest.TestCase):
         self.assertEqual(self.c.paths, ['/x/pair'])
         self.assertEqual(self.c.bodies[0]['name'], 'Mac')
 
+    def test_hex_is_read_lower_case_only(self):
+        # as the firmware reads it (tilt_hex.h unhex, #349): an id has one spelling
+        self.assertEqual(blinds_client.unhex('0123456789abcdef', 'id'), bytes.fromhex('0123456789abcdef'))
+        for bad in ('0123456789ABCDEF', '0123456789abcdeF', '01 23', ' 0123', '+f', '0g', '012'):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit) as e:
+                blinds_client.unhex(bad, 'the saved id')
+            self.assertIn('the saved id is not lower-case hex', str(e.exception))
+
+    def test_a_saved_id_in_upper_case_is_refused_before_anything_is_sent(self):
+        self.quietly(blinds_client.pair, 'Mac')
+        d = blinds_client.load()
+        d['mac']['cid'] = d['mac']['cid'].upper().replace('0', 'A')
+        blinds_client.save(d)
+        self.c.paths.clear()
+        with self.assertRaises(SystemExit) as e:
+            blinds_client.call('/api/s')
+        self.assertIn('the saved id is not lower-case hex', str(e.exception))
+        self.assertEqual(self.c.paths, [])
+
+    def test_a_boot_id_in_upper_case_is_refused(self):
+        self.quietly(blinds_client.pair, 'Mac')
+        real = self.c.http
+        with mock.patch.object(blinds_client, 'http', lambda p, data=None: (200, b'{"boot":"A1B2C3D4"}') if p == '/x/hello' else real(p, data)):
+            with self.assertRaises(SystemExit) as e:
+                blinds_client.call('/api/s')
+        self.assertIn("the controller's boot id is not lower-case hex", str(e.exception))
+
     def test_a_wrong_check_is_not_trusted_and_nothing_is_saved(self):
         self.c.wrong_check = True
         with self.assertRaises(SystemExit) as e:

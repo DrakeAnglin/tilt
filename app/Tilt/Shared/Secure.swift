@@ -197,15 +197,22 @@ actor Link: ControllerTransport {
 }
 
 extension Data {
+    // Lower-case hex only (0-9, a-f), as the firmware writes and reads it (tilt_hex.h): anything else is nil, so an id
+    // has one spelling and comparing ids as text means the same as comparing them as bytes.
     init?(hex: String) {
-        guard hex.count % 2 == 0 else { return nil }
-        var d = Data(capacity: hex.count / 2)
-        var i = hex.startIndex
-        while i < hex.endIndex {
-            let j = hex.index(i, offsetBy: 2)
-            guard let b = UInt8(hex[i..<j], radix: 16) else { return nil }
-            d.append(b)
-            i = j
+        let u = Array(hex.utf8)
+        guard u.count % 2 == 0 else { return nil }
+        func digit(_ c: UInt8) -> UInt8? {
+            switch c {
+            case UInt8(ascii: "0")...UInt8(ascii: "9"): return c - UInt8(ascii: "0")
+            case UInt8(ascii: "a")...UInt8(ascii: "f"): return c - UInt8(ascii: "a") + 10
+            default: return nil
+            }
+        }
+        var d = Data(capacity: u.count / 2)
+        for i in stride(from: 0, to: u.count, by: 2) {
+            guard let hi = digit(u[i]), let lo = digit(u[i + 1]) else { return nil }
+            d.append(hi << 4 | lo)
         }
         self = d
     }

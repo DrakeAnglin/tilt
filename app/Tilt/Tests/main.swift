@@ -26,6 +26,14 @@ check(paired.code == "1585", "the 4-digit join code matches the firmware's askCo
 check(Data(HMAC<SHA256>.authenticationCode(for: Data("removed".utf8), using: key)).prefix(16).hex == "4dfa3acdc02eec5dcd9abb405f387e13", "the removal proof matches the firmware")
 check(Data(HMAC<SHA256>.authenticationCode(for: Data("confirm".utf8), using: key)).prefix(8).hex == "ae667c53b3e30bd2", "the pairing check matches the firmware")
 
+// ---- hex as the firmware reads it (tilt_hex.h unhex, #349): lower case only, so an id has one spelling
+check(Data(hex: "0123456789abcdef") == Data([0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]), "lower-case hex reads")
+check(Data(hex: "0123456789abcdef")?.hex == "0123456789abcdef", "and .hex gives the same text back")
+check(Data(hex: "") == Data(), "no digits: no bytes")
+for bad in ["0123456789ABCDEF", "0123456789abcdeF", "+f", "-0", " 0", "0 ", "0g", "012"] {
+    check(Data(hex: bad) == nil, "\"\(bad)\" is not read")
+}
+
 // ---- the secured message format, byte for byte against the firmware's way (reference made in Python with
 // tools/blinds_client.py's seal / open_reply, which mirror sec.h)
 let fkey = SymmetricKey(data: Data(0..<32)), fcid = Data(hex: "0102030405060708")!, fboot = Data(hex: "a1b2c3d4")!
