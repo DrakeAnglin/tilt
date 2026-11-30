@@ -20,7 +20,8 @@ final class DemoFlowsUITests: XCTestCase {
     private func button(_ label: String) -> XCUIElement { app.buttons[label].firstMatch }
     /// A button whose label starts with these words ("Left, Open" is the Left blind's card, "Starts, At sunrise" a picker).
     private func button(startingWith words: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", words)).firstMatch }
-    private func wait(_ e: XCUIElement, _ what: String, timeout: TimeInterval = 15) {
+    /// Long waits: the CI runner is about three times slower than a Mac (#335).
+    private func wait(_ e: XCUIElement, _ what: String, timeout: TimeInterval = 30) {
         // The buttons on screen go on the failure's first line: the test log keeps only that line.
         if !e.waitForExistence(timeout: timeout) {
             let shown = app.buttons.allElementsBoundByIndex.map(\.label).filter { !$0.isEmpty }.joined(separator: " | ")
@@ -33,16 +34,37 @@ final class DemoFlowsUITests: XCTestCase {
             for _ in 0..<6 where !(e.exists && e.isHittable) { app.swipeUp(velocity: .slow); _ = e.waitForExistence(timeout: 1) }
         }
         wait(e, what)
+        // A button can be on screen before it can be pressed (a setup step waits for the reading to hold still): a tap
+        // then does nothing. On a slow CI runner that is often (#335).
+        if !e.isEnabled && !e.wait(for: \.isEnabled, toEqual: true, timeout: 30) { XCTFail("\(what) can never be pressed") }
         e.tap()
     }
-    /// Flip a switch (its own knob: a tap on the row's label does not flip it).
-    private func flip(_ name: String) { tap(app.switches[name].firstMatch.switches.firstMatch, "the \(name) switch") }
-    /// Stop the blinds while they move: Stop (or Stop All) takes the bar's place, and goes again once they are there,
-    /// which on the demo room can be before the tap.
+    /// Flip a switch (its own knob: a tap on the row's label does not flip it), and once more if the tap was lost.
+    private func flip(_ name: String) {
+        let knob = app.switches[name].firstMatch.switches.firstMatch
+        wait(knob, "the \(name) switch")
+        let before = knob.value as? String
+        for _ in 0..<3 {
+            tap(knob, "the \(name) switch")
+            let flipped = NSPredicate { _, _ in (knob.value as? String) != before }
+            if XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: flipped, object: nil)], timeout: 5) == .completed { return }
+        }
+        XCTFail("the \(name) switch does not flip")
+    }
+    /// Stop the blinds while they move: Stop (or Stop All) takes the bar's place, and goes again once they are there.
+    /// A short demo move can be over before the app's next ask (1.2 s apart while nothing moves) sees it, above all on a
+    /// slow CI runner (#335): then Stop never shows, and the bar's own buttons are back instead.
     private func stopIfMoving() {
         let stop = button(startingWith: "Stop")
-        XCTAssertTrue(stop.waitForExistence(timeout: 10), "Stop shows while the blinds move")
-        if stop.isHittable { stop.tap() }
+        if stop.waitForExistence(timeout: 10) {
+            // Read it once: Stop can go between two looks (the move ended), and a look at a button that is gone fails
+            // the test. Tap where it was, if it was still there to tap.
+            if let shot = try? stop.snapshot(), shot.isEnabled, !shot.frame.isEmpty {
+                app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: shot.frame.midX, dy: shot.frame.midY)).tap()
+            }
+        } else {
+            XCTAssertTrue(button(startingWith: "Close").exists || button(startingWith: "Open").exists, "Stop shows while the blinds move, or the move is already over")
+        }
     }
     private func hold(_ e: XCUIElement, _ what: String) { wait(e, what); e.press(forDuration: 1.2) }
     /// Empty a text field and type into it.
@@ -128,9 +150,9 @@ final class DemoFlowsUITests: XCTestCase {
     private func save() {
         let save = app.navigationBars["Scene"].buttons["Save"]
         wait(save, "the Scene editor's Save")
-        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 10), "Save can be tapped")
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 30), "Save can be tapped")
         save.tap()
-        XCTAssertTrue(app.navigationBars["Scene"].waitForNonExistence(timeout: 20), "the Scene editor closes once saved")
+        XCTAssertTrue(app.navigationBars["Scene"].waitForNonExistence(timeout: 30), "the Scene editor closes once saved")
     }
 
     func testAScene() {

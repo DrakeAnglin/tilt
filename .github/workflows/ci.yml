@@ -103,7 +103,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.app == 'true'
     runs-on: macos-latest
-    timeout-minutes: 45
+    # The tests run twice (as they are, then with coverage), and the Xcode tests alone took 28 minutes on a runner:
+    # 45 was cut off with every test passing (#335).
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       # The runner's default Xcode can be older than the app needs (its SDK lacks APIs the app uses): take its newest.

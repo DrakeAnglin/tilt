@@ -211,6 +211,18 @@ final class AppModelTests: XCTestCase {
         m.stopAll()
     }
 
+    func testAPullAsksEveryControllerTheWaitingOnesToo() async {
+        saved([rec("a"), rec("b", waiting: true)], keys: ["a", "b"])
+        let m = model()
+        m.startAll()
+        await eventually("asked") { self.side("a").sent.contains(Api.state) && self.side("b").sent.contains(Api.state) }
+        let a = side("a").sent.filter { $0 == Api.state }.count, b = side("b").sent.filter { $0 == Api.state }.count
+        await m.refresh()
+        XCTAssertGreaterThan(side("a").sent.filter { $0 == Api.state }.count, a)
+        XCTAssertGreaterThan(side("b").sent.filter { $0 == Api.state }.count, b)
+        m.stopAll()
+    }
+
     // ---- this person's name
     func testRenamingTellsEveryControllerAndTheHub() async {
         Keychain.save(HubWatch.recordKey, try! JSONEncoder().encode(HubRecord(id: "h1", host: "10.0.0.2", cid: "0102", owner: true)))

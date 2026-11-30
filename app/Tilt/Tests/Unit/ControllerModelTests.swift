@@ -76,6 +76,20 @@ final class ControllerModelTests: XCTestCase {
         XCTAssertNil(c.lastError)
         XCTAssertFalse(c.needsUpdate)
     }
+    func testAPullAsksAgainAndReturnsWithTheAnswer() async {
+        let c = controller()
+        c.start()
+        await eventually("first answer") { c.state != nil }
+        let asked = side.sent.filter { $0 == Api.state }.count
+        let t = Date()
+        await c.refresh()
+        XCTAssertGreaterThan(side.sent.filter { $0 == Api.state }.count, asked, "the pull asked again")
+        XCTAssertLessThan(Date().timeIntervalSince(t), Double(Refresh.limit.components.seconds), "back before the limit")
+        c.stop()
+        let s = Date()
+        await c.refresh()
+        XCTAssertLessThan(Date().timeIntervalSince(s), 0.5, "a stopped controller returns at once")
+    }
     func testAnOldFirmwareNeedsAnUpdate() async {
         side.on(Api.state, stateAnswer(v: "1.0.0"))
         let c = controller()
