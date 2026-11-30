@@ -110,6 +110,7 @@ struct SimTilter : Tilter, Rod {   // the rod, gear play, speed, hard stops and 
   uint32_t handAt = 0, handMs = 0; float handRate = 0;   // a hand turning the wand steadily (deg/s) for a while
   uint32_t glitchAt = 0, glitchMs = 0; float glitchBy = 0;   // the reading is off by this much for a while
   int spikeEvery = 0; float spikeBy = 0; int reads = 0;      // every Nth reading is off by this much (brush noise)
+  uint32_t blipEvery = 0, blipMs = 0;   // blind spot that flickers: a fresh reading for blipMs every blipEvery ms
   bool firstZero = false;       // the first reading after the sensor wakes is 0 (Left, 2026-11-23)
   bool strainZeros = false;     // straining against an end stop, the PWM sensor reads 0 in bursts (Left, 2026-11-23)
   uint32_t motorAfterHand = 0;  // ms the motor ran once the hand started
@@ -139,9 +140,10 @@ struct SimTilter : Tilter, Rod {   // the rod, gear play, speed, hard stops and 
     float g = dir && glitchMs && t >= glitchAt && t < glitchAt + glitchMs ? glitchBy : 0;   // motor noise: only while it runs
     if (spikeEvery && ++reads % spikeEvery == 0) g += spikeBy;
     if (strainZeros && dir && (rod <= lo + 0.5f || rod >= hi - 0.5f) && ++reads % 60 < 15) return 0;
-    return inBlind() ? 0 : fmodf(wrapped() + (dir ? 3.0f : 0) + g + 360.0f, 360.0f);
+    return inBlind() && !blip() ? 0 : fmodf(wrapped() + (dir ? 3.0f : 0) + g + 360.0f, 360.0f);
   }
-  bool noReading() override { return inBlind() || dropping(); }
+  bool blip() { return blipEvery && t % blipEvery < blipMs; }
+  bool noReading() override { return (inBlind() && !blip()) || dropping(); }
   bool lost() override { return dropping() && judge.lost; }
   float note(float a) override { return a; }
   void motor(int d, int pct) override { dir = d; duty = pct; }
@@ -250,6 +252,12 @@ static void tilterTests() {
   { SimTilter s; s.blindLo = 0; s.blindHi = 360; s.go(50);
     CHECK(s.endMsg == "stopped: no reading from the sensor", "a blind spot with no end: the move stops and says why");
     CHECK(s.last.runMs <= s.set.graceMs + BLIND_STOP_MS + 100, "a blind spot with no end: no later than the gear play wait and BLIND_STOP_MS"); }
+  { SimTilter s; s.blindLo = 0; s.blindHi = 360; s.blipEvery = 3000; s.blipMs = 20; s.go(50);   // a fresh blip now and then
+    CHECK(s.endMsg == "stopped: no reading from the sensor" && s.last.runMs < 60000, "a flickering blind spot: stopped long before the time limit"); }
+  { SimTilter s; s.blindLo = 0; s.blindHi = 360;                // and a seek, which a stall ends, is bounded the same way
+    Move m; moveFresh(m, MV_JOG, 0, s.t); m.jogDir = -1; m.pct = 100; m.seek = true; m.deadline = s.t + 100000;
+    while (m.kind != MV_NONE && s.t < 120000) { s.step(10); moveTick(m, s, s.t); }
+    CHECK(s.endMsg == "stopped: no reading from the sensor" && m.runMs < 40000, "a blind seek: stopped, not run to its deadline"); }
   { SimTilter s; float t = s.go(50);
     CHECK(s.endMsg == "reached" && near(t, 50, 5), "reaches a Target through gear play and the high reading"); }
   { SimTilter s; s.go(50); float before = s.mem.lead[0];
