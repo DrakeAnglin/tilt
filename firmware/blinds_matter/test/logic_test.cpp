@@ -246,6 +246,10 @@ static void dropoutTests() {
     CHECK(s.endMsg == "already there" && near(t, 50, 5), "a dropout after a move: the next move to the same tilt does nothing"); }
 }
 static void tilterTests() {
+  // Issue #344: a reading that stays in the blind spot is not "passing its zero". The motor must not run on to the time limit.
+  { SimTilter s; s.blindLo = 0; s.blindHi = 360; s.go(50);
+    CHECK(s.endMsg == "stopped: no reading from the sensor", "a blind spot with no end: the move stops and says why");
+    CHECK(s.last.runMs <= s.set.graceMs + BLIND_STOP_MS + 100, "a blind spot with no end: no later than the gear play wait and BLIND_STOP_MS"); }
   { SimTilter s; float t = s.go(50);
     CHECK(s.endMsg == "reached" && near(t, 50, 5), "reaches a Target through gear play and the high reading"); }
   { SimTilter s; s.go(50); float before = s.mem.lead[0];
