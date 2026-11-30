@@ -57,7 +57,11 @@ final class DemoFlowsUITests: XCTestCase {
     private func stopIfMoving() {
         let stop = button(startingWith: "Stop")
         if stop.waitForExistence(timeout: 10) {
-            if stop.isHittable { stop.tap() }
+            // Read it once: Stop can go between two looks (the move ended), and a look at a button that is gone fails
+            // the test. Tap where it was, if it was still there to tap.
+            if let shot = try? stop.snapshot(), shot.isEnabled, !shot.frame.isEmpty {
+                app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: shot.frame.midX, dy: shot.frame.midY)).tap()
+            }
         } else {
             XCTAssertTrue(button(startingWith: "Close").exists || button(startingWith: "Open").exists, "Stop shows while the blinds move, or the move is already over")
         }
