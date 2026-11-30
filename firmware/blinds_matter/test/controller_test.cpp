@@ -2752,7 +2752,7 @@ static void testHubLetsIn() {
   CHECK(hub.command("/api/makeowner?cid=" + hub.key.cidHex() + "&on=1").out == refused("the Tilt Hub cannot do that") && keys[hubSlot()].role == 0,
         "the hub's key may not make itself an Owner");
   CHECK(hub.command("/api/revoke?cid=all").out == refused("the Tilt Hub cannot do that") && owned() && slotOf(p) >= 0, "nor remove every phone");
-  {  // nor by its own id in upper case, or with a sign or a space, all of which unhex reads (#305 review M1)
+  {  // nor by its own id in upper case, or with a sign or a space (#305 review M1)
     std::string up = hub.key.cidHex();
     for (char &ch : up) ch = (char)toupper((unsigned char)ch);
     for (const std::string &c : {up, "+" + hub.key.cidHex().substr(1), "%20" + hub.key.cidHex().substr(1)})
@@ -4028,10 +4028,36 @@ static void testHubNetwork() {
   CHECK(hubJoined(), "hubJoined() follows");
   CHECK(jsonStr(send(r.o, "/api/hubnet").out, "ds") == NET, "/api/hubnet gives it back");
   std::string flash = flashNow();
-  const std::string bad[] = {std::string(38, 'a'), std::string(510, 'a'), std::string(41, 'a'), std::string(40, 'g')};
+  std::string upper = NET;
+  for (char &ch : upper) ch = (char)toupper((unsigned char)ch);
+  const std::string bad[] = {std::string(38, 'a'), std::string(510, 'a'), std::string(41, 'a'), std::string(40, 'g'), upper};
   bool all = true;
   for (const std::string &b : bad) all = send(r.o, "/api/hubjoin?ds=" + b).out == refused("bad network") && all;
-  CHECK(all && flashNow() == flash && calls("join") == 1, "too short, too long, odd, not hex: bad network, nothing saved");
+  CHECK(all && flashNow() == flash && calls("join") == 1, "too short, too long, odd, not hex, upper case: bad network, nothing saved");
+}
+
+// ---- an id has one spelling (#349): an Owner's phone that names a phone any other way is answered "bad id"
+static void testStrictIds() {
+  Room r;
+  roomStart(r);
+  SimPhone w;
+  CHECK(askJoin(w, "Wes"), "a phone waits");
+  auto upper = [](std::string s) { for (char &ch : s) ch = (char)toupper((unsigned char)ch); return s; };
+  auto plus = [](std::string s) { return "+" + s.substr(1); };
+  auto space = [](std::string s) { return "%20" + s.substr(1); };
+  const std::string g = r.g.cidHex(), wh = w.cidHex();
+  CHECK(upper(g) != g && upper(wh) != wh, "both ids have a letter, so upper case is another spelling");
+  const std::string k0((const char *)keys, sizeof keys), f0 = flashNow();
+  bool all = true;
+  for (auto spell : {+upper, +plus, +space})
+    for (const std::string &cmd : {"/api/revoke?cid=" + spell(g), "/api/keyname?name=X&cid=" + spell(g), "/api/approve?ok=1&cid=" + spell(wh),
+                                   "/api/makeowner?on=1&cid=" + spell(g), "/api/hubkey?cid=" + spell(g)}) {
+      std::string out = send(r.o, cmd).out;
+      if (out != refused("bad id")) { all = false; printf("  %s: %s\n", cmd.c_str(), out.c_str()); }
+    }
+  CHECK(all, "each command, each other spelling: bad id");
+  CHECK(std::string((const char *)keys, sizeof keys) == k0 && flashNow() == f0, "no key changed, nothing saved");
+  CHECK(send(r.o, "/api/approve?ok=1&cid=" + wh).out == OK && keys[slotOf(w)].used == 1, "the same, written as ids are: done");
 }
 
 static void testHubKeyCommand() {
@@ -4089,6 +4115,7 @@ static void testBackupRestore() {
   roomStart(q);
   std::string good = jsonStr(send(q.o, "/api/backup").out, "d"), blob = strOf(good);
   auto hexOfS = [](const std::string &s) { return hexOf((const uint8_t *)s.data(), (int)s.size()); };
+  auto upperS = [](std::string s) { for (char &ch : s) ch = (char)toupper((unsigned char)ch); return s; };
   std::string magic = blob, size = blob.substr(0, blob.size() - 1), zone = blob;
   magic[2] = '2';
   memset(&zone[9 + offsetof(Settings, tz)], 'x', sizeof cfg.tz);
@@ -4102,6 +4129,7 @@ static void testBackupRestore() {
       {"/api/restore?o=0&end=1&d=" + hexOfS(zone), "bad time zone"},
       {"/api/restore?o=5&d=00", "pieces out of order"},
       {"/api/restore?o=0&d=zz", "bad piece"},
+      {"/api/restore?o=0&d=" + upperS(hexOfS(blob).substr(0, 600)), "bad piece"},
       {"/api/restore?o=0&d=" + std::string(2050 * 2, 'a'), "pieces out of order"}};
   bool all = true;
   for (auto &c : cases) {
@@ -4109,7 +4137,7 @@ static void testBackupRestore() {
     if (out != refused(c.why.c_str())) { all = false; printf("  %s: %s\n", c.cmd.substr(0, 40).c_str(), out.c_str()); }
   }
   CHECK(all && !memcmp(&cfg, &c0, sizeof cfg) && !memcmp(&tune, &t0, sizeof tune) && !memcmp(&sx, &x0, sizeof sx) && flashNow() == f0,
-        "a refused backup (wrong magic, wrong size, a bad time zone, pieces out of order, bad hex, over 2048 bytes): the error, nothing changed");
+        "a refused backup (wrong magic, wrong size, a bad time zone, pieces out of order, bad hex, upper case, over 2048 bytes): the error, nothing changed");
 
   // Another Schedule in a slot: that slot's Light trigger latch cleared, the others kept. Names kept as typed, ended.
   Settings named = cfg;
@@ -4849,6 +4877,7 @@ int main(int argc, char **argv) {
   testKeyName();
   testApprove();
   testHubLetsIn();
+  testStrictIds();
   testMakeOwner();
   testRecoverRefused();
   testRecoverWhole();
