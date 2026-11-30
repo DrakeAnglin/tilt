@@ -17,9 +17,9 @@ import sys
 INSTALL = ('hub test: no mbedtls. Install it (Mac: brew install mbedtls; Linux: apt-get install libmbedtls-dev) '
            'or ESP-IDF.')
 HOST_HEADER_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'firmware', 'tilt_hub', 'test'))
-# The parts of mbedtls the tests use: signatures, the key exchange and the AES-GCM seal.
+# The parts of mbedtls the tests use: signatures, the key exchange and the AES-GCM seal (aesce: Arm, aesni: x86).
 SOURCES = ('sha256 ecdsa ecp ecp_curves bignum bignum_core constant_time platform_util platform asn1parse asn1write '
-           'md hmac_drbg sha1 sha512 sha3 md5 ripemd160 ecdh hkdf base64 gcm aes aesce cipher cipher_wrap').split()
+           'md hmac_drbg sha1 sha512 sha3 md5 ripemd160 ecdh hkdf base64 gcm aes aesce aesni cipher cipher_wrap').split()
 CONFIG = '-DMBEDTLS_USER_CONFIG_FILE="mbedtls_host.h"'
 
 

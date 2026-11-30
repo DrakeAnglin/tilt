@@ -1727,7 +1727,7 @@ class HostMbedTLS(unittest.TestCase):
             self.assertIn('"-DMBEDTLS_USER_CONFIG_FILE=\\"mbedtls_host.h\\""', args)
             self.assertIn('"-I%s"' % host_mbedtls.HOST_HEADER_DIR, args)
             self.assertTrue(os.path.isfile(os.path.join(host_mbedtls.HOST_HEADER_DIR, 'mbedtls_host.h')))
-            for name in ('ecdsa', 'gcm', 'cipher_wrap', 'hkdf', 'base64'):
+            for name in ('ecdsa', 'gcm', 'cipher_wrap', 'hkdf', 'base64', 'aesce', 'aesni'):  # aesni: an x86 host links it
                 obj = os.path.join(out, 'mbed_%s.o' % name)
                 self.assertIn('"%s"' % obj, args)
                 self.assertTrue(os.path.isfile(obj), obj)
