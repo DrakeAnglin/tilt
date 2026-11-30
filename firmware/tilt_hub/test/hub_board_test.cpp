@@ -379,10 +379,8 @@ static void hubStartValues() {
   ckMemBefore = 0; ckMemLow = 0; ckMemWorst = SIZE_MAX;
   cloudRun = CloudRun{};
   memset(memos, 0, sizeof memos);
-  topicAsk = TopicAsk{};
   stage = nullptr; stageSize = 0; stageDelta = false;
   pieceBytes = 480; piecesInFlight = 6;
-  memset(uploadUntil, 0, sizeof uploadUntil);
   hubUpdUntil = 0;
   otaSeen = OtaSeen();
   careSeen = CareSeen();
@@ -2696,7 +2694,7 @@ static httpd_req_t requestOf(const std::string &body, const std::string &query =
 static bool tasksNamed(const char *name) { for (auto &t : host::tasks()) if (t.name == name) return true; return false; }
 static std::string spareHas(size_t n) { std::vector<uint8_t> &b = hubhost::spare().bytes; return b.size() < n ? "" : std::string(b.begin(), b.begin() + n); }
 static int beginsSent(const FakeCtl &f) { int n = 0; for (auto &g : f.got) n += g[0] == 'B'; return n; }
-static void allowUpload(int c) { uploadUntil[c] = (ms() + 300000) | 1; }   // as hub_api.h's sealed /api/upload does
+static void allowUpload(int c) { ctrls[c].uploadUntil = (ms() + 300000) | 1; }   // as hub_api.h's sealed /api/upload does
 // Controller c on the link, running 2.2.0, ready for an update from the hub.
 static FakeCtl &updatable(int c, const char *fw = "2.2.0") {
   FakeCtl &f = onLink(c, "a0b1c2d3e4f5");
@@ -2731,7 +2729,7 @@ static void testUploadAllowed() {
   hubTrial = true;
   r = requestOf(file);
   hUpload(&r, 1);
-  CHECK(r.status == "409 Conflict" && r.sent.find("trying its own new firmware") != std::string::npos && hubhost::spare().writes == 0 && uploadUntil[1], "the hub on trial: 409, the spare slot untouched, the allowance kept");
+  CHECK(r.status == "409 Conflict" && r.sent.find("trying its own new firmware") != std::string::npos && hubhost::spare().writes == 0 && ctrls[1].uploadUntil, "the hub on trial: 409, the spare slot untouched, the allowance kept");
   hubTrial = false;
   const esp_partition_t *keep = stage;
   stage = nullptr;
@@ -2759,7 +2757,7 @@ static void testUploadAllowed() {
   CHECK(hUpload(&r, 1) == ESP_OK && r.status == "200 OK" && r.sent == "{\"ok\":1,\"hub\":1}" && r.type == "application/json", "allowed: stored, checked, 200");
   CHECK(spareHas(file.size()) == file && stageSize == file.size() && !stageDelta, "the file in the spare slot as it came (two \"try again\" reads on the way)");
   CHECK(hubhost::spare().erases == 1 && pieceBytes == 1200 && piecesInFlight == 1, "one erase; the piece size and pieces in flight from the query, kept in their ranges");
-  CHECK(uploadUntil[1] == 0 && otaFor == 1 && tasksNamed("ota") && ctrls[1].otaSt == OTA_SENDING && ctrls[1].otaPct == 0, "the allowance used up; the update task started for it");
+  CHECK(ctrls[1].uploadUntil == 0 && otaFor == 1 && tasksNamed("ota") && ctrls[1].otaSt == OTA_SENDING && ctrls[1].otaPct == 0, "the allowance used up; the update task started for it");
   CHECK(host::lastLog().find("firmware stored") != std::string::npos, "logged");
   otaFor = -1;
   int writes = hubhost::spare().writes;
@@ -3589,7 +3587,7 @@ static void testHubCommands() {
     std::string a = cmdOf(g, c, &st);
     CHECK(st == 200 && field(a, "err") == "only the hub's owner can do that", (std::string("a Guest: ") + c + " refused").c_str());
   }
-  CHECK(!lightTestUntil && !hubUpdUntil && !uploadUntil[1] && alertsWaiting() == waiting && hubOwned(), "a Guest's refused commands: nothing done");
+  CHECK(!lightTestUntil && !hubUpdUntil && !ctrls[1].uploadUntil && alertsWaiting() == waiting && hubOwned(), "a Guest's refused commands: nothing done");
   CHECK(cmdOf(g, "/api/keys").find("\"keys\":[") != std::string::npos, "a Guest may list the hub's people (hub_people.h)");
   const char *OK = "{\"ok\":1}";
 
@@ -3611,7 +3609,7 @@ static void testHubCommands() {
   // a test alert, the hub's own update, a controller's
   CHECK(cmdOf(o, "/api/testalert") == OK && alertsWaiting() == waiting + 1, "/api/testalert: an alert to the hub's owners, queued");
   CHECK(cmdOf(o, "/api/hubupdate") == OK && hubUpdUntil == ((ms() + 300000) | 1), "/api/hubupdate: one hub update, for 5 minutes");
-  CHECK(cmdOf(o, "/api/upload?id=a0b1c2d3e4f5") == OK && uploadUntil[1] == ((ms() + 300000) | 1), "/api/upload: one upload for that controller, for 5 minutes");
+  CHECK(cmdOf(o, "/api/upload?id=a0b1c2d3e4f5") == OK && ctrls[1].uploadUntil == ((ms() + 300000) | 1), "/api/upload: one upload for that controller, for 5 minutes");
   CHECK(field(cmdOf(o, "/api/upload?id=ffffffffffff"), "err") == "no such controller", "/api/upload for an unknown id: said so");
   // the codes for the home apps (hub_matter.h)
   homeManual = "1234-567-8901";
@@ -3691,8 +3689,6 @@ static void testReplace() {
 
 // ---- a place on the hub (hub_store.h newPlace, cleanPlace): whichever way a controller gets one, nothing of the
 // controller before it is left, and a freed place keeps nothing of the old one (#337).
-static uint32_t allowanceOf(int c) { return uploadUntil[c]; }   // an Owner's upload allowance for the place
-static uint32_t topicAskedAt(int c) { return topicAsk.at[c]; }  // when the place's alert topic was last asked
 static PushProof proofInFlash(int c) {
   PushProof p = {};
   std::vector<uint8_t> b = host::flashBlob("hub", "proof");
@@ -3717,7 +3713,7 @@ static std::string notClean(int c, SemaphoreHandle_t mx, bool byHello) {
   if (k.pushBoot[0] || !k.hello.empty() || k.helloBoot[0] || k.announced) return "its boot id, hello or announced";
   if (k.firstSeen || k.pushN) return "when it was met, or its push count";
   if (k.otaSt || k.otaPct || k.otaErr[0]) return "its update state";
-  if (allowanceOf(c) || topicAskedAt(c)) return "an upload allowance or a topic ask";
+  if (k.uploadUntil || k.topicAskAt) return "an upload allowance or a topic ask";
   if (k.mx != mx || !k.mx) return "its request lock";
   uint8_t b[4];
   if (links[c].boot(b)) return "the link's boot id";
@@ -3741,7 +3737,7 @@ static void fillPlace(int c, const char *id) {
   k.announced = true; k.firstSeen = ms(); k.pushN = 9; k.seen = ms(); k.rloc = 5;
   k.otaSt = OTA_DONE; k.otaPct = 100; strlcpy(k.otaErr, "x", sizeof k.otaErr);
   allowUpload(c);
-  topicAsk.at[c] = ms() | 1;
+  ctrls[c].topicAskAt = ms() | 1;
   links[c].setBoot(f.boot);
   proofs[c] = {1, 42};
   proofsSave();
