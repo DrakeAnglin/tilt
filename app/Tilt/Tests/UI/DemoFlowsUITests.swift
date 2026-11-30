@@ -28,28 +28,45 @@ final class DemoFlowsUITests: XCTestCase {
             XCTFail("not on screen: \(what); buttons: \(shown)\n\(app.debugDescription)")
         }
     }
-    /// Tap it, scrolling down to it first when it is below the fold.
-    private func tap(_ e: XCUIElement, _ what: String) {
+    /// Scroll down to it when it is below the fold (a Form makes its rows only once they are near the screen).
+    private func reach(_ e: XCUIElement, _ what: String) {
         if !e.waitForExistence(timeout: 8) || !e.isHittable {
             for _ in 0..<6 where !(e.exists && e.isHittable) { app.swipeUp(velocity: .slow); _ = e.waitForExistence(timeout: 1) }
         }
         wait(e, what)
+    }
+    /// Tap it, scrolling down to it first when it is below the fold.
+    private func tap(_ e: XCUIElement, _ what: String) {
+        reach(e, what)
         // A button can be on screen before it can be pressed (a setup step waits for the reading to hold still): a tap
         // then does nothing. On a slow CI runner that is often (#335).
         if !e.isEnabled && !e.wait(for: \.isEnabled, toEqual: true, timeout: 30) { XCTFail("\(what) can never be pressed") }
         e.tap()
     }
     /// Flip a switch (its own knob: a tap on the row's label does not flip it), and once more if the tap was lost.
+    /// It looks before every tap: on a slow CI runner a tap can show after the wait, and a second tap would flip the
+    /// switch back (#339). Then it checks that the switch stays flipped for a second, so a late tap fails here, by name.
     private func flip(_ name: String) {
         let knob = app.switches[name].firstMatch.switches.firstMatch
         wait(knob, "the \(name) switch")
         let before = knob.value as? String
-        for _ in 0..<3 {
+        let flipped = NSPredicate { _, _ in (knob.value as? String) != before }
+        for _ in 0..<3 where (knob.value as? String) == before {
             tap(knob, "the \(name) switch")
-            let flipped = NSPredicate { _, _ in (knob.value as? String) != before }
-            if XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: flipped, object: nil)], timeout: 5) == .completed { return }
+            // 10 s a try: 5 s was short on a runner three times slower than a Mac.
+            if XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: flipped, object: nil)], timeout: 10) == .completed { break }
         }
-        XCTFail("the \(name) switch does not flip")
+        let end = Date().addingTimeInterval(1)
+        repeat {
+            if (knob.value as? String) == before { return XCTFail("the \(name) switch does not stay flipped: it reads \(knob.value ?? "nothing")") }
+            Thread.sleep(forTimeInterval: 0.2)
+        } while Date() < end
+    }
+    /// Pick a choice in a menu, then wait for the menu to close: a tap on a closing menu is lost (#339). A wait, not a
+    /// sleep: a sleep is too long on a Mac and too short on some runner.
+    private func pick(_ choice: XCUIElement, _ what: String) {
+        tap(choice, what)
+        if !choice.waitForNonExistence(timeout: 15) { XCTFail("the menu stays open after: \(what)") }
     }
     /// Stop the blinds while they move: Stop (or Stop All) takes the bar's place, and goes again once they are there.
     /// A short demo move can be over before the app's next ask (1.2 s apart while nothing moves) sees it, above all on a
@@ -94,7 +111,7 @@ final class DemoFlowsUITests: XCTestCase {
         app.swipeDown(velocity: .fast)
         // the room's bar: hold Close All for its choices, then pick a tilt
         hold(button("Close All"), "Close All on the room's page")
-        tap(button("Set Tilt…"), "Set Tilt in the hold menu")
+        pick(button("Set Tilt…"), "Set Tilt in the hold menu")
         wait(button("Move"), "the position sheet")
         app.sliders.firstMatch.adjust(toNormalizedSliderPosition: 0.25)
         tap(button("Move"), "Move in the position sheet")
@@ -107,10 +124,10 @@ final class DemoFlowsUITests: XCTestCase {
         tap(button("Close All"), "Close All on the home page")
         stopIfMoving()
         hold(button("Open All"), "Open All, held")
-        tap(button("Over 10 Minutes"), "a gentle open")
+        pick(button("Over 10 Minutes"), "a gentle open")
         // one room's own bar on its card
         hold(button("Close"), "the card's Close, held")
-        tap(button("Set Tilt…"), "Set Tilt in the card's hold menu")
+        pick(button("Set Tilt…"), "Set Tilt in the card's hold menu")
         tap(button("Move"), "Move")
     }
 
@@ -122,24 +139,34 @@ final class DemoFlowsUITests: XCTestCase {
         // ADR 0007: new Schedules are Light triggers only
         wait(text("Runs when the controller's solar panel"), "a Light trigger is the first choice")
         tap(button(startingWith: "Starts"), "the Starts picker")
-        tap(button("When it gets dark"), "when it gets dark")
+        pick(button("When it gets dark"), "when it gets dark")
         tap(button(startingWith: "Exactly then, Increment"), "a few minutes later")
-        tap(button("M"), "not on Mondays")
+        wait(button(startingWith: "5 min after"), "the Stepper on 5 min after")      // ScheduleEditing.offsetText
+        let monday = button("M")
+        reach(monday, "Monday")
+        let onMondays = monday.isSelected
+        tap(monday, "not on Mondays")
+        XCTAssertTrue(monday.wait(for: \.isSelected, toEqual: !onMondays, timeout: 15), "Monday changes when tapped")
         tap(button(startingWith: "Tilt"), "the Tilt picker")
-        tap(button("Other"), "a tilt of my own")
+        pick(button("Other"), "a tilt of my own")
         wait(app.sliders.firstMatch, "the tilt slider")
         app.sliders.firstMatch.adjust(toNormalizedSliderPosition: 0.75)
         flip("All Blinds")
-        tap(button("Middle"), "pick one blind")
+        // every blind starts picked: a tap takes Middle off, and its check (Selected) goes
+        let middle = button("Middle")
+        reach(middle, "the Middle blind")
+        let picked = middle.isSelected
+        tap(middle, "the Middle blind")
+        XCTAssertTrue(middle.wait(for: \.isSelected, toEqual: !picked, timeout: 15), "the Middle blind changes when tapped")
         tap(button("Save"), "Save")
         // edit it, then delete it
         let mine = app.buttons.matching(NSPredicate(format: "label CONTAINS 'min after'")).firstMatch
         tap(mine, "the new schedule")
         wait(app.navigationBars["Schedule"], "the schedule, to edit")
         tap(button(startingWith: "Starts"), "the Starts picker")
-        tap(button("When it gets light"), "when it gets light")
+        pick(button("When it gets light"), "when it gets light")
         tap(button(startingWith: "Gently, over"), "the gentle picker")
-        tap(button("10 min"), "over 10 minutes")
+        pick(button("10 min"), "over 10 minutes")
         tap(button("Save"), "Save")
         tap(mine, "the schedule again")
         tap(button("Delete Schedule"), "Delete Schedule")
@@ -163,11 +190,11 @@ final class DemoFlowsUITests: XCTestCase {
         save()
         tap(button("Evening"), "run the new Scene")
         hold(button("Evening"), "the new Scene, held")
-        tap(button("Edit"), "Edit in the hold menu")
+        pick(button("Edit"), "Edit in the hold menu")
         retype(app.textFields["Name"].firstMatch, "Evening Glow", "the name to change")
         save()
         hold(button("Evening Glow"), "the renamed Scene, held")
-        tap(button("Delete"), "Delete in the hold menu")
+        pick(button("Delete"), "Delete in the hold menu")
         XCTAssertTrue(button("Evening Glow").waitForNonExistence(timeout: 15), "the Scene is gone")
     }
 
@@ -176,7 +203,8 @@ final class DemoFlowsUITests: XCTestCase {
         app.tabBars.buttons["Settings"].tap()
         retype(app.textFields["Name"].firstMatch, "Sam\n", "the display name")
         tap(button(startingWith: "Appearance"), "the Appearance picker")
-        tap(button("Dark"), "dark mode")
+        pick(button("Dark"), "dark mode")
+        wait(button(startingWith: "Appearance, Dark"), "the Appearance picker on Dark")
         flip("Developer Mode")
         wait(app.switches["Beta Firmware"].firstMatch, "the developer's choices")
         // the controller's settings, then one blind's
