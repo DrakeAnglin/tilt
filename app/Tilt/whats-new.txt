@@ -1,1 +1,6 @@
-Fixes and improvements.
+- Light Schedules: open or close your blinds when it gets dark or light, using a solar panel on the controller. Set clock and sunrise schedules in your home app.
+- Join the Tilt Hub once to get every room you are allowed to use.
+- See whether a controller runs on solar, is plugged in or is charging.
+- A warning when a tilter's sensor still needs setting up.
+- Names are kept exactly as you type them.
+- Clearer steps when you ask to join, and many fixes.
