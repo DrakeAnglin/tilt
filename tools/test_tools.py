@@ -1650,6 +1650,11 @@ class WorkflowLimits(unittest.TestCase):
                 self.assertEqual(self.line(second, 'timeout-minutes', 8), '5')
                 self.assertEqual(self.line(second, 'overwrite', 10), 'true')
                 self.assertIsNone(self.line(second, 'continue-on-error', 8))
+                path = lambda s: s.split('path:', 1)[1].split('\n          if-no-files-found', 1)[0].split('\n          retention', 1)[0]
+                self.assertEqual(path(first), path(second), 'the second try uploads the same files')
+                if f1 == 'ci.yml':   # coverage is uploaded after failed tests too
+                    for step in (first, second):
+                        self.assertIn('always()', self.line(step, 'if', 8) or '')
 
     def test_coverage_report_upload_never_fails_the_check(self):
         report = [s for f, j, s in self.uploads() if self.line(s, 'name', 10) == 'coverage-report']

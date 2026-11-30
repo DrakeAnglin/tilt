@@ -134,7 +134,7 @@ jobs:
           overwrite: true
 
   # The app tests, once, plain. No artifact here, so an upload can never touch whether the tests passed.
-  # One run of the app tests takes 15-32 minutes when it passes, 41 the slowest failing one seen (2026-11-29/30).
+  # One run of the app tests takes 15-39 minutes when it passes, 42 the slowest failing one seen (2026-11-29/30).
   app:
     needs: changes
     if: needs.changes.outputs.app == 'true'
@@ -259,7 +259,8 @@ jobs:
           for A in controller:firmware hub:firmware tools:tools app:app; do
             AREA=${A%%:*}; RUN=${A#*:}
             [ "$AREA" != app ] || [ "$APP" = true ] || continue
-            [ -f "coverage/$RUN.lcov" ] || { echo "$AREA: no coverage from the $RUN job"; continue; }
+            JOB=$RUN; [ "$RUN" != app ] || JOB=app-coverage
+            [ -f "coverage/$RUN.lcov" ] || { echo "$AREA: no coverage from the $JOB job"; continue; }
             # shellcheck disable=SC2086
             python3 tools/coverage_gate.py check --area "$AREA" --lcov "coverage/$RUN.lcov" --log "coverage/$RUN.log" \
               $GATE --out coverage-report || true
