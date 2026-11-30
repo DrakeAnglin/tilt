@@ -37,6 +37,10 @@ const float HAND_MOVE_DEG = 5.0f;               // moved this much in LOOK_MS wi
 // A plain jog (Setup's hold-to-run, 2 s at most) runs without one: it is how a blind is turned off a sensor that reads
 // nothing (sitting at its zero just after a restart).
 const uint32_t WAKE_LOST_MS = 300, LOST_STOP_MS = 1000;
+// Passing the sensor's zero gives no reading for a few degrees, seconds even on a slow rod. A move that goes this long
+// after the gear play wait with no fresh reading showing the rod going on is not that, and only the time limit would
+// stop its motor (issue #344).
+const uint32_t BLIND_STOP_MS = 10000;
 
 // Seek: the end is where the rod has not gained SEEK_STEP_DEG in its direction of travel for SEEK_STALL_MS (it has to
 // first move SEEK_START_DEG either way to know which way that is). Jitter at a stall is about +-1.5 degrees.
@@ -63,6 +67,8 @@ struct Move {
   int angDir = 0, travel = 0, nudges = 0, rawDir = 0;
   bool stalled = false, flipped = false, refSet = false, graceSet = false, fromRun = false;
   int8_t signBefore = 0;        // the motor direction before this move turned round (put back if that did not help)
+  uint32_t progT = 0;           // when a fresh reading last showed the rod going on (BLIND_STOP_MS), and where it was
+  float progRef = 0;
   uint32_t grace = 8000;        // the gear play wait: the longest the play may take; it ends early once the rod turns (playTakenUp)
   float playRef = NAN;          // this run's first quarter-second average with the motor running (the rod has not turned yet)
   int playHits = 0;             // quarter-second averages in a row that say the rod has turned
@@ -326,6 +332,15 @@ inline void moveTick(Move &m, Tilter &t, uint32_t now) {   // 100 times a second
     StallVerdict sv = stallCheck(el, m.grace, now - m.stallT, s.stallMs, m.fAng, m.stallRef, s.stallDeg);
     if (sv == STALL_YES) { m.stalled = true; toSettle(m, t, nullptr); return; }
     if (sv == STALL_MOVED) { m.stallT = now; m.stallRef = m.fAng; }
+    // A reading that is gone or flickering holds the stall check off. Whatever it does, once the gear play wait is over a
+    // fresh reading has to show the rod going on within BLIND_STOP_MS, or the motor stops.
+    if (el <= m.grace) { m.progRef = m.fAng; m.progT = now; }
+    else if (!t.noReading() && playTakenUp(m.fAng, m.progRef, PLAY_OVER_DEG)) { m.progRef = m.fAng; m.progT = now; }
+    else if (now - m.progT >= BLIND_STOP_MS && (m.kind != MV_JOG || m.seek)) {
+      m.nudges = MAX_NUDGES + 1; toSettle(m, t, "stopped: no reading from the sensor");
+      m.fromRun = false;                          // a guessed angle: no run-on to learn from it
+      return;
+    }
   } else if (m.st == MS_LOOK) {               // motor off: is a hand turning it, or was it the motor?
     float a = t.angle();
     t.trace(now, a, m);
