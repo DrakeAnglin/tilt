@@ -3,22 +3,9 @@
 // in Pairing, built on these, is tilt_pair.h.
 #pragma once
 #include <string>
-#include <cstdlib>
 #include <mbedtls/gcm.h>
 #include <mbedtls/md.h>
-
-inline std::string hexOf(const uint8_t *b, int n) {
-  static const char *H = "0123456789abcdef";
-  std::string s;
-  for (int i = 0; i < n; i++) { s += H[b[i] >> 4]; s += H[b[i] & 15]; }
-  return s;
-}
-// Exactly n bytes from 2n hex digits; false on anything else.
-inline bool unhex(const std::string &s, uint8_t *out, size_t n) {
-  if (s.length() != n * 2) return false;
-  for (size_t i = 0; i < n; i++) { char h[3] = {s[2 * i], s[2 * i + 1], 0}; char *e; out[i] = strtol(h, &e, 16); if (*e) return false; }
-  return true;
-}
+#include "tilt_hex.h"                            // hexOf, unhex: the one hex writer and reader
 inline bool hmac256(const uint8_t *key, size_t kn, const uint8_t *d, size_t dn, uint8_t out[32]) {
   return mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), key, kn, d, dn, out) == 0;
 }
