@@ -229,16 +229,50 @@ jobs:
           python3 tools/coverage_gate.py comment --results coverage-report --main main-report --head "$HEAD" \
             --run-url "$RUN_URL" --summary "$GITHUB_STEP_SUMMARY" "$@"
 
-  # One check to look at: green only when every job passed or was skipped on purpose.
+  # The one check a merge to main requires (the "main: checks must pass" ruleset): green only when every job here
+  # passed or was skipped on purpose, and every other workflow started on the same pull request commit did too.
+  # A workflow its path filter did not start is not needed, so there is nothing to wait for.
   ci:
     if: always()
     needs: [changes, firmware, tools, app, hub-build, controller-build, coverage]
     runs-on: ubuntu-latest
+    timeout-minutes: 350      # the App release dry run alone may take 120, after waiting for an earlier one
+    permissions:
+      actions: read
     steps:
-      - env:
+      - name: Every job here
+        env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "$RESULTS"
           for R in $RESULTS; do
             case "$R" in success|skipped) ;; *) exit 1 ;; esac
           done
+      # !cancelled(): a newer push cancels this run, and the wait must stop with it.
+      - name: Every other workflow on this commit
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          while :; do
+            # The newest run of each other workflow, one per line: name, status, conclusion.
+            if RUNS=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$HEAD&event=pull_request&per_page=100" \
+                --jq '[.workflow_runs[] | select(.path != ".github/workflows/ci.yml")] | group_by(.workflow_id)[]
+                      | max_by(.run_number) | "\(.name): \(.status) \(.conclusion)"'); then
+              echo "${RUNS:-no other workflow on this commit}"
+              if ! echo "$RUNS" | grep -qE ': (queued|in_progress|waiting|requested|pending) '; then break; fi
+            else
+              echo "could not list the runs; trying again"
+            fi
+            sleep 30
+          done
+          BAD=$(echo "$RUNS" | grep -vE '^$|: completed (success|skipped)$' || true)
+          if [ -n "$BAD" ]; then
+            echo "::error::not passed (fix it or run it again, then run this job again): $BAD"
+            exit 1
+          fi
+      # Cancelled while the steps above were passing or not run yet: never leave a green check behind.
+      - name: Cancelled
+        if: cancelled()
+        run: exit 1

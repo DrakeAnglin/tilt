@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -3248,6 +3249,75 @@ class AppListingTest(unittest.TestCase):
             key = name[:-4].replace('-', '_')
             app_listing.texts(self.folder(**{key: 'x' * limit}))
             self.stops(self.folder(**{key: 'x' * (limit + 1)}), name, str(limit))
+
+
+class CIWaitsForOtherWorkflows(unittest.TestCase):
+    """The step of ci.yml's `ci` job that holds the required check until every other workflow has passed."""
+
+    def script(self):
+        with open(os.path.join(HERE, '..', '.github', 'workflows', 'ci.yml')) as f:
+            block = f.read().split('- name: Every other workflow on this commit\n')[1].split('        run: |\n')[1]
+        lines = []
+        for line in block.splitlines():
+            if line and not line.startswith(' ' * 10):
+                break
+            lines.append(line[10:])
+        return '\n'.join(lines)
+
+    def wait(self, *answers):
+        """Run the step; each call of gh gets the next answer (a list of runs, or None for a failed call).
+        Returns (exit code, output, calls of gh). It stops with 3 if it would wait past the last answer."""
+        with tempfile.TemporaryDirectory() as d:
+            for n, runs in enumerate(answers):
+                if runs is not None:
+                    with open(os.path.join(d, str(n)), 'w') as f:
+                        json.dump({'workflow_runs': runs}, f)
+            fakes = {
+                # gh api <url> --jq <filter>: the real filter, on the next answer.
+                'gh': 'n=$(cat "$D/n" 2>/dev/null || echo 0); echo $((n + 1)) > "$D/n"\n'
+                      '[ -f "$D/$n" ] || exit 1\njq -r "$4" "$D/$n"\n',
+                'sleep': f'[ "$(cat "$D/n")" -lt {len(answers)} ] || kill -s USR1 $PPID\n',
+            }
+            for name, body in fakes.items():
+                with open(os.path.join(d, name), 'w') as f:
+                    f.write('#!/bin/sh\n' + body)
+                os.chmod(os.path.join(d, name), 0o755)
+            env = dict(os.environ, PATH=d + os.pathsep + os.environ['PATH'], D=d, GITHUB_REPOSITORY='o/r', HEAD='abc')
+            p = subprocess.run(['bash', '-eo', 'pipefail', '-c', "trap 'exit 3' USR1\n" + self.script()],
+                               env=env, capture_output=True, text=True, timeout=60)
+            with open(os.path.join(d, 'n')) as f:
+                return p.returncode, p.stdout + p.stderr, int(f.read())
+
+    @staticmethod
+    def run_of(conclusion, status='completed', workflow=1, number=1, path='.github/workflows/site.yml'):
+        return {'name': f'W{workflow}', 'workflow_id': workflow, 'run_number': number, 'path': path,
+                'status': status, 'conclusion': conclusion}
+
+    def test_passes_when_nothing_else_ran_or_all_passed_or_were_skipped(self):
+        for runs in ([], [self.run_of('success'), self.run_of('skipped', workflow=2)]):
+            self.assertEqual(self.wait(runs)[0], 0, runs)
+
+    def test_anything_else_stops_the_merge(self):
+        for conclusion in ('failure', 'cancelled', 'timed_out', 'action_required', 'neutral'):
+            code, out, _ = self.wait([self.run_of('success', workflow=2), self.run_of(conclusion)])
+            self.assertEqual(code, 1, conclusion)
+            self.assertIn(f'W1: completed {conclusion}', out)
+
+    def test_waits_for_an_unfinished_run(self):
+        for status in ('queued', 'in_progress', 'waiting', 'requested', 'pending'):
+            running = [self.run_of(None, status=status)]
+            self.assertEqual(self.wait(running)[0], 3, status)
+            code, _, calls = self.wait(running, [self.run_of('success')])
+            self.assertEqual((code, calls), (0, 2), status)
+
+    def test_a_failed_listing_is_tried_again_not_passed(self):
+        self.assertEqual(self.wait(None)[0], 3)
+        self.assertEqual(self.wait(None, [self.run_of('failure')])[0], 1)
+
+    def test_only_the_newest_run_of_a_workflow_counts_and_never_ci_itself(self):
+        runs = [self.run_of('failure', number=1), self.run_of('success', number=2),
+                self.run_of(None, status='in_progress', workflow=9, path='.github/workflows/ci.yml')]
+        self.assertEqual(self.wait(runs)[0], 0)
 
 
 if __name__ == '__main__':
