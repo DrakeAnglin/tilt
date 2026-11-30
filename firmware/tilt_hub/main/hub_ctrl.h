@@ -2,7 +2,6 @@
 // key on each controller, and what the hub does with each datagram they send. Part of hub.cpp. It includes what it
 // uses by its SDK name, so it is tested on the Mac on the stand-in board (test/hub_board_test.cpp), after hub_matter.h.
 #pragma once
-#include <cctype>
 #include <cstring>
 #include <ctime>
 #include <string>
@@ -11,7 +10,6 @@
 #include <freertos/semphr.h>
 #include <esp_log.h>
 #include <lwip/sockets.h>
-#include <mdns.h>
 #include <cJSON.h>
 #include <mbedtls/base64.h>
 #include <mbedtls/ecdh.h>
@@ -24,6 +22,7 @@
 #include "hub_alerts.h"                          // alertsFromPush
 #include "hub_matter.h"                          // homeShow
 static void announce(int c);                     // hub_api.h
+static void unannounce(int c);                   // hub_api.h
 // ---- UDP to the controllers: send one request, wait for its answer
 static int sock = -1;
 struct Pending { uint16_t seq; bool used, done; std::string ans; SemaphoreHandle_t sem; in6_addr to;   // to: only its answer counts
@@ -165,10 +164,7 @@ static std::string udpTake(char *buf, int n, const sockaddr_in6 &from) {
       // One that let the hub in proves it is really leaving (anyone else could say it for it).
       uint8_t link[32];
       if (ctrls[i].s.keyState == KEY_IN && (!linkOf(i, link) || !links[i].proofOkNow(link, Proof::CtlBye, "", std::string(buf + 3, n - 3)))) continue;
-      std::string inst = ctrls[i].s.id;
-      for (auto &ch : inst) ch = toupper(ch);
-      mdns_service_remove_for_host((inst + " via Tilt Hub").c_str(), "_tilt", "_tcp", nullptr);
-      ctrls[i].announced = false;
+      unannounce(i);
       ctrls[i].seen = 0;
       ctrls[i].hello.clear();
       // It forgot everything: the hub's key there is gone too. Ask to join again once it is set up anew.
@@ -195,7 +191,7 @@ static std::string udpTake(char *buf, int n, const sockaddr_in6 &from) {
     if (id && strlen(id) == 12) {
       xSemaphoreTake(stateMx, portMAX_DELAY);
       int c = findCtrl(id);
-      if (c < 0) for (int i = 0; i < MAX_CTRL; i++) if (!ctrls[i].used) { c = i; memset(&ctrls[i].s, 0, sizeof ctrls[i].s); strlcpy(ctrls[i].s.id, id, 13); ctrls[i].used = true; saveCtrls(); break; }
+      if (c < 0) c = newPlace(id);
       if (c >= 0) {
         // A hello answer carries no proof. It points the hub at a controller it has no key for yet, or at one that
         // has gone quiet for a minute (it restarted and its address changed); otherwise only proven pushes move it.
@@ -286,26 +282,7 @@ static std::string udpTake(char *buf, int n, const sockaddr_in6 &from) {
     }
     // (not proven yet: it has not been told which key is the hub's; taken as before setup)
   }
-  if (isNew) {
-    for (int i = 0; i < MAX_CTRL && c < 0; i++) if (!ctrls[i].used) c = i;
-    // Full: a place held by one that never let the hub in and has been quiet for 10 minutes is taken over (so made-up
-    // ids cannot fill the hub for good).
-    for (int i = 0; i < MAX_CTRL && c < 0; i++) {
-      bool tiles = false;
-      for (int p = 0; p < PORTS; p++) tiles = tiles || ctrls[i].s.ep[p];
-      if (ctrls[i].s.keyState == KEY_NONE && !tiles && !ctrls[i].announced && ms() - ctrls[i].seen > 600000) c = i;
-    }
-    if (c >= 0) {                              // a clean place (the request lock stays)
-      SemaphoreHandle_t m = ctrls[c].mx;
-      ctrls[c] = Ctrl{};
-      links[c].reset();
-      Ctrl &f = ctrls[c];
-      f.mx = m;
-      notHeardYet(f);
-      strlcpy(f.s.id, id, 13); f.used = true;
-      saveCtrls();
-    }
-  }
+  if (isNew) c = newPlace(id);                  // a clean place (hub_store.h)
   if (c < 0) { xSemaphoreGive(stateMx); cJSON_Delete(j); return back; }
   Ctrl &k = ctrls[c];
   // Answer with the time (the controller's Schedules need it), with the proof so it can trust it.
