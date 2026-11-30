@@ -68,7 +68,10 @@ final class HubWatch {
     /// The rooms the hub gives this iPhone (each controller's Join, answered by the hub) and what the Blinds page says.
     let rooms = HubRoomKeeper()
 
-    private var browser: NWBrowser?
+    /// Bonjour's browser while it runs (the tests hand it results).
+    private(set) var browser: NWBrowser?
+    /// Starts the browser looking: on the Wi-Fi in the app; a test does not start it and hands it results itself.
+    @ObservationIgnored var startBrowser: (NWBrowser) -> Void = { $0.start(queue: .main) }
     private var poll: Task<Void, Never>?
     private var misses = 0
     private var firstMiss: Date?
@@ -81,7 +84,7 @@ final class HubWatch {
                 let f = HubWatch.foundHub(results.compactMap { if case let .bonjour(txt) = $0.metadata { txt } else { nil } })
                 Task { @MainActor in self?.noteFound(f) }
             }
-            b.start(queue: .main)
+            startBrowser(b)
             browser = b
         }
         if poll == nil {

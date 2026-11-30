@@ -145,7 +145,7 @@ struct JoinSheet: View {
         }
         .padding(24)
     }
-    private func answer(_ ok: Bool) {
+    func answer(_ ok: Bool) {
         busy = true
         Task { await ask.controller.answer(ask.phone, approve: ok, owner: owner); done() }
     }
