@@ -2448,6 +2448,14 @@ class CoverageGate(unittest.TestCase):
         r = self.G.measure('tools', src, cov, None, floor=59)
         self.assertIn('floor can go up to 61', ' '.join(r['notes']))
 
+    def test_the_floor_note_can_be_left_out(self):
+        # Measured on this Mac (check.sh): another compiler or simulator than CI's, so no "floor can go up" (#351).
+        src = {self.F: 'x = 1\n' * 1000}
+        cov = self.G.parse_lcov(lcov(self.F, {n: (1 if n <= 614 else 0) for n in range(1, 1001)}))
+        r = self.G.measure('tools', src, cov, None, floor=59, raise_note=False)
+        self.assertTrue(r['ok'], r)
+        self.assertNotIn('floor can go up', ' '.join(r['notes']))
+
     def test_a_tracked_file_missing_from_the_lcov_counts_as_uncovered(self):
         src = {self.F: 'x = 1\n' * 4, 'tools/other.py': 'a = 1\nb = 2\n# no\n\nc = 3\nd = 4\n'}
         cov = self.G.parse_lcov(lcov(self.F, {1: 1, 2: 1, 3: 1, 4: 1}))
@@ -3167,7 +3175,7 @@ class CoverageGateEdges(unittest.TestCase):
             _, excluded, errors = self.G.area_inputs('tools', ['tools/bench_json.py'])
         self.assertEqual((excluded, errors), (set(), ['tools/no-such-list.txt is missing']))
 
-    def check(self, *extra, floors=None, changed=None):
+    def check(self, *extra, floors=None, changed=None, one_file=False):
         import contextlib, io
         from unittest import mock
         with tempfile.TemporaryDirectory() as tmp:
@@ -3177,12 +3185,41 @@ class CoverageGateEdges(unittest.TestCase):
             patches = [mock.patch.object(self.G, 'changed_since', lambda base: changed or {})]
             if floors is not None:
                 patches.append(mock.patch.object(self.G, 'read_floors', lambda text: floors))
+            if one_file:  # the area is bench_json.py alone: 1 of its 3 code lines covered, 33%
+                patches.append(mock.patch.object(self.G, 'area_inputs', lambda area: (
+                    {'tools/bench_json.py': self.G.read('tools/bench_json.py')}, set(), [])))
             with contextlib.ExitStack() as stack:
                 for p in patches:
                     stack.enter_context(p)
                 said = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 code = self.G.main(['check', '--area', 'tools', '--lcov', path, '--base', 'x', *extra])
         return code, said.getvalue()
+
+    def test_check_local_never_says_a_floor_can_go_up(self):
+        code, said = self.check('--local', floors={'tools': 1}, one_file=True)
+        self.assertEqual(code, 0, said)
+        self.assertNotIn('floor can go up', said)
+
+    def test_check_in_ci_still_says_a_floor_can_go_up(self):
+        code, said = self.check(floors={'tools': 1}, one_file=True)
+        self.assertEqual(code, 0, said)
+        self.assertIn('floor can go up to', said)
+
+    def test_check_local_still_fails_under_the_floor(self):
+        code, said = self.check('--local', floors={'tools': 100}, one_file=True)
+        self.assertEqual(code, 1)
+        self.assertIn('under the floor of', said)
+
+    def test_only_the_local_gate_passes_local(self):
+        sh = self.G.read('tools/agent/check.sh')
+        self.assertRegex(sh, r'coverage_gate\.py check [^\n]*--local')
+        self.assertNotIn('--local', self.G.read('.github/workflows/ci.yml'))
+
+    def test_the_docs_say_only_ci_raises_a_floor(self):
+        flow = self.G.read('docs/agents/workflow.md')
+        self.assertNotIn('measures what CI measures', flow)
+        self.assertIn("CI's coverage comment", flow)
+        self.assertIn("CI's coverage comment", self.G.read(self.G.FLOORS))
 
     def test_no_floor_for_the_area_is_an_error(self):
         code, said = self.check(floors={})
