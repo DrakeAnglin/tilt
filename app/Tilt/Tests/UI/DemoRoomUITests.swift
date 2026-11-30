@@ -28,6 +28,14 @@ final class DemoRoomUITests: XCTestCase {
         XCTAssertTrue(says(app, "Open").waitForExistence(timeout: 20), "the room says Open")
     }
 
+    func testPullingDownTheBlindsPageKeepsTheRoom() {
+        let app = launch()
+        XCTAssertTrue(room(app).waitForExistence(timeout: 20))
+        room(app).swipeDown(velocity: .slow)
+        XCTAssertTrue(room(app).waitForExistence(timeout: 10), "the room is still there after the pull")
+        XCTAssertTrue(says(app, "Mixed tilts").waitForExistence(timeout: 10), "and still says what it said")
+    }
+
     func testDeveloperModeIsOfferedInADeveloperBuild() {
         let app = launch()
         XCTAssertTrue(room(app).waitForExistence(timeout: 20))

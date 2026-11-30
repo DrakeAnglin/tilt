@@ -121,7 +121,7 @@ Tilt app, and the hub's short ID.
 - A controller flashed with `tools/flash.sh --usb <USB port>` gets an ID label only: it has no code of its own.
 
 ### 8. Set up in the Tilt app
-Install **Tilt** from the App Store on an iPhone or iPad on your home Wi-Fi.
+Install [**Tilt** from the App Store](https://apps.apple.com/app/id6837874705) on an iPhone or iPad on your home Wi-Fi.
 
 1. **The hub first.** With the hub plugged in, the Blinds page shows **New Tilt Hub found**: tap **Connect** and type
    the code from its label. The first phone to connect is the hub's **Owner**.

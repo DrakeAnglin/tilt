@@ -66,6 +66,7 @@ struct BlindsTab: View {
                         }
                         .padding(.horizontal, 18).padding(.bottom, 30)
                     }
+                    .refreshable { await model.refresh() }        // every controller and the Tilt Hub, asked again now
                     // Every room at once, from the home page.
                     .safeAreaInset(edge: .bottom) {
                         if !split, model.controllers.contains(where: { $0.state?.b.contains(where: \.ready) == true }) {

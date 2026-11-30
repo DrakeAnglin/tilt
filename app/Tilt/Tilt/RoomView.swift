@@ -3,6 +3,7 @@ import SwiftUI
 
 /// One room: its blinds, and the gear for this controller's settings.
 struct RoomView: View {
+    @Environment(AppModel.self) private var model
     let controller: Controller
     /// Shown beside the rooms on a wide screen: the page behind supplies the background.
     var embedded = false
@@ -47,6 +48,7 @@ struct RoomView: View {
             }
             .padding(.horizontal, 18).padding(.bottom, 10)
         }
+        .refreshable { await model.refresh() }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measured = $0 }
         .background { if !embedded { AppBackground() } }
         // Open All / Close All sit at the bottom, in reach of a thumb.

@@ -89,12 +89,21 @@ enum TiltWords {
     static func asksToJoin(_ name: String) -> String { "\(name) asks to join" }
     static let rooms = "Rooms"
     static let changeRole = "Role and Rooms"
+    /// Share Tilt: the App Store listing (no country in the path, so it opens in every region) and the message the
+    /// share sheet sends with it. The only place they are written in the app; README and the site have the same link
+    /// (tools/test_tools.py keeps them the same).
+    static let appStoreLink = "https://apps.apple.com/app/id6837874705"
+    static let shareMessage = "Tilt opens and closes our blinds from your iPhone. Get the app, then ask to join when you are here."
+    /// Let Someone In, under an Owner's People list: sharing the app lets nobody in; the Owner's Let In does.
+    static let letSomeoneIn = ["Share Tilt with them.", "At your home, on your Wi-Fi, they open Tilt.", "They tap Ask to Join.", "You tap \(letIn)."]
+    /// A Guest cannot let anyone in: one line on how someone joins.
+    static let guestJoins = "Someone new opens Tilt at home and taps Ask to Join on the Tilt Hub, then an owner lets them in."
     /// The People footers: a controller's (people join through the hub now) and the hub's.
     static func controllerPeopleFooter(owner: Bool) -> String {
-        "Tap a name to change it. To add someone: on your home Wi-Fi, they open Tilt and ask to join the Tilt Hub. You let them in on the hub." + (owner ? " Swipe left on someone to remove them or change their role." : "")
+        "Tap a name to change it." + (owner ? " Swipe left on someone to remove them or change their role." : " \(guestJoins)")
     }
     static func hubPeopleFooter(owner: Bool) -> String {
-        "To add someone: on your home Wi-Fi, they open Tilt and tap Ask to Join on the Tilt Hub. You let them in here, as an owner or a guest, and they get its blinds." + (owner ? " Swipe left on someone to remove them, or to change their role and rooms." : "")
+        owner ? "Swipe left on someone to remove them, or to change their role and rooms." : guestJoins
     }
     /// A room an owner removed this phone from (or that was reset).
     static func roomGone(_ name: String) -> String { "\(name) is no longer on this iPhone: it was reset, or an owner removed you. To use it again, add it from Add." }
