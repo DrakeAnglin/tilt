@@ -60,6 +60,7 @@ struct AddControllerSheet: View {
                 }
                 if busy { Section { HStack(spacing: 12) { SlatLoader(size: 20); ProgressWords(steps: ["Reaching it through the Tilt Hub…", "Making a key for this iPhone…", "It checks in about once a second: one moment…", "Almost there…"]) } } }
                 if let problem { Section { Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.warning) } }
+                Section { ShareTiltButton() } footer: { Text("Send the app to someone you live with. They ask to join from their own iPhone.") }
             }
             }
         }
