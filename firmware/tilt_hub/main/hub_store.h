@@ -109,10 +109,10 @@ static int findCtrl(const char *id) { for (int i = 0; i < MAX_CTRL; i++) if (ctr
 // Place c as no controller left it: a clean Ctrl (its request lock kept), its link reset, its push proofs gone (in
 // flash too). It neither sets `used` nor saves ctrls. Under stateMx.
 static void cleanPlace(int c) {
-  SemaphoreHandle_t m = ctrls[c].mx;
-  ctrls[c] = Ctrl{};
-  ctrls[c].mx = m;
-  notHeardYet(ctrls[c]);
+  Ctrl f{};
+  f.mx = ctrls[c].mx;                            // set before the copy: ask() reads it without stateMx
+  notHeardYet(f);
+  ctrls[c] = f;
   links[c].reset();
   if (proofs[c].on || proofs[c].bn) { proofs[c] = {}; proofsSave(); }
 }
@@ -122,7 +122,7 @@ static void cleanPlace(int c) {
 // Under stateMx.
 static int newPlace(const char *id) {
   int c = -1;
-  for (int i = 0; i < MAX_CTRL && c < 0; i++) if (!ctrls[i].used && otaFor != i) c = i;
+  for (int i = 0; i < MAX_CTRL && c < 0; i++) if (!ctrls[i].used) c = i;   // (never otaFor: a replace waits for the update)
   for (int i = 0; i < MAX_CTRL && c < 0; i++) {
     bool tiles = false;
     for (int p = 0; p < PORTS; p++) tiles = tiles || ctrls[i].s.ep[p];

@@ -3867,6 +3867,27 @@ static void testHelloFullHub() {
   CHECK(why.empty(), ("and the place is clean (" + why + ")").c_str());
 }
 
+// A full hub where the only place that may be taken over is the one being updated: no place for a new controller,
+// by a hello answer or a push, until the update ends.
+static void testNoPlaceWhileUpdating() {
+  firstStart();
+  hubhost::setIp("0.0.0.0");                     // off Wi-Fi: none is announced on its own
+  host::advanceMs(1000);
+  const char *ids[MAX_CTRL] = {"000000000001", "000000000002", "000000000003", "000000000004"};
+  for (int i = 0; i < MAX_CTRL; i++) take(addrAt(0x10 + i), pushOf(ids[i], "0a0b0c0d"));
+  ctrls[0].s.keyState = KEY_IN;
+  ctrls[1].s.ep[0] = 4;
+  ctrls[2].announced = true;
+  host::advanceMs(600001);
+  otaFor = 3;
+  take(addrAt(0x20), dgEncode('h', 0, "200{\"id\":\"aaaaaaaaaaaa\"}"));
+  take(addrAt(0x21), pushOf("bbbbbbbbbbbb"));
+  CHECK(findCtrl("aaaaaaaaaaaa") < 0 && findCtrl("bbbbbbbbbbbb") < 0 && findCtrl(ids[3]) == 3, "the only stale place is being updated: no place, by a hello answer or a push; the old one stays");
+  otaFor = -1;
+  take(addrAt(0x20), dgEncode('h', 0, "200{\"id\":\"aaaaaaaaaaaa\"}"));
+  CHECK(findCtrl("aaaaaaaaaaaa") == 3 && findCtrl(ids[3]) < 0, "the update over: the hello answer takes it");
+}
+
 // No replace while the hub updates the old or the new one: the update task never runs on an emptied place.
 static void testReplaceDuringUpdate() {
   homeStart();
@@ -4146,6 +4167,7 @@ int main(int argc, char **argv) {
   testAllowanceNotCarried();
   testTopicAskNotCarried();
   testHelloFullHub();
+  testNoPlaceWhileUpdating();
   testReplaceDuringUpdate();
   testRoutes();
   testStatusLight();
