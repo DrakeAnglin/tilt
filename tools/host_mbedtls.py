@@ -87,7 +87,7 @@ def find(out_dir, env=None, home=None, prefixes=None, cc='cc'):
             return prefix_args(p), None
         if v and old is None:
             old = ('hub test: found mbedtls %s in %s, but the firmware needs mbedtls 3 '
-                   '(ESP-IDF, or a newer system: brew install mbedtls; apt-get install libmbedtls-dev)') % (v[1], p)
+                   '(ESP-IDF, or a system mbedtls 3: brew install mbedtls; apt-get install libmbedtls-dev)') % (v[1], p)
     return None, old or INSTALL
 
 

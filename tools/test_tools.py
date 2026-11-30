@@ -483,6 +483,41 @@ class ReleaseCI(unittest.TestCase):
         finally:
             release_ci._get = get
 
+    def test_verify_checks_a_rebuild_of_a_version_already_published(self):
+        """A pull request that raises no version rebuilds files with the names already published: verify() checks
+        them (their bytes changed), skips the fetched files left as they were, and files lists them all."""
+        import json, subprocess
+        from unittest import mock
+        site = {'firmware.json': json.dumps({'beta': {'version': '2.2.0', 'file': 'tilt-2.2.0.bin', 'patches': [{'file': 'tilt-2.2.0-from-2.1.0.patch'}]},
+                                             'hub': {'version': '0.3.3', 'file': 'tilt-hub-0.3.3.bin'}}).encode(),
+                'tilt-2.1.0.bin': b'old', 'tilt-2.2.0.bin': b'new', 'tilt-2.2.0-from-2.1.0.patch': b'p', 'tilt-hub-0.3.3.bin': b'h'}
+        releases = [{'draft': False, 'prerelease': False, 'published_at': '2026-11-01', 'assets': [{'name': n, 'browser_download_url': 'u:' + n} for n in site]}]
+        get = lambda url: json.dumps(releases).encode() if url.startswith('https://api') else site[url[2:]]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(release_ci, '_get', get), mock.patch.object(release_ci, 'OUT', d):
+            release_ci.fetch(d)
+            key, pub = os.path.join(d, 'k.pem'), os.path.join(d, 'p.pem')
+            subprocess.run(['openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', key], check=True)
+            subprocess.run(['openssl', 'ec', '-in', key, '-pubout', '-out', pub], check=True, capture_output=True)
+            with mock.patch.object(release_firmware, 'KEY', key):
+                for name, tail in [('tilt-2.2.0.bin', b'TILTSIG1'), ('tilt-2.2.0-from-2.1.0.patch', b'TILTDLT1'), ('tilt-hub-0.3.3.bin', b'TILTSIG1')]:
+                    body = name.encode() * 20
+                    open(os.path.join(d, name), 'wb').write(body + release_firmware.sign(body) + tail)
+            import contextlib, io
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                release_ci.verify(pub, d)
+            self.assertEqual(said.getvalue().split('\n')[:-1], ['signature ok: ' + n for n in
+                             ('tilt-2.2.0-from-2.1.0.patch', 'tilt-2.2.0.bin', 'tilt-hub-0.3.3.bin')])
+            self.assertEqual(len(self.run_main('files').split()), 4)
+            open(os.path.join(d, 'tilt-hub-0.3.3.bin'), 'r+b').write(b'X')
+            with self.assertRaises(SystemExit) as e:
+                release_ci.verify(pub, d)
+            self.assertEqual(e.exception.code, 'bad signature: tilt-hub-0.3.3.bin')
+            for name in ('tilt-2.2.0.bin', 'tilt-2.2.0-from-2.1.0.patch', 'tilt-hub-0.3.3.bin'):
+                open(os.path.join(d, name), 'wb').write(site[name])          # nothing rebuilt: as before
+            with self.assertRaises(SystemExit) as e:
+                release_ci.verify(pub, d)
+            self.assertEqual(e.exception.code, 'nothing was built')
+
     def test_listed_files_names_every_image_and_patch_once(self):
         listing = {'stable': {'file': 'tilt-2.3.0.bin', 'patches': [{'file': 'tilt-2.3.0-from-2.2.0.patch'}]},
                    'beta': {'file': 'tilt-2.3.0.bin', 'patches': [{'file': 'tilt-2.3.0-from-2.2.0.patch'}]},
