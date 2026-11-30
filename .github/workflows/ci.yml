@@ -3,6 +3,7 @@ name: CI
 # Runs the same tests as tools/agent/check.sh on every pull request and on main, plus the Tilt Hub build and the
 # controller build (ESP-IDF, release kind), each when its code changed. The coverage job holds every pull request to
 # the coverage rule (docs/agents/workflow.md, "Coverage") and keeps one comment on it up to date.
+# The app tests run twice at the same time, on two Macs: plain (app) and with coverage on (app-coverage).
 on:
   pull_request:
   push:
@@ -18,6 +19,7 @@ permissions:
 jobs:
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       app: ${{ steps.find.outputs.app }}
       hub: ${{ steps.find.outputs.hub }}
@@ -61,23 +63,40 @@ jobs:
 
   firmware:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y libmbedtls-dev libcjson-dev clang llvm   # mbedtls: the hub tests; cjson: the hub board test; clang, llvm: coverage
       - run: tools/firmware_tests.sh
       - name: Coverage
         run: tools/coverage.sh firmware coverage
-      - uses: actions/upload-artifact@v4
+      # Two tries, each with its own limit, so a slow upload cannot eat the job's: the coverage gate needs these numbers.
+      - id: upload
+        uses: actions/upload-artifact@v4
         if: always()
+        timeout-minutes: 3
+        continue-on-error: true
         with:
           name: coverage-firmware
           path: |
             coverage/firmware.lcov
             coverage/firmware.log
           if-no-files-found: ignore
+      - name: Upload coverage-firmware (second try)
+        uses: actions/upload-artifact@v4
+        if: always() && steps.upload.outcome == 'failure'
+        timeout-minutes: 5
+        with:
+          name: coverage-firmware
+          path: |
+            coverage/firmware.lcov
+            coverage/firmware.log
+          if-no-files-found: ignore
+          overwrite: true
 
   tools:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -90,20 +109,37 @@ jobs:
       - run: python3 -m unittest hardware/mechanical/fusion/test_geometry.py   # the gear math (not measured: not one of the four areas)
       - name: Coverage
         run: tools/coverage.sh tools coverage
-      - uses: actions/upload-artifact@v4
+      # Two tries, each with its own limit, so a slow upload cannot eat the job's: the coverage gate needs these numbers.
+      - id: upload
+        uses: actions/upload-artifact@v4
         if: always()
+        timeout-minutes: 3
+        continue-on-error: true
         with:
           name: coverage-tools
           path: |
             coverage/tools.lcov
             coverage/tools.log
           if-no-files-found: ignore
+      - name: Upload coverage-tools (second try)
+        uses: actions/upload-artifact@v4
+        if: always() && steps.upload.outcome == 'failure'
+        timeout-minutes: 5
+        with:
+          name: coverage-tools
+          path: |
+            coverage/tools.lcov
+            coverage/tools.log
+          if-no-files-found: ignore
+          overwrite: true
 
+  # The app tests, once, plain. No artifact here, so an upload can never touch whether the tests passed.
+  # One run of the app tests takes 15-32 minutes when it passes, 41 the slowest failing one seen (2026-11-29/30).
   app:
     needs: changes
     if: needs.changes.outputs.app == 'true'
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       # The runner's default Xcode can be older than the app needs (its SDK lacks APIs the app uses): take its newest.
@@ -112,16 +148,44 @@ jobs:
           X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
           sudo xcode-select -s "$X" && xcodebuild -version
       - run: tools/app_tests.sh
+
+  # The same app tests with coverage on, on a second Mac at the same time as app, so the two runs do not add up.
+  app-coverage:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60      # the same measured times as app
+    steps:
+      - uses: actions/checkout@v4
+      - name: Newest Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$X" && xcodebuild -version
       - name: Coverage
         run: tools/coverage.sh app coverage
-      - uses: actions/upload-artifact@v4
+      # Two tries, each with its own limit, so a slow upload cannot eat the job's: the coverage gate needs these numbers.
+      - id: upload
+        uses: actions/upload-artifact@v4
         if: always()
+        timeout-minutes: 3
+        continue-on-error: true
         with:
           name: coverage-app
           path: |
             coverage/app.lcov
             coverage/app.log
           if-no-files-found: ignore
+      - name: Upload coverage-app (second try)
+        uses: actions/upload-artifact@v4
+        if: always() && steps.upload.outcome == 'failure'
+        timeout-minutes: 5
+        with:
+          name: coverage-app
+          path: |
+            coverage/app.lcov
+            coverage/app.log
+          if-no-files-found: ignore
+          overwrite: true
 
   hub-build:
     name: Tilt Hub build
@@ -169,8 +233,9 @@ jobs:
   # can write to a stranger's code.
   coverage:
     if: always()
-    needs: [changes, firmware, tools, app]
+    needs: [changes, firmware, tools, app-coverage]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: write
@@ -208,8 +273,11 @@ jobs:
             --limit 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
           [ -z "$ID" ] || gh run download "$ID" --repo "$GITHUB_REPOSITORY" -n coverage-report -D main-report 2>/dev/null ||
             echo "no coverage report from main yet"
+      # Information only (the comment below reads the folder, not this artifact): one short try, never a red check.
       - uses: actions/upload-artifact@v4
         if: always()
+        timeout-minutes: 3
+        continue-on-error: true
         with:
           name: coverage-report
           path: coverage-report
@@ -234,7 +302,7 @@ jobs:
   # A workflow its path filter did not start is not needed, so there is nothing to wait for.
   ci:
     if: always()
-    needs: [changes, firmware, tools, app, hub-build, controller-build, coverage]
+    needs: [changes, firmware, tools, app, app-coverage, hub-build, controller-build, coverage]
     runs-on: ubuntu-latest
     timeout-minutes: 350      # the App release dry run alone may take 120, after waiting for an earlier one
     permissions:

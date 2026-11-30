@@ -32,6 +32,7 @@ jobs:
   plan:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # The App Store Connect key lives in the "app-store" environment, allowed for the main branch only.
     environment: app-store
     permissions:
@@ -118,6 +119,7 @@ jobs:
     needs: [plan, release]
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write
     steps:

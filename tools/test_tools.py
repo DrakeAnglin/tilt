@@ -1533,18 +1533,6 @@ class FirmwareBuildCI(unittest.TestCase):
         self.assertEqual(len(release), 1)
         self.assertEqual(set(re.findall(image, self.workflow('ci.yml'))), release)
 
-    def test_ci_check_waits_for_the_hub_build(self):
-        import re
-        job = re.search(r'^  ci:\n(.*?)(?=^  \S|\Z)', self.workflow('ci.yml'), re.M | re.S).group(1)
-        needs = re.search(r'^    needs: \[([^\]]*)\]', job, re.M).group(1)
-        self.assertIn('hub-build', [n.strip() for n in needs.split(',')])
-
-    def test_ci_check_waits_for_the_controller_build(self):
-        import re
-        job = re.search(r'^  ci:\n(.*?)(?=^  \S|\Z)', self.workflow('ci.yml'), re.M | re.S).group(1)
-        needs = re.search(r'^    needs: \[([^\]]*)\]', job, re.M).group(1)
-        self.assertIn('controller-build', [n.strip() for n in needs.split(',')])
-
     def test_ci_builds_the_controller_like_a_release(self):
         script = open(os.path.join(HERE, 'firmware_build_ci.sh')).read()
         release = open(os.path.join(HERE, 'release_firmware.py')).read()
@@ -1568,6 +1556,106 @@ class FirmwareBuildCI(unittest.TestCase):
         for path in ('firmware/blinds_matter/test/logic_test.cpp', 'app/x.swift', 'docs/x.md',
                      'firmware/tilt_hub/main/app_main.cpp'):
             self.assertFalse(builds(path), path)
+
+
+class WorkflowLimits(unittest.TestCase):
+    """Time limits, the two app jobs and the upload tries in .github/workflows/ (#334). Plain text, no YAML package."""
+
+    DIR = os.path.join(HERE, '..', '.github', 'workflows')
+
+    def files(self):
+        return sorted(n for n in os.listdir(self.DIR) if n.endswith(('.yml', '.yaml')))
+
+    def jobs(self, name):
+        """{job name: its text} for one workflow file."""
+        import re
+        text = open(os.path.join(self.DIR, name)).read()
+        body = re.search(r'^jobs:\n(.*)', text, re.M | re.S).group(1)
+        parts = re.split(r'^  ([\w-]+):[ \t]*\n', body, flags=re.M)
+        return dict(zip(parts[1::2], parts[2::2]))
+
+    def steps(self, job):
+        """Each step of a job, as its text."""
+        import re
+        return ['        ' + s for s in re.split(r'^      - ', job.split('\n    steps:\n', 1)[1], flags=re.M)[1:]]
+
+    def line(self, text, key, indent=4):
+        import re
+        m = re.search(r'^ {%d}%s: *(.*)$' % (indent, re.escape(key)), text, re.M)
+        return m.group(1).strip() if m else None
+
+    def needs(self, job):
+        return {n.strip() for n in self.line(job, 'needs').strip('[]').split(',')}
+
+    def test_every_job_has_a_time_limit(self):
+        missing = [f'{f}: {j}' for f in self.files() for j, text in self.jobs(f).items()
+                   if not (self.line(text, 'timeout-minutes') or '').split('#')[0].strip().isdigit()]
+        self.assertEqual(missing, [])
+
+    def test_app_tests_and_app_coverage_run_side_by_side(self):
+        jobs = self.jobs('ci.yml')
+        self.assertIn('app-coverage', list(jobs))
+        app, cov = jobs['app'], jobs['app-coverage']
+        self.assertIn('run: tools/app_tests.sh', app)
+        self.assertNotIn('coverage.sh', app)
+        self.assertNotIn('upload-artifact', app)
+        self.assertIn('run: tools/coverage.sh app coverage', cov)
+        self.assertNotIn('app_tests.sh', cov)
+        for key in ('needs', 'if', 'runs-on'):
+            self.assertEqual(self.line(app, key), self.line(cov, key), key)
+        self.assertEqual(self.line(app, 'needs'), 'changes')
+        for job in (app, cov):
+            self.assertIn('name: Newest Xcode', job)
+            self.assertEqual(self.line(job, 'timeout-minutes').split('#')[0].strip(), '60')
+
+    def test_coverage_job_reads_app_coverage(self):
+        needs = self.needs(self.jobs('ci.yml')['coverage'])
+        self.assertIn('app-coverage', needs)
+        self.assertNotIn('app', needs)
+
+    def test_ci_check_waits_for_every_other_job(self):
+        jobs = self.jobs('ci.yml')
+        self.assertEqual(set(jobs) - {'ci'} - self.needs(jobs['ci']), set())
+
+    def uploads(self):
+        """(file, job, step text) for every actions/upload-artifact step."""
+        return [(f, j, s) for f in self.files() for j, text in self.jobs(f).items()
+                for s in self.steps(text) if (self.line(s, 'uses', 8) or '').startswith('actions/upload-artifact')]
+
+    def test_every_upload_has_its_own_short_limit(self):
+        bad = []
+        for f, j, s in self.uploads():
+            limit = (self.line(s, 'timeout-minutes', 8) or '').split('#')[0].strip()
+            if not limit.isdigit() or int(limit) > 5:
+                bad.append(f'{f}: {j}: {self.line(s, "name", 10)}')
+        self.assertEqual(bad, [])
+
+    def test_gate_uploads_are_tried_twice(self):
+        import re
+        found = {}
+        for f, j, s in self.uploads():
+            found.setdefault(self.line(s, 'name', 10), []).append((f, j, s))
+        for artifact in ('coverage-firmware', 'coverage-tools', 'coverage-app', 'release'):
+            with self.subTest(artifact=artifact):
+                tries = found.get(artifact, [])
+                self.assertEqual(len(tries), 2, artifact)
+                (f1, j1, first), (f2, j2, second) = tries
+                self.assertEqual((f1, j1), (f2, j2))
+                self.assertEqual(self.line(first, 'continue-on-error', 8), 'true')
+                self.assertEqual(self.line(first, 'timeout-minutes', 8), '3')
+                ident = self.line(first, 'id', 8)
+                self.assertTrue(ident, 'the first try has an id')
+                self.assertRegex(self.line(second, 'if', 8) or '',
+                                 r"steps\.%s\.outcome == 'failure'" % re.escape(ident))
+                self.assertEqual(self.line(second, 'timeout-minutes', 8), '5')
+                self.assertEqual(self.line(second, 'overwrite', 10), 'true')
+                self.assertIsNone(self.line(second, 'continue-on-error', 8))
+
+    def test_coverage_report_upload_never_fails_the_check(self):
+        report = [s for f, j, s in self.uploads() if self.line(s, 'name', 10) == 'coverage-report']
+        self.assertEqual(len(report), 1)
+        self.assertEqual(self.line(report[0], 'continue-on-error', 8), 'true')
+        self.assertEqual(self.line(report[0], 'timeout-minutes', 8), '3')
 
 
 class FirmwareSize(unittest.TestCase):
