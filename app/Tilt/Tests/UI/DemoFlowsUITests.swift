@@ -34,10 +34,23 @@ final class DemoFlowsUITests: XCTestCase {
             for _ in 0..<6 where !(e.exists && e.isHittable) { app.swipeUp(velocity: .slow); _ = e.waitForExistence(timeout: 1) }
         }
         wait(e, what)
+        // A button can be on screen before it can be pressed (a setup step waits for the reading to hold still): a tap
+        // then does nothing. On a slow CI runner that is often (#335).
+        if !e.isEnabled && !e.wait(for: \.isEnabled, toEqual: true, timeout: 30) { XCTFail("\(what) can never be pressed") }
         e.tap()
     }
-    /// Flip a switch (its own knob: a tap on the row's label does not flip it).
-    private func flip(_ name: String) { tap(app.switches[name].firstMatch.switches.firstMatch, "the \(name) switch") }
+    /// Flip a switch (its own knob: a tap on the row's label does not flip it), and once more if the tap was lost.
+    private func flip(_ name: String) {
+        let knob = app.switches[name].firstMatch.switches.firstMatch
+        wait(knob, "the \(name) switch")
+        let before = knob.value as? String
+        for _ in 0..<3 {
+            tap(knob, "the \(name) switch")
+            let flipped = NSPredicate { _, _ in (knob.value as? String) != before }
+            if XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: flipped, object: nil)], timeout: 5) == .completed { return }
+        }
+        XCTFail("the \(name) switch does not flip")
+    }
     /// Stop the blinds while they move: Stop (or Stop All) takes the bar's place, and goes again once they are there.
     /// A short demo move can be over before the app's next ask (1.2 s apart while nothing moves) sees it, above all on a
     /// slow CI runner (#335): then Stop never shows, and the bar's own buttons are back instead.
