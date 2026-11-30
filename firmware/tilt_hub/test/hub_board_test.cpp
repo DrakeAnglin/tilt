@@ -1206,6 +1206,12 @@ static void testCloudKey() {
   buildKeyHex = notHex.c_str();
   cloudFirstStart();
   CHECK(!host::flashHas("hub", "ckid") && !host::flashHas("hub", "ckkey") && !ckKeyOk, "a build key that is not hex: not saved");
+  std::string upper = TEST_KEY_HEX;
+  for (char &ch : upper) ch = (char)toupper((unsigned char)ch);
+  CHECK(upper != TEST_KEY_HEX, "the test key has a letter");
+  buildKeyHex = upper.c_str();
+  cloudFirstStart();
+  CHECK(!host::flashHas("hub", "ckid") && !host::flashHas("hub", "ckkey") && !ckKeyOk, "a build key in upper case: not saved (#349)");
   host::putFlashStr("hub", "ckid", "devkey1");
   cloudStart();
   CHECK(!ckKeyOk, "a key ID in flash with no key: no key");
@@ -2549,9 +2555,10 @@ static void testPushFields(const std::string &wireDir) {
         "a new owner state or name: announced again with them, its hello asked again");
   take(a, pushOf("6055f9aabb0c", "a1b2c3d4", ",\"own\":0,\"name\":\"Den\""));
   CHECK(ctrls[0].announced && sv->sets == sets + 1, "the same again: not announced again");
-  const char *bad[5] = {"S00not json", "S00{\"boot\":\"a1b2c3d4\"}", "S00{\"id\":\"short\",\"boot\":\"a1b2c3d4\"}", "S00{\"id\":\"ffffffffffff\"}", "S00{\"id\":\"ffffffffffff\",\"boot\":\"zz\"}"};
+  const char *bad[6] = {"S00not json", "S00{\"boot\":\"a1b2c3d4\"}", "S00{\"id\":\"short\",\"boot\":\"a1b2c3d4\"}", "S00{\"id\":\"ffffffffffff\"}", "S00{\"id\":\"ffffffffffff\",\"boot\":\"zz\"}",
+                        "S00{\"id\":\"ffffffffffff\",\"boot\":\"A1B2C3D4\"}"};
   for (const char *b : bad) take(a, b);
-  CHECK(findCtrl("ffffffffffff") < 0 && !ctrls[1].used, "not JSON, no id or a short one, no boot id or a bad one: nothing");
+  CHECK(findCtrl("ffffffffffff") < 0 && !ctrls[1].used, "not JSON, no id or a short one, no boot id or a bad one (upper case too, #349): nothing");
 }
 
 // Proven pushes (tilt_link.h pushAccept), with wire/link.json's push and the time sent back with its proof.

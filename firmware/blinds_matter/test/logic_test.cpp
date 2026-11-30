@@ -1095,13 +1095,24 @@ int main() {
   CHECK(hubRule("/api/makeowner", them) == nullptr, "the hub's key may change a phone's role");
   CHECK(hubRule("/api/revoke", "all") != nullptr, "the hub's key may not remove every phone");
   CHECK(hubRule("/api/makeowner", me) != nullptr && hubRule("/api/approve", me) != nullptr, "the hub's key may not change its own role");
-  {  // its own id spelled another way the handler's unhex still reads (#305 review M1): refused, as is any other spelling
+  {  // the one hex reader (#349): lower-case hex only, exact length, so an id has one spelling
+    uint8_t b[8] = {0};
+    const uint8_t want[8] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef};
+    CHECK(unhex("0123456789abcdef", b, 8) && memcmp(b, want, 8) == 0, "unhex reads a lower-case id into its 8 bytes");
+    CHECK(hexOf(b, 8) == "0123456789abcdef", "hexOf of the bytes read gives the same text back");
+    for (const char *bad : {"0123456789ABCDEF", "0123456789abcdeF", "+123456789abcdef", "-123456789abcdef",
+                            " 123456789abcdef", "0123456789abcde ", "0123456789abcdeg", "0123456789abcde",
+                            "0123456789abcdef0", ""})
+      CHECK(!unhex(bad, b, 8), (std::string("unhex refuses \"") + bad + "\"").c_str());
+    CHECK(unhex("", b, 0), "a 0-byte read of \"\" is fine");
+  }
+  {  // its own id spelled another way (#305 review M1): refused, as is any other spelling
     std::string up = me;
     for (char &ch : up) ch = (char)toupper((unsigned char)ch);
     for (const std::string &c : {up, " " + me.substr(1), "+" + me.substr(1), me + " ", me.substr(0, 15), std::string("AABBCCDDEEFF0011")})
       CHECK(hubRule("/api/makeowner", c) != nullptr, ("the hub's key: a cid not written as ids are (" + c + ") is refused").c_str());
     CHECK(canonicalCid(them) && !canonicalCid("all") && !canonicalCid("") && !canonicalCid("1122334455667g88"), "the one spelling of an id: 16 lower-case hex");
-    CHECK(permitRule(KEEPER, true, false, up, me) == nullptr, "an Owner's phone is not held to it (the handler finds the phone either way)");
+    CHECK(permitRule(KEEPER, true, false, up, me) == nullptr, "an Owner's phone is not held to it (the handler answers \"bad id\")");
   }
   CHECK(permitRule(KEEPER, true, true, "all", me) != nullptr, "not even a hub key made an Owner may remove every phone");
   CHECK(permitRule(KEEPER, true, false, "all", me) == nullptr, "an Owner's phone may remove every phone");
@@ -1418,8 +1429,7 @@ int main() {
                       "66cf00";
     CHECK(sizeof(HomeCode) == 144 && strlen(hex) == 2 * sizeof(HomeCode), "HomeCode is 144 bytes, as the Mac's tool writes it");
     HomeCode t;
-    uint8_t *b = (uint8_t *)&t;
-    for (size_t i = 0; i < sizeof t; i++) { char h[3] = {hex[2 * i], hex[2 * i + 1], 0}; b[i] = (uint8_t)strtol(h, nullptr, 16); }
+    CHECK(unhex(hex, (uint8_t *)&t, sizeof t), "the tool's Apple Home code is lower-case hex");
     CHECK(homeCodeKeep(t, sizeof t), "the tool's Apple Home code is kept");
     CHECK(t.pin == 20202021 && t.disc == 3840 && t.iter == 1000 && t.salt[0] == 0 && t.salt[31] == 0x1f,
           "the tool's passcode, discriminator, iterations and salt land in their fields");
