@@ -2,9 +2,11 @@
 """The coverage rule (docs/agents/workflow.md, "Coverage"): every pull request covers at least 90% of its changed
 lines in our own code, and no area drops under its floor (tools/coverage-floors.txt).
 
-  tools/coverage_gate.py check --area <area> --lcov <file> --log <file> [--base <ref>] [--out <dir>]
+  tools/coverage_gate.py check --area <area> --lcov <file> --log <file> [--base <ref>] [--out <dir>] [--local]
       One area: tests passed and failed, overall coverage, changed-lines coverage against <ref> (left out: no
       changed-lines gate, as on a push to main), the uncovered changed lines. Exit 1 when the area fails.
+      --local: measured on this machine, not in CI (tools/agent/check.sh). Its numbers can differ from CI's, so it
+      never says a floor can go up; everything else is the same.
   tools/coverage_gate.py comment --results <dir> --head <sha> --run-url <url> [--main <dir>] [--skip <area>=<why>]...
                                  [--summary <file>] [--post <pr> --repo <owner/name>]
       The table for every area, from the results `check --out` wrote: to the job summary file, and posted as the one
@@ -166,9 +168,10 @@ def test_counts(log):
     return passed, failed
 
 
-def measure(area, sources, cov, changed=None, excluded=(), floor=0, log='', errors=()):
+def measure(area, sources, cov, changed=None, excluded=(), floor=0, log='', errors=(), raise_note=True):
     """One area's result. sources: {path: text} of the area's files; cov: parse_lcov(); changed: diff_lines(), or
-    None for no changed-lines gate. A file of ours that is in no LCOV record (no test compiled it) counts as all not
+    None for no changed-lines gate; raise_note: say "floor can go up to N" (False when measured off CI: only CI's
+    number may raise a floor). A file of ours that is in no LCOV record (no test compiled it) counts as all not
     covered; one in a record with no lines (compiled, no function) is 0/0 and none of its changed lines count."""
     lines = {}
     for path in sorted(sources):
@@ -207,7 +210,7 @@ def measure(area, sources, cov, changed=None, excluded=(), floor=0, log='', erro
         ok = False
         r['notes'].append('overall %.1f%% is under the floor of %d%% by %.1f points'
                           % (r['overall'], floor, floor - r['overall']))
-    elif int(r['overall']) > floor:
+    elif raise_note and int(r['overall']) > floor:
         r['notes'].append('floor can go up to %d (%s)' % (int(r['overall']), FLOORS))
     r['ok'] = ok
     return r
@@ -302,7 +305,7 @@ def check(args):
         with open(args.log, errors='replace') as f:
             log = f.read()
     r = measure(args.area, sources, cov, changed_since(args.base) if args.base else None, excluded,
-                floors.get(args.area, 0), log, errors)
+                floors.get(args.area, 0), log, errors, raise_note=not args.local)
     print('%s: %s' % (r['name'], summary_line(r)))
     for line in r['errors'] + r['notes']:
         print('  ' + line)
@@ -474,6 +477,7 @@ def main(argv):
     c.add_argument('--log')
     c.add_argument('--base')
     c.add_argument('--out')
+    c.add_argument('--local', action='store_true', help='measured off CI: no "floor can go up" note')
     m = sub.add_parser('comment')
     m.add_argument('--results', required=True)
     m.add_argument('--head', required=True)

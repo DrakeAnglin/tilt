@@ -1,6 +1,7 @@
 #!/bin/sh
 # Run every test an agent can run on this Mac before opening a pull request. Same tests as CI, then the same
-# coverage gate as CI (docs/agents/workflow.md, "Coverage").
+# coverage gate as CI (docs/agents/workflow.md, "Coverage"). This Mac's numbers can differ from CI's (the app by about
+# a point), so the gate runs with --local and never says a floor can go up: only CI's number may raise one.
 #   tools/agent/check.sh          firmware + tools, and the app tests (test programs and Xcode tests) if app files changed
 #   tools/agent/check.sh --all    everything
 set -e
@@ -38,7 +39,7 @@ AREAS="controller:firmware hub:firmware tools:tools"
 [ -z "$APP" ] || { covrun app; AREAS="$AREAS app:app"; }
 FAIL=""
 for A in $AREAS; do
-  python3 tools/coverage_gate.py check --area "${A%%:*}" --lcov "$COV/${A#*:}.lcov" --log "$COV/${A#*:}.log" --base origin/main ||
+  python3 tools/coverage_gate.py check --area "${A%%:*}" --lcov "$COV/${A#*:}.lcov" --log "$COV/${A#*:}.log" --base origin/main --local ||
     FAIL="$FAIL ${A%%:*}"
 done
 [ -z "$FAIL" ] || { echo "check: the coverage gate failed for:$FAIL (docs/agents/workflow.md, \"Coverage\")" >&2; exit 1; }
