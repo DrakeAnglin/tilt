@@ -3689,6 +3689,208 @@ static void testReplace() {
         "Matter not running: the tiles move, none dropped");
 }
 
+// ---- a place on the hub (hub_store.h newPlace, cleanPlace): whichever way a controller gets one, nothing of the
+// controller before it is left, and a freed place keeps nothing of the old one (#337).
+static uint32_t allowanceOf(int c) { return uploadUntil[c]; }   // an Owner's upload allowance for the place
+static uint32_t topicAskedAt(int c) { return topicAsk.at[c]; }  // when the place's alert topic was last asked
+static PushProof proofInFlash(int c) {
+  PushProof p = {};
+  std::vector<uint8_t> b = host::flashBlob("hub", "proof");
+  if (b.size() == sizeof proofs) memcpy(&p, b.data() + c * sizeof(PushProof), sizeof p);
+  return p;
+}
+// The first thing in place c that a clean place does not hold ("" none), its request lock `mx` kept. byHello: a hello
+// answer filled in its address, short address, when it was heard and its name, so those are not looked at.
+static std::string notClean(int c, SemaphoreHandle_t mx, bool byHello) {
+  const Ctrl &k = ctrls[c];
+  Saved none = {};
+  if (byHello) strlcpy(none.id, k.s.id, sizeof none.id);
+  if (memcmp(&k.s, &none, sizeof none)) return "its saved part (key, tiles)";
+  if (!byHello && (k.used || k.addrOk || k.seen || k.name[0] || k.rloc)) return "used, its address or name";
+  if (k.fw[0] || k.low || k.closeUp || k.cv) return "its firmware, under the cut-off, close up or settings checksum";
+  if (k.pct != -1 || k.chg != -1 || k.src != -1 || k.sep != -1 || k.own != -1) return "battery, charging, source, tile setting or owner (not said)";
+  for (int p = 0; p < PORTS; p++) {
+    const Ctrl::B &b = k.b[p];
+    if (b.name[0] || b.hid || b.ok || b.mov || b.tilt != INT32_MIN || b.tgt != INT32_MIN) return "a blind";
+    if (k.tileLift[p] != -1 || k.tileOp[p] != -1 || k.tileLabel[p][0]) return "a tile shown in Home";
+  }
+  if (k.pushBoot[0] || !k.hello.empty() || k.helloBoot[0] || k.announced) return "its boot id, hello or announced";
+  if (k.firstSeen || k.pushN) return "when it was met, or its push count";
+  if (k.otaSt || k.otaPct || k.otaErr[0]) return "its update state";
+  if (allowanceOf(c) || topicAskedAt(c)) return "an upload allowance or a topic ask";
+  if (k.mx != mx || !k.mx) return "its request lock";
+  uint8_t b[4];
+  if (links[c].boot(b)) return "the link's boot id";
+  PushProof f = proofInFlash(c);
+  if (proofs[c].on || proofs[c].bn || f.on || f.bn) return "its push proofs (in memory or flash)";
+  return "";
+}
+// Everything a controller can leave in place c: what it said, Home, its link, its proofs, an allowance, a topic ask.
+static void fillPlace(int c, const char *id) {
+  FakeCtl &f = onLink(c, id);
+  Ctrl &k = ctrls[c];
+  strlcpy(k.name, "Old", sizeof k.name); strlcpy(k.fw, "2.2.0", sizeof k.fw);
+  k.pct = 50; k.low = 1; k.chg = 1; k.src = 2; k.closeUp = 1; k.sep = 1; k.own = 1; k.cv = 77;
+  for (int p = 0; p < PORTS; p++) {
+    strlcpy(k.b[p].name, "Left", sizeof k.b[p].name);
+    k.b[p].hid = 1; k.b[p].ok = 1; k.b[p].tilt = 10; k.b[p].tgt = 20; k.b[p].mov = 1;
+    k.tileLift[p] = 30; k.tileOp[p] = 1; strlcpy(k.tileLabel[p], "Left", sizeof k.tileLabel[p]);
+  }
+  k.s.ep[0] = 7; k.s.sep = 1;
+  strlcpy(k.pushBoot, "01020304", sizeof k.pushBoot); k.hello = "{}"; strlcpy(k.helloBoot, "01020304", sizeof k.helloBoot);
+  k.announced = true; k.firstSeen = ms(); k.pushN = 9; k.seen = ms(); k.rloc = 5;
+  k.otaSt = OTA_DONE; k.otaPct = 100; strlcpy(k.otaErr, "x", sizeof k.otaErr);
+  allowUpload(c);
+  topicAsk.at[c] = ms() | 1;
+  links[c].setBoot(f.boot);
+  proofs[c] = {1, 42};
+  proofsSave();
+}
+
+// A hello answer into a freed place: a clean place, and a replace waits for its own first push.
+static void testHelloPlace() {
+  firstStart();
+  SimPhone o;
+  std::string resp;
+  CHECK(claim(o, "24681357", resp) == 200, "an Owner is in");
+  host::advanceMs(1000);
+  onLink(1, "0011223344ff");
+  fillPlace(0, "a0b1c2d3e4f5");
+  SemaphoreHandle_t mx = ctrls[0].mx;
+  ctrls[0].used = false;                         // freed, as an older hub left it
+  sockaddr_in6 a = addrAt(0x1c00);
+  take(a, dgEncode('h', 0, "200{\"id\":\"a0b1c2d3e4f6\",\"name\":\"New\"}"));
+  CHECK(findCtrl("a0b1c2d3e4f6") == 0 && sameAddr(ctrls[0].addr, a) && !strcmp(ctrls[0].name, "New"), "a hello answer from a new controller: the freed place, its address and name");
+  std::string why = notClean(0, mx, true);
+  CHECK(why.empty(), ("a hello answer into a freed place: nothing of the old one (" + why + ")").c_str());
+  CHECK(flashSaved(0).ep[0] == 0 && !strcmp(flashSaved(0).id, "a0b1c2d3e4f6"), "saved: its id, no tiles");
+  CHECK(field(cmdOf(o, "/api/replace?old=0011223344ff&new=a0b1c2d3e4f6"), "err") == "only just after setup", "a replace before its first push: refused");
+  take(a, pushOf("a0b1c2d3e4f6"));
+  CHECK(cmdOf(o, "/api/replace?old=0011223344ff&new=a0b1c2d3e4f6") == "{\"ok\":1}", "after its first push: done");
+}
+
+// A replace empties the old one's place: off Bonjour, its proofs gone from flash, the place as a never-used one.
+static void testReplaceEmpties() {
+  firstStart();
+  SimPhone o;
+  std::string resp;
+  CHECK(claim(o, "24681357", resp) == 200, "an Owner is in");
+  host::advanceMs(1000);
+  fillPlace(0, "a0b1c2d3e4f5");
+  announce(0);
+  CHECK(hubhost::service(viaHub("a0b1c2d3e4f5")) && ctrls[0].announced, "the old one announced");
+  SemaphoreHandle_t mx = ctrls[0].mx;
+  onLink(1, "0011223344ff");
+  ctrls[1].firstSeen = ms();
+  CHECK(cmdOf(o, "/api/replace?old=a0b1c2d3e4f5&new=0011223344ff") == "{\"ok\":1}", "replaced");
+  CHECK(!hubhost::service(viaHub("a0b1c2d3e4f5")), "the old one's record off Bonjour");
+  std::string why = notClean(0, mx, false);
+  CHECK(why.empty(), ("the old one's place: as a never-used one (" + why + ")").c_str());
+  CHECK(ctrls[1].s.ep[0] == 7 && ctrls[1].used, "the new one has its tile");
+}
+
+// A proven push from a new controller in a place whose proofs said boot count 42: taken.
+static void testProvenInReusedPlace() {
+  firstStart();
+  host::setWallClock(1795319000);
+  host::advanceMs(1000);
+  fillPlace(0, "a0b1c2d3e4f5");
+  onLink(1, "0011223344ff");
+  ctrls[1].firstSeen = ms();
+  CHECK(replaceJson("a0b1c2d3e4f5", "0011223344ff") == "{\"ok\":1}", "the old one replaced: its place freed");
+  sockaddr_in6 a = addrAt(3);
+  take(a, pushOf("a0b1c2d3e4f6"));
+  CHECK(findCtrl("a0b1c2d3e4f6") == 0, "a new controller: the freed place");
+  FakeCtl &f = onLink(0, "a0b1c2d3e4f6");        // it lets the hub in
+  f.at = a; ctrls[0].addr = a;
+  uint8_t link[32], boot[4] = {0xa1, 0xb2, 0xc3, 0xd4};
+  linkKey(f.key, link);
+  std::string json = "{\"id\":\"a0b1c2d3e4f6\",\"boot\":\"a1b2c3d4\",\"bn\":1,\"pct\":33}";
+  take(a, "S" + std::string(2, '\0') + pushPayload(json, 1, proof(link, Proof::CtlPush, boot, json + "1")));
+  CHECK(ctrls[0].pct == 33 && proofs[0].on && proofs[0].bn == 1, "its proven push with boot count 1: taken");
+}
+
+// An Owner's upload allowance for the old controller does not count for the next one in its place.
+static void testAllowanceNotCarried() {
+  updateStart();
+  host::advanceMs(1000);
+  updatable(0);
+  onLink(1, "0011223344ff");
+  ctrls[1].firstSeen = ms();
+  allowUpload(0);
+  CHECK(replaceJson("a0b1c2d3e4f5", "0011223344ff") == "{\"ok\":1}", "the old one replaced");
+  take(addrAt(3), pushOf("a0b1c2d3e4f6", "a1b2c3d4", ",\"fw\":\"2.2.0\""));
+  CHECK(findCtrl("a0b1c2d3e4f6") == 0, "a new controller in its place");
+  httpd_req_t r = requestOf(fileOf("tilt-2.3.0.bin.signed"));
+  hUpload(&r, 0);
+  CHECK(r.status == "403 Forbidden" && r.sent.find("has to allow this update first") != std::string::npos && otaFor == -1, "a file for the new one: 403, the Owner has to allow it first");
+}
+
+// The new controller's alert topic is asked for in the next care round, not 10 minutes after the old one's.
+static void testTopicAskNotCarried() {
+  cloudFirstStart();
+  ctrlAt(0, "a0b1c2d3e4f5", "Den");
+  host::advanceMs(100000);
+  ctrls[0].seen = ms();
+  ctrlAnswer = "{}";
+  care();
+  CHECK(ctrlCalls == 1 && ctrlSlot == 0, "the old one's topic asked");
+  host::advanceMs(60000);
+  onLink(1, "0011223344ff");
+  ctrls[1].firstSeen = ms();
+  CHECK(replaceJson("a0b1c2d3e4f5", "0011223344ff") == "{\"ok\":1}", "the old one replaced");
+  take(addrAt(3), pushOf("a0b1c2d3e4f6"));
+  CHECK(findCtrl("a0b1c2d3e4f6") == 0, "a new controller in its place");
+  ctrlAt(0, "a0b1c2d3e4f6", "Hall");             // let in
+  ctrls[0].seen = ms();
+  care();
+  CHECK(ctrlCalls == 2 && ctrlSlot == 0 && ctrlGot == "/api/s", "the next care round asks for its topic");
+}
+
+// A full hub and a hello answer: the push path's take-over rule, and a clean place.
+static void testHelloFullHub() {
+  firstStart();
+  hubhost::setIp("0.0.0.0");                     // off Wi-Fi: none is announced on its own
+  host::advanceMs(1000);
+  const char *ids[MAX_CTRL] = {"000000000001", "000000000002", "000000000003", "000000000004"};
+  for (int i = 0; i < MAX_CTRL; i++) take(addrAt(0x10 + i), pushOf(ids[i], "0a0b0c0d", ",\"pct\":60,\"fw\":\"2.2.0\""));
+  SemaphoreHandle_t mx = ctrls[3].mx;
+  take(addrAt(0x20), dgEncode('h', 0, "200{\"id\":\"aaaaaaaaaaaa\"}"));
+  CHECK(findCtrl("aaaaaaaaaaaa") < 0, "full, every one heard in the last 10 minutes: no place");
+  ctrls[0].s.keyState = KEY_IN;
+  ctrls[1].s.ep[0] = 4;
+  ctrls[2].announced = true;
+  host::advanceMs(600001);
+  uint8_t old[4] = {1, 2, 3, 4};
+  links[3].setBoot(old);
+  proofs[3] = {1, 42};
+  proofsSave();
+  take(addrAt(0x20), dgEncode('h', 0, "200{\"id\":\"aaaaaaaaaaaa\"}"));
+  CHECK(findCtrl("aaaaaaaaaaaa") == 3 && findCtrl(ids[3]) < 0, "full, one never let in and quiet for 10 minutes: a hello answer takes its place");
+  std::string why = notClean(3, mx, true);
+  CHECK(why.empty(), ("and the place is clean (" + why + ")").c_str());
+}
+
+// No replace while the hub updates the old or the new one: the update task never runs on an emptied place.
+static void testReplaceDuringUpdate() {
+  homeStart();
+  SimPhone o;
+  std::string resp;
+  CHECK(claim(o, "24681357", resp) == 200, "an Owner is in");
+  plugIn(0, "a0b1c2d3e4f5", 0, 1);
+  show(0);
+  plugIn(1, "0011223344ff", 0, 1);
+  show(1);
+  uint16_t newTile = ctrls[1].s.ep[0];
+  ctrls[1].firstSeen = ms();
+  for (int c = 0; c < 2; c++) {
+    otaFor = c;
+    CHECK(field(cmdOf(o, "/api/replace?old=a0b1c2d3e4f5&new=0011223344ff"), "err") == "the hub is updating a controller", "one of the two being updated: refused");
+    CHECK(ctrls[0].used && findCtrl("a0b1c2d3e4f5") == 0 && ctrls[1].s.ep[0] == newTile && fm().dropped.empty() && !fm().locked, "nothing changed, the Matter lock free");
+  }
+  otaFor = -1;
+}
+
 // The web server: its settings and routes, and every route sent a request.
 static void testRoutes() {
   firstStart();
@@ -3942,6 +4144,13 @@ int main(int argc, char **argv) {
   testPeopleList(wire.empty() ? "." : wire);
   testHubCommands();
   testReplace();
+  testHelloPlace();
+  testReplaceEmpties();
+  testProvenInReusedPlace();
+  testAllowanceNotCarried();
+  testTopicAskNotCarried();
+  testHelloFullHub();
+  testReplaceDuringUpdate();
   testRoutes();
   testStatusLight();
   testBootButton();
