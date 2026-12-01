@@ -252,8 +252,8 @@ class ControllerV3Fit(unittest.TestCase):
         self.assertGreater(len(V3.comps(V3.params(3))), len(V3.comps(V3.params(1))))   # ports 2 and 3 left off
         names = [p[0] for p in V3.comps(V3.params(3))]
         self.assertEqual(len(names), len(set(names)))
-        self.assertEqual(len(names), 89)                                   # none dropped for want of a slot
-        self.assertEqual(len(V3.comps(V3.params(1))), 61)
+        self.assertEqual(len(names), 93)                                   # none dropped for want of a slot
+        self.assertEqual(len(V3.comps(V3.params(1))), 65)
         for must in ('R EN pull-up', 'C EN', 'Charge light'):
             self.assertIn(must, names)
         for must in ('U1 charger BQ21040', 'U2 regulator RT9080', 'R DC sense a', 'C DC sense 100n', 'F cell fuse MF-RG400', 'C 470uF',
@@ -376,8 +376,13 @@ class ControllerV3Board(unittest.TestCase):
         self.assertEqual([n['GPIO19'], n['GPIO20'], n['GPIO5'], n['GPIO4']], ['P2_IN1_E', 'P2_IN2_E', 'P2_EN_E', 'P2_ADC'])
         self.assertEqual([n['GPIO16'], n['GPIO17'], n['GPIO1'], n['GPIO2']], ['P3_IN1_E', 'P3_IN2_E', 'P3_EN_E', 'P3_ADC'])
         self.assertEqual([n['GPIO3'], n['GPIO0'], n['GPIO8']], ['VDIV', 'DC_SENSE', 'CHG'])
-        for free in ('GPIO9', 'GPIO15', '5V'):                             # BOOT; spare; the board feeds the 3V3 pin
-            self.assertNotIn(free, n)
+        self.assertNotIn('5V', n)                                          # the board feeds the 3V3 pin
+        nets = NET.nets()                                                  # the two spare pins go to the spare holes and nowhere else
+        self.assertEqual(sorted(r for r, _ in nets['IO15']), ['J1', 'J10'])
+        self.assertEqual(sorted(r for r, _ in nets['IO9']), ['J1', 'J10'])
+        self.assertEqual(NET.BY_REF['J9']['pads'], {'1': 'GND', '2': 'VBAT', '3': '+3V3', '4': 'CHG_IN', '5': 'VPROT'})
+        self.assertNotIn('D7', NET.BY_REF)                                 # no surge diode: it has no place by the jack
+        self.assertEqual(NET.BY_REF['R12']['value'], '22k')               # the charge light takes 60 uA, not 1.3 mA
         sock = NET.BY_REF['J1']['pads']
         self.assertEqual((sock['1'], sock['2'], sock['3']), ('', 'GND', '+3V3'))
 
@@ -431,7 +436,7 @@ class ControllerV3Board(unittest.TestCase):
         self.assertEqual(tab_refs, {'Q2', 'Q3', 'R32', 'R42', 'C20', 'C30'})
         for net in ('VBAT', '+3V3'):
             self.assertFalse([r for r, _ in nets[net] if NET.BY_REF[r]['study'] and NET.BY_REF[r]['study'].startswith(('P2 ', 'P3 '))])
-        self.assertEqual((NET.BY_REF['D6']['value'], NET.BY_REF['D6']['pads']), ('1N5819', {'1': 'VBAT', '2': 'GND'}))
+        self.assertEqual((NET.BY_REF['D6']['value'], NET.BY_REF['D6']['pads']), ('BAT43', {'1': 'VBAT', '2': 'GND'}))
         for k in (1, 2, 3):
             self.assertEqual(sorted(nets['P%d_VBAT' % k]), sorted([('F%d' % k, '2'), (NET.PORT[k]['jack'], '1')]))
 
@@ -471,6 +476,44 @@ class ControllerV3Board(unittest.TestCase):
         arcs = [s for s in NET.outline() if s[0] == 'arc']
         self.assertEqual(len(arcs), 8)
         self.assertTrue(all(s[2] == c['pcb_r'] for s in arcs))
+
+
+class ControllerV3Proof(unittest.TestCase):
+    """Every part has a named check, the simulations use the netlist's values, and the idle currents stay small
+    (hardware/pcb/proof_v3.py)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import sys
+        sys.path.insert(0, os.path.join(_HERE, '..', '..', 'pcb'))
+        import proof_v3
+        cls.P = proof_v3
+
+    def test_every_part_has_a_check(self):
+        self.assertEqual(self.P.unchecked(), [])
+        self.assertIsNone(self.P.how('X1'))                                # a new part is caught, not waved through
+
+    def test_simulations_use_the_netlists_values(self):
+        for what, sim, net in self.P.sim_values():
+            self.assertEqual(sim, net, what)
+
+    def test_idle_currents(self):
+        asleep = self.P.idle()
+        self.assertLess(sum(asleep.values()), self.P.LIMIT_ASLEEP)
+        weak = self.P.idle(charging=True)
+        panel = sum(v for k, v in weak.items() if k.startswith('panel'))
+        cell = sum(v for k, v in weak.items() if k.startswith('cell'))
+        self.assertLess(panel, self.P.LIMIT_PANEL)
+        self.assertLess(cell, 100.0)                                       # the light and the rest, while charging
+        # the fault that started this: the charge light at 1 k would take 0.7 mA and more
+        self.assertLess(weak['cell: charge light R12 + D5'], 80.0)
+
+    def test_fixes_from_the_outside_review(self):
+        b = NET.BY_REF
+        self.assertEqual(b['C15']['pads'], {'1': 'CHG_IN', '2': 'GND'})     # steady hold with the chip idle
+        self.assertEqual(b['R54']['pads'], {'1': '+3V3', '2': 'CHG'})       # the ESP can read the charge line
+        self.assertIn('0.6W', b['R7']['value'])                             # 0.21 W with 24 V in the jack
+        self.assertEqual((b['R53']['value'], b['D6']['value']), ('47k', 'BAT43'))
 
 
 if __name__ == '__main__':
