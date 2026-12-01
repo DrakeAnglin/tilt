@@ -1693,8 +1693,9 @@ class WorkflowLimits(unittest.TestCase):
     def test_the_xcode_tests_start_on_a_ready_simulator_with_a_plain_keyboard(self):
         # A new "Tilt tests" simulator on CI: started by xcodebuild, the UI test runner timed out waiting for it
         # ("Timed out waiting for AX loaded notification"), and the first keyboard on it hung testAScene (#336).
+        # The behavior itself: AppTestsScript.test_build_then_start_the_app_once_then_test.
         text = open(os.path.join(HERE, 'app_tests.sh')).read()
-        run = text.index('xcodebuild test')
+        run = text.index('\nxtest\n')                                       # the first run of the Xcode tests
         boot = text.find('bootstatus "$TSIM" -b')
         self.assertTrue(0 <= boot < run, 'app_tests.sh waits for "Tilt tests" to finish starting before xcodebuild')
         for key in ('KeyboardPrediction', 'KeyboardAutocorrection', 'DidShowContinuousPathIntroduction'):
@@ -1707,7 +1708,9 @@ class WorkflowLimits(unittest.TestCase):
         import re
         runs = [m.start() for m in re.finditer(r'^ *xtest$', text, re.M)]     # each run of the Xcode tests
         retry = text.find('Unable to find a device matching')
-        self.assertIn('xcodebuild test', text[text.index('xtest() {'):runs[0]])
+        body = text[text.index('xtest() {'):runs[0]]
+        build, test = body.find('xcb build-for-testing'), body.find('xcb test-without-building')
+        self.assertTrue(0 <= build < test, 'each run builds, then tests')
         self.assertEqual(len(runs), 2, 'the Xcode tests run at most twice')
         self.assertTrue(runs[0] < retry < runs[1], 'the second run only after the missing-device error')
 
@@ -1759,11 +1762,236 @@ class WorkflowLimits(unittest.TestCase):
                     for step in (first, second):
                         self.assertIn('always()', self.line(step, 'if', 8) or '')
 
+    def test_the_release_app_tests_end_in_time_and_keep_a_failed_run(self):
+        # The dry run lost its runner twice in "App tests" and kept nothing to read (#365).
+        job = self.jobs('app-release.yml')['release']
+        steps = self.steps(job)
+        names = [self.line(s, 'name', 8) or '' for s in steps]
+        tests = next(i for i, n in enumerate(names) if n.startswith('App tests'))
+        step = steps[tests]
+        self.assertEqual(self.line(step, 'run', 8), 'tools/app_tests.sh')
+        self.assertEqual(self.line(step, 'timeout-minutes', 8), '90')
+        self.assertLess(90, int(self.line(job, 'timeout-minutes').split('#')[0]))
+        folder = self.line(step, 'TILT_APP_TEST_RESULTS', 10)
+        self.assertEqual(folder, '${{ runner.temp }}/app-tests')
+        keep = steps[tests + 1]
+        self.assertEqual(names[tests + 1], 'Keep the failed test run')
+        self.assertTrue((self.line(keep, 'uses', 8) or '').startswith('actions/upload-artifact'))
+        self.assertEqual(self.line(keep, 'if', 8), 'failure()')
+        self.assertEqual(self.line(keep, 'continue-on-error', 8), 'true')
+        self.assertLessEqual(int(self.line(keep, 'timeout-minutes', 8)), 5)
+        self.assertEqual(self.line(keep, 'name', 10), 'app-test-results')
+        self.assertEqual(self.line(keep, 'path', 10), folder)
+        self.assertEqual(self.line(keep, 'retention-days', 10), '7')
+        self.assertEqual(self.line(keep, 'if-no-files-found', 10), 'ignore')
+
     def test_coverage_report_upload_never_fails_the_check(self):
         report = [s for f, j, s in self.uploads() if self.line(s, 'name', 10) == 'coverage-report']
         self.assertEqual(len(report), 1)
         self.assertEqual(self.line(report[0], 'continue-on-error', 8), 'true')
         self.assertEqual(self.line(report[0], 'timeout-minutes', 8), '3')
+
+
+class AppTestsScript(unittest.TestCase):
+    """The real tools/app_tests.sh, with stand-ins for swiftc, xcrun and xcodebuild first on PATH that write each call
+    to a file, so it runs on Linux too (#365)."""
+
+    BOOTED = '11111111-1111-1111-1111-111111111111'     # an iPhone that was already running (the owner's)
+    IPHONE = '22222222-2222-2222-2222-222222222222'     # one the script starts for the iPhone checks
+    TSIM = '33333333-3333-3333-3333-333333333333'       # "Tilt tests"
+
+    XCRUN = r'''#!/bin/sh
+echo "xcrun $*" >>"$FAKE_DIR/calls"
+case "$1 $2" in
+  "--sdk iphonesimulator") echo /no-sdk; exit 0 ;;
+  "simctl list")
+    case "$3 $4" in
+      "devices booted") [ "$FAKE_BOOTED" = 1 ] && echo "    iPhone 17 (%(BOOTED)s) (Booted)"; exit 0 ;;
+      "devices available") echo "    iPhone 17 (%(IPHONE)s) (Shutdown)"; echo "    Tilt tests (%(TSIM)s) (Shutdown)"; exit 0 ;;
+    esac ;;
+  "simctl shutdown") [ "$FAKE_SHUTDOWN_FAILS" = 1 ] && { echo "Unable to shutdown device in current state: Shutdown" >&2; exit 149; }; exit 0 ;;
+  "simctl spawn")
+    # A second run finds the daemon already gone: launchctl says so and exits 113.
+    case "$*" in
+      *"launchctl bootout"*) echo "Boot-out failed: 113: Could not find specified service" >&2; exit 113 ;;
+      *"launchctl disable"*) [ "$FAKE_DISABLE_FAILS" = 1 ] && { echo "Could not disable service" >&2; exit 1; } ;;
+      *"launchctl print-disabled"*) printf '\t\t"com.apple.nanonewscd" => enabled\n\t\t"com.apple.intelligencetasksd" => disabled\n' ;;
+    esac ;;
+  "simctl launch")
+    echo x >>"$FAKE_DIR/launches"
+    case "$FAKE_LAUNCH" in
+      hang) exec sleep 30 ;;
+      failonce) [ "$(wc -l <"$FAKE_DIR/launches")" -gt 1 ] || { echo "simctl: launch failed, no process ID" >&2; exit 1; } ;;
+    esac
+    echo "app.tilt.blinds: 4242"; exit 0 ;;
+esac
+exit 0
+''' % {'BOOTED': BOOTED, 'IPHONE': IPHONE, 'TSIM': TSIM}
+
+    SWIFTC = r'''#!/bin/sh
+echo "swiftc $*" >>"$FAKE_DIR/calls"
+PREV=""; for A in "$@"; do [ "$PREV" = -o ] && O=$A; PREV=$A; done
+printf '#!/bin/sh\necho "1 passed, 0 failed"\n' >"$O"; chmod +x "$O"
+'''
+
+    XCODEBUILD = r'''#!/bin/sh
+echo "xcodebuild $*" >>"$FAKE_DIR/calls"
+case " $* " in
+  *" test-without-building "*)
+    if [ -n "$FAKE_XCODE_RC" ]; then
+      echo "Test Case '-[TiltTests.FakeTests testOne]' failed (0.100 seconds)."; exit "$FAKE_XCODE_RC"
+    fi
+    echo "Test Case '-[TiltTests.FakeTests testOne]' passed (0.100 seconds)." ;;
+esac
+exit 0
+'''
+
+    def run_script(self, tmp, booted=False, launch='ok', xcode_rc=None, results=None, start_seconds=None,
+                   shutdown_fails=False, disable_fails=False):
+        """-> (the run, [each stand-in call, in order])."""
+        fake = os.path.join(tmp, 'bin')
+        os.makedirs(fake)
+        for name, text in (('xcrun', self.XCRUN), ('swiftc', self.SWIFTC), ('xcodebuild', self.XCODEBUILD)):
+            with open(os.path.join(fake, name), 'w') as f:
+                f.write(text)
+            os.chmod(os.path.join(fake, name), 0o755)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('TILT_', 'FAKE_'))}
+        env.update(PATH=fake + os.pathsep + os.environ['PATH'], FAKE_DIR=tmp, FAKE_LAUNCH=launch,
+                   FAKE_BOOTED='1' if booted else '0', FAKE_SHUTDOWN_FAILS='1' if shutdown_fails else '0',
+                   FAKE_DISABLE_FAILS='1' if disable_fails else '0')
+        if xcode_rc is not None:
+            env['FAKE_XCODE_RC'] = str(xcode_rc)
+        if results is not None:
+            env['TILT_APP_TEST_RESULTS'] = results
+        if start_seconds is not None:
+            env['TILT_APP_START_SECONDS'] = str(start_seconds)
+        r = subprocess.run([os.path.join(HERE, 'app_tests.sh')], capture_output=True, text=True, env=env, timeout=120)
+        with open(os.path.join(tmp, 'calls')) as f:
+            return r, f.read().splitlines()
+
+    def index(self, calls, *words):
+        """The first call that holds every word, or -1."""
+        return next((i for i, c in enumerate(calls) if all(w in c.split() for w in words)), -1)
+
+    def test_a_simulator_it_started_is_shut_down(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = self.run_script(tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        checks = self.index(calls, 'spawn', self.IPHONE)
+        down = self.index(calls, 'shutdown', self.IPHONE)
+        first_xcode = self.index(calls, 'xcodebuild')
+        self.assertTrue(0 <= checks < down < first_xcode, calls)
+
+    def test_a_simulator_that_is_already_down_does_not_stop_the_tests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = self.run_script(tmp, shutdown_fails=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertGreaterEqual(self.index(calls, 'xcodebuild', 'test-without-building'), 0, calls)
+
+    def test_the_crash_looping_intelligence_daemon_is_off_before_the_app_starts(self):
+        # On the iOS 27.2 simulator intelligencetasksd traps on every start (an XPC entitlement check); in the failed
+        # dry run (46679705997, attempt 3) it crashed 17 times while the first UI test waited for the app's process ID.
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = self.run_script(tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # The domain launchctl itself names: "system/" only worked through a "Please switch to user/foreground/..."
+        # warning. Its state goes in the log, so a dry run shows the turn-off took.
+        daemon = 'user/foreground/com.apple.intelligencetasksd'
+        order = [self.index(calls, 'bootstatus', self.TSIM),
+                 self.index(calls, 'spawn', self.TSIM, 'launchctl', 'disable', daemon),
+                 self.index(calls, 'spawn', self.TSIM, 'launchctl', 'bootout', daemon),
+                 self.index(calls, 'spawn', self.TSIM, 'launchctl', 'print-disabled', 'user/foreground'),
+                 self.index(calls, 'install', self.TSIM)]
+        self.assertTrue(0 <= order[0] and order == sorted(order), (order, calls))
+        self.assertIn('"com.apple.intelligencetasksd" => disabled', r.stdout)
+        self.assertNotIn('nanonewscd', r.stdout)
+
+    def test_a_daemon_that_cannot_be_turned_off_does_not_stop_the_tests(self):
+        # The turn-off is not a test: a runtime where launchctl refuses it still runs every test.
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = self.run_script(tmp, disable_fails=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertGreaterEqual(self.index(calls, 'xcodebuild', 'test-without-building'), 0, calls)
+
+    def test_a_simulator_already_running_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = self.run_script(tmp, booted=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertGreaterEqual(self.index(calls, 'spawn', self.BOOTED), 0, calls)
+        self.assertEqual(self.index(calls, 'shutdown', self.BOOTED), -1, calls)
+
+    def test_build_then_start_the_app_once_then_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = self.run_script(tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        order = [self.index(calls, 'bootstatus', self.TSIM),
+                 self.index(calls, 'KeyboardPrediction'),
+                 self.index(calls, 'xcodebuild', 'build-for-testing'),
+                 self.index(calls, 'install', self.TSIM),
+                 self.index(calls, 'launch', self.TSIM, 'app.tilt.blinds', '-testrun'),
+                 self.index(calls, 'terminate', self.TSIM, 'app.tilt.blinds'),
+                 self.index(calls, 'xcodebuild', 'test-without-building')]
+        self.assertTrue(0 <= order[0] and order == sorted(order), (order, calls))
+        self.assertEqual(self.index(calls, 'xcodebuild', 'test'), -1, 'no plain "xcodebuild test" any more')
+        for line in ('building the app and its tests', 'starting the app once on "Tilt tests"',
+                     'running the Xcode tests'):
+            self.assertIn(line, r.stdout)
+
+    def test_a_first_start_that_fails_is_tried_once_more(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = self.run_script(tmp, launch='failonce')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        launches = [i for i, c in enumerate(calls) if 'launch' in c.split()]
+        self.assertEqual(len(launches), 2, calls)
+        down = self.index(calls[launches[0]:], 'shutdown', self.TSIM) + launches[0]
+        boot = self.index(calls[down:], 'bootstatus', self.TSIM) + down
+        self.assertTrue(launches[0] < down < boot < launches[1], calls)
+        self.assertGreater(self.index(calls, 'xcodebuild', 'test-without-building'), launches[1], calls)
+
+    def test_a_start_that_hangs_is_cut_off(self):
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            t = time.monotonic()
+            r, calls = self.run_script(tmp, launch='hang', start_seconds=1)
+            took = time.monotonic() - t
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertLess(took, 25, 'the hung start is cut off, not waited out')
+        self.assertEqual(sum('launch' in c.split() for c in calls), 2, calls)
+        self.assertIn('the app did not start on "Tilt tests"', r.stdout + r.stderr)
+        self.assertEqual(self.index(calls, 'xcodebuild', 'test-without-building'), -1, calls)
+
+    def test_the_exit_status_is_the_tests_own(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = self.run_script(tmp, xcode_rc=65)
+        self.assertEqual(r.returncode, 65, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.count("Test Case '-[TiltTests.FakeTests testOne]' failed"), 1, r.stdout)
+        self.assertEqual(sum('test-without-building' in c.split() for c in calls), 1, calls)
+
+    def test_each_test_has_a_time_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = self.run_script(tmp)
+        test = calls[self.index(calls, 'xcodebuild', 'test-without-building')]
+        for flags in ('-test-timeouts-enabled YES', '-default-test-execution-time-allowance 900',
+                      '-maximum-test-execution-time-allowance 900'):
+            self.assertIn(flags, test)
+        text = open(os.path.join(HERE, 'app_tests.sh')).read()
+        for never in ('-retry-tests-on-failure', '-test-iterations'):
+            self.assertNotIn(never, text)
+
+    def test_a_failed_run_keeps_its_log_and_result_bundle_when_asked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            res = os.path.join(tmp, 'results')
+            r, calls = self.run_script(tmp, xcode_rc=65, results=res)
+            self.assertEqual(r.returncode, 65, r.stdout + r.stderr)
+            with open(os.path.join(res, 'xcodebuild.log')) as f:
+                self.assertIn("testOne]' failed", f.read())
+        test = calls[self.index(calls, 'xcodebuild', 'test-without-building')]
+        self.assertIn('-resultBundlePath %s/Tilt.xcresult' % res, test)
+
+    def test_nothing_is_kept_when_not_asked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = self.run_script(tmp, xcode_rc=65)
+        self.assertFalse([c for c in calls if '-resultBundlePath' in c], calls)
 
 
 class FirmwareSize(unittest.TestCase):

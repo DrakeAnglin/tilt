@@ -35,6 +35,9 @@ The run fails at once, saying why, when:
 
 It takes over a version or an unsent review submission started by hand in App Store Connect.
 
+The app tests build, start the app once, then run (`tools/app_tests.sh`), with 90 minutes for the step. A run that
+fails there keeps `app-test-results` (the log and the `.xcresult`) for 7 days under the run's Artifacts.
+
 The version goes up by a patch each time (1.0.1, 1.0.2). For a bigger step, raise `MARKETING_VERSION` in the Xcode
 project. The "What's New" text is `app/Tilt/whats-new.txt`: change it before a release people will notice. The
 description, promotional text and keywords are sent from `app/Tilt/listing/` with each version.
