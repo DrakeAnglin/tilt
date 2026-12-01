@@ -10,6 +10,12 @@ final class DemoFlowsUITests: XCTestCase {
         app = XCUIApplication()
         app.launchArguments = ["-testrun"]
     }
+    /// Close the app this test started: left to the next test's launch (a new XCUIApplication), it once could not be
+    /// closed on CI, and the next test failed before it began (#346).
+    override func tearDown() {
+        if app.state != .notRunning { app.terminate() }
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 60), "the app is closed before the next test")
+    }
     private func launch(_ more: String...) {
         app.launchArguments += more
         app.launch()

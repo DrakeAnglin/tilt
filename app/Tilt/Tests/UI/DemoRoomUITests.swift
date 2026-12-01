@@ -3,12 +3,20 @@
 import XCTest
 
 final class DemoRoomUITests: XCTestCase {
+    private var last: XCUIApplication?
     override func setUp() { continueAfterFailure = false }
+    /// Close the app this test started: left to the next test's launch, it once could not be closed on CI (#346).
+    override func tearDown() {
+        guard let last else { return }
+        if last.state != .notRunning { last.terminate() }
+        XCTAssertTrue(last.wait(for: .notRunning, timeout: 60), "the app is closed before the next test")
+    }
 
     private func launch() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-testrun"]
         app.launch()
+        last = app
         return app
     }
     /// The demo room's card on the Blinds tab.
