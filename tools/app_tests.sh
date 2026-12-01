@@ -39,10 +39,20 @@ for K in KeyboardPrediction KeyboardAutocorrection KeyboardCheckSpelling Keyboar
   xcrun simctl spawn "$TSIM" defaults write com.apple.Preferences "$K" -bool NO
 done
 xcrun simctl spawn "$TSIM" defaults write com.apple.Preferences DidShowContinuousPathIntroduction -bool YES
+xtest() {
+  xcodebuild test -project Tilt.xcodeproj -scheme Tilt -destination "id=$TSIM" -derivedDataPath "$OUT/xcode" \
+    -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= ENABLE_DEBUG_DYLIB=NO >"$OUT/xcodebuild.log" 2>&1
+}
 set +e
-xcodebuild test -project Tilt.xcodeproj -scheme Tilt -destination "id=$TSIM" -derivedDataPath "$OUT/xcode" \
-  -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= ENABLE_DEBUG_DYLIB=NO >"$OUT/xcodebuild.log" 2>&1
+xtest
 RC=$?
+# On CI xcodebuild once could not see "Tilt tests" just after it started, and ran no test (#346): one more try.
+if [ "$RC" != 0 ] && grep -q "Unable to find a device matching" "$OUT/xcodebuild.log"; then
+  echo "xcodebuild found no \"Tilt tests\" simulator; trying once more"; xcrun simctl list devices | grep "Tilt tests"
+  xcrun simctl bootstatus "$TSIM" -b >/dev/null
+  xtest
+  RC=$?
+fi
 set -e
 grep -E "^Test Case '.*' (passed|failed)|error:" "$OUT/xcodebuild.log" || true
 if [ "$RC" != 0 ]; then

@@ -1701,6 +1701,16 @@ class WorkflowLimits(unittest.TestCase):
             at = text.find(key)
             self.assertTrue(boot < at < run, f'{key} is set on "Tilt tests" once it runs, before xcodebuild')
 
+    def test_a_simulator_xcodebuild_cannot_find_gets_one_more_try(self):
+        # On CI xcodebuild once found no "Tilt tests" right after it started, and ran no test at all (#346).
+        text = open(os.path.join(HERE, 'app_tests.sh')).read()
+        import re
+        runs = [m.start() for m in re.finditer(r'^ *xtest$', text, re.M)]     # each run of the Xcode tests
+        retry = text.find('Unable to find a device matching')
+        self.assertIn('xcodebuild test', text[text.index('xtest() {'):runs[0]])
+        self.assertEqual(len(runs), 2, 'the Xcode tests run at most twice')
+        self.assertTrue(runs[0] < retry < runs[1], 'the second run only after the missing-device error')
+
     def test_coverage_job_reads_app_coverage(self):
         needs = self.needs(self.jobs('ci.yml')['coverage'])
         self.assertIn('app-coverage', needs)
