@@ -56,10 +56,11 @@ def reset_button(vbat=3.7):
     return spice(deck, {'held': 'find v(en) at=9m', 't_on': 'when v(en)=1.2 rise=1', 'end': 'find v(en) at=399m'})
 
 
+R_WAKE, D6_IS, D6_RS = 47e3, 2e-7, 3.0          # R53 and a BAT43, as in netlist_v3.py
 N_GUARD = 3            # AO3401A side by side in the cell's + line
 
 
-def cell_guard(case, vcell=3.7, amps=3.0, vth=-0.9, charger=False):
+def cell_guard(case, vcell=3.7, amps=3.0, vth=-0.9, charger=False, rwake=R_WAKE, d_is=D6_IS, d_rs=D6_RS):
     """The cell's + line as drawn: fuse, then three AO3401A side by side (drains to the cell, sources to the board).
     Their gates are pulled up to the board's side through 1 M (off) and pulled down by a 2N3904 that is on only while
     the cell's terminal is positive (1 M from the terminal to its base, 1 M base to ground). So a charger on the
@@ -78,13 +79,13 @@ def cell_guard(case, vcell=3.7, amps=3.0, vth=-0.9, charger=False):
         cell = ['Vcell cp 0 2.4', 'Rcell cp cx 0.06', 'Dprot cplus cx DP', 'Rfloat cplus 0 100Meg']
     deck = ['cell guard'] + cell + ['Rfuse cplus cf 0.04']
     deck += ['M%d cf g vbat vbat PM' % k for k in range(N_GUARD)]
-    deck += ['Db cf vbat DB', 'Cg g vbat 3n', 'Rpu vbat g 1Meg', 'Q9 g b 0 QN', 'Rb cf b 1Meg', 'Rbe b 0 1Meg', 'Rwake vbat cf 4.7k',
+    deck += ['Db cf vbat DB', 'Cg g vbat 3n', 'Rpu vbat g 1Meg', 'Q9 g b 0 QN', 'Rb cf b 1Meg', 'Rbe b 0 1Meg', 'Rwake vbat cf %g' % rwake,
              'D6 0 vbat DS', 'C470 vbat 0 470u', 'Rload vbat 0 100k',
              'Iload vbat 0 PWL(0 0 5m 0 6m %g)' % (amps if case == 'right' else 0)]
     if charger or case in ('late', 'asleep'):
         deck += ['Bchg 0 vbat I = 0.54 * 0.5 * (1 + tanh(20 * (4.2 - V(vbat)))) * (0.03 + 0.97 * 0.5 * (1 + tanh(20 * (V(vbat) - 0.8))))']
     deck += ['.model PM PMOS(LEVEL=1 VTO=%g KP=%g LAMBDA=0.01)' % (vth, 1 / (0.085 * (2.5 + vth))),
-             '.model DB D(IS=1e-11 RS=0.02 N=1.1)', '.model DP D(IS=1e-9 RS=0.05 N=1.2)', '.model DS D(IS=1e-6 RS=0.05 N=1.05)',
+             '.model DB D(IS=1e-11 RS=0.02 N=1.1)', '.model DP D(IS=1e-9 RS=0.05 N=1.2)', '.model DS D(IS=%g RS=%g N=1.05)' % (d_is, d_rs),
              '.model QN NPN(IS=6.7f BF=200 VAF=74 RB=10)', '.model SW SW(RON=0.01 ROFF=1e9 VT=0.5)',
              '.options reltol=2e-3 method=gear', '.tran 20u 200m uic', '.end']
     return spice(deck, {'vbat': 'find v(vbat) at=199m', 'low': 'min v(vbat) from=0 to=199m', 'i': 'find i(Vcell) at=199m',

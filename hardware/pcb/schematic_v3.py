@@ -19,7 +19,7 @@ PROJECT = 'controller-v3'
 
 SYM = {  # footprint key -> (library, symbol)
     'R': ('Device', 'R'), 'PR02': ('Device', 'R'), 'C': ('Device', 'C'), 'CB': ('Device', 'C'),
-    'CP8': ('Device', 'C_Polarized'), 'LED': ('Device', 'LED'), 'DV': ('Device', 'D'), 'ZV': ('Device', 'D_Zener'),
+    'CP8': ('Device', 'C_Polarized'), 'CP6': ('Device', 'C_Polarized'), 'LED': ('Device', 'LED'), 'DV': ('Device', 'D'), 'ZV': ('Device', 'D_Zener'),
     'NTC': ('Device', 'Thermistor_NTC'), 'FUSE4A': ('Device', 'Polyfuse'), 'FUSE1A': ('Device', 'Polyfuse'),
     'SOCK10': ('Connector_Generic', 'Conn_01x10'), 'XH2': ('Connector_Generic', 'Conn_01x02'),
     'RJ12': ('Connector_Generic', 'Conn_01x06'), 'BAT+': ('Connector_Generic', 'Conn_01x01'),
@@ -36,7 +36,7 @@ SYM = {  # footprint key -> (library, symbol)
 }
 # TL431 in TO-92: 1 reference, 2 anode, 3 cathode. 2N3906's symbol is drawn from Q_PNP_EBC: 1 emitter, 2 base, 3 collector
 BY_REF = {'U3': ('Reference_Voltage', 'TL431LP'), 'U4': ('Reference_Voltage', 'TL431LP'), 'Q5': ('Transistor_BJT', 'Q_PNP_EBC'),
-          'Q9': ('Transistor_BJT', 'Q_NPN_EBC'), 'D6': ('Device', 'D_Schottky'), 'D7': ('Device', 'D_TVS')}
+          'Q9': ('Transistor_BJT', 'Q_NPN_EBC'), 'D6': ('Device', 'D_Schottky')}
 FLAGS = ('GND', 'CHG_IN')                        # nets fed from a connector or the cell: tell ERC they are powered
 
 
@@ -63,14 +63,14 @@ P = N.PORT
 GROUPS = [  # (title, refs, (x, y) of the first, (dx, dy) between them)
     ('ESP32-C6 SuperMini (sockets)', ['J1', 'J2'], (40, 45), (45, 0)),
     ('DC jack and its input: a 5 V charger or the panels', ['J4', 'Q4', 'R1', 'D1', 'U3', 'R2', 'R3', 'U4', 'R4', 'R5', 'Q5', 'R6', 'R7', 'R8', 'R18', 'C9', 'R19', 'R13', 'R14', 'C3'], (140, 45), (15, 0)),
-    ('Charger', ['U1', 'C1', 'C2', 'R9', 'R10', 'R11', 'TH1', 'R12', 'D5'], (40, 105), (26, 0)),
+    ('Charger', ['U1', 'C1', 'C15', 'C2', 'R9', 'R10', 'R11', 'TH1', 'R12', 'D5', 'R54'], (40, 105), (26, 0)),
     ('Cell, fuse, 3.3 V', ['BT1', 'BT2', 'J5', 'F4', 'Q6', 'Q7', 'Q8', 'Q9', 'R50', 'R51', 'R52', 'R53', 'D6', 'C5', 'R15', 'R16', 'C4', 'U2', 'C6', 'C7', 'R17', 'C8', 'SW1'], (40, 150), (16, 0)),
 ]
 for _n in (1, 2, 3):
     _r, _c = 20 + 10 * (_n - 1), 10 + 10 * (_n - 1)
     GROUPS.append(('Port %d' % _n, [P[_n]['jack'], P[_n]['fuse'], P[_n]['switch']] + ['R%d' % (_r + k) for k in range(6)]
                    + ['C%d' % (_c + k) for k in range(5)], (40, 195 + 32 * (_n - 1)), (24, 0)))
-GROUPS.append(('Screw holes; wire links to the end section', ['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'W1', 'W2', 'D7', 'J9', 'J10'], (330, 105), (14, 0)))
+GROUPS.append(('Screw holes; wire links to the end section', ['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'W1', 'W2', 'J9', 'J10'], (330, 105), (14, 0)))
 
 
 def main():

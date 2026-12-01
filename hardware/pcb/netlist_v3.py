@@ -42,6 +42,7 @@ FP = {
     'SOT23-6': 'Package_TO_SOT_SMD:SOT-23-6_Handsoldering',
     'PR02': 'Resistor_THT:R_Axial_DIN0414_L11.9mm_D4.5mm_P15.24mm_Horizontal',
     'CP8': 'Capacitor_THT:CP_Radial_D8.0mm_P3.50mm',
+    'CP6': 'Capacitor_THT:CP_Radial_D6.3mm_P2.50mm',
     'NTC': 'Capacitor_THT:C_Disc_D3.0mm_W1.6mm_P2.50mm',
     'SOCK10': 'Connector_PinSocket_2.54mm:PinSocket_1x10_P2.54mm_Vertical',
     'XH2': 'Connector_JST:JST_XH_B2B-XH-A_1x02_P2.50mm_Vertical',
@@ -85,7 +86,6 @@ _add('J5', 'Cell with a lead (JST-XH 2-pin)', 'XH2', {1: 'GND', 2: 'CELL+'}, 'JS
 _add('BT1', 'Keystone 596 (cell +)', 'BAT+', {1: 'CELL+'}, note='middle leg clipped')
 _add('BT2', 'Keystone 590 (cell -)', 'BAT-', {1: 'GND'}, note='middle leg clipped')
 _add('SW1', 'Reset (C&K PTS645VL39-2 LFS)', 'BTN', {1: 'REG_EN', 2: 'GND'}, note='holds the regulator off')
-_add('D7', 'P6KE27CA (27 V, both ways)', 'DV', {1: 'DCIN', 2: 'GND'}, 'D jack surge P6KE27CA', 'clamps a spike at the jack under the AO4805\'s 30 V; passes nothing at 24 V either way round')
 _add('J9', 'Test holes: GND, battery line, 3.3 V, charger input, jack', 'HDR5', {1: 'GND', 2: 'VBAT', 3: '+3V3', 4: 'CHG_IN', 5: 'VPROT'},
      'Test holes (5)', 'for a meter or a test jig\'s spring pins, from the floor side; nothing is fitted')
 _add('J10', 'Spare holes: 3.3 V, GND, GPIO15, GPIO9', 'HDR4', {1: '+3V3', 2: 'GND', 3: 'IO15', 4: 'IO9'},
@@ -113,7 +113,7 @@ _add('R4', '69.8k 1%', 'R', {1: 'VPROT', 2: 'CUT'}, 'R cut a', 'off above 2.495 
 _add('R5', '30.1k 1%', 'R', {1: 'CUT', 2: 'GND'}, 'R cut b')
 _add('Q5', '2N3906', 'TO92', {1: 'VPROT', 2: 'Q5_B', 3: 'Q5_C'}, 'Q5 2N3906', '1 emitter, 2 base, 3 collector')
 _add('R6', '680', 'R', {1: 'VPROT', 2: 'Q5_B'}, 'R drive a', 'the TL431s work at about 1 mA')
-_add('R7', '2.2k', 'R', {1: 'Q5_B', 2: 'TL_K'}, 'R drive b')
+_add('R7', '2.2k 0.6W (Vishay MRS25)', 'R', {1: 'Q5_B', 2: 'TL_K'}, 'R drive b', '0.21 W with a 24 V adapter in the jack: not a 1/4 W part')
 _add('R8', '2.2k', 'R', {1: 'Q5_C', 2: 'PASS_G'}, 'R gate slow', 'gate toward off: 2 ms')
 _add('R18', '100k', 'R', {1: 'PASS_G', 2: 'GND'}, 'R pass gate', 'gate toward on: 0.1 s; at 24 V it leaves the gate 0.5 V from off')
 _add('C9', '1uF', 'C', {1: 'PASS_G', 2: 'VPROT'}, 'C gate slow 1u', 'the slow gate')
@@ -129,6 +129,8 @@ _add('R11', '237k 1%', 'R', {1: 'TS', 2: 'GND'}, 'R TS 237k', 'a broken sensor l
 _add('TH1', '10k NTC (Vishay NTCLE100E3103JB0)', 'NTC', {1: 'NTC', 2: 'GND'}, 'Temperature sensor NTC', 'bead bent over to the cell')
 _add('R12', '22k', 'R', {1: '+3V3', 2: 'LED_A'}, 'R charge light', '60 uA: it must not eat a weak panel\'s charge')
 _add('D5', 'LED 3 mm', 'LED', {1: 'CHG', 2: 'LED_A'}, 'Charge light', 'pad 1 = cathode (short leg)')
+_add('R54', '1M', 'R', {1: '+3V3', 2: 'CHG'}, 'R charge line pull-up', 'with the chip\'s output off, the light alone leaves the ESP\'s pin at about 1.9 V: not a high. This makes it 3.3 V for 3 uA')
+_add('C15', '220uF 16V', 'CP6', {1: 'CHG_IN', 2: 'GND'}, 'C charger in 220uF', 'keeps the 5.9 V hold steady when the chip takes almost nothing (cell full, panel in the sun); pad 1 = +')
 
 # ------------------------------------------------------------------------------------------------ sense lines
 _add('R13', '1M', 'R', {1: 'VPROT', 2: 'DC_SENSE'}, 'R DC sense a', 'jack divider top, behind the guard')
@@ -150,8 +152,8 @@ _add('Q9', '2N3904', 'TO92', {1: 'GND', 2: 'Q9_B', 3: 'GUARD2_G'}, 'Q9 cell guar
 _add('R50', '1M', 'R', {1: 'VBAT', 2: 'GUARD2_G'}, 'R cell guard pull-up', 'off unless the 2N3904 pulls the gates down')
 _add('R51', '1M', 'R', {1: 'CELL_F', 2: 'Q9_B'}, 'R cell guard base', 'on only while the cell\'s terminal is positive')
 _add('R52', '1M', 'R', {1: 'Q9_B', 2: 'GND'}, 'R cell guard base to ground')
-_add('R53', '4.7k', 'R', {1: 'VBAT', 2: 'CELL_F'}, 'R cell wake', 'lets a charger wake a cell whose own protection has opened')
-_add('D6', '1N5819', 'DV', {1: 'VBAT', 2: 'GND'}, 'D battery line clamp 1N5819', 'catches the 1 mA the wake resistor passes from a backwards cell; pad 1 = cathode (band, up)')
+_add('R53', '47k', 'R', {1: 'VBAT', 2: 'CELL_F'}, 'R cell wake', 'lets a charger wake a cell whose own protection has opened')
+_add('D6', 'BAT43', 'DV', {1: 'VBAT', 2: 'GND'}, 'D battery line clamp BAT43', 'a small low-leak Schottky (a 1N5819 would leak 10 uA and more from the cell, all the time); catches the 0.1 mA the wake resistor passes from a backwards cell; pad 1 = cathode (band, up)')
 _add('C5', '470uF 10V', 'CP8', {1: 'VBAT', 2: 'GND'}, 'C 470uF', 'pad 1 = +')
 _add('U2', 'RT9080-33GJ5', 'SOT23-5', {1: 'VBAT', 2: 'GND', 3: 'REG_EN', 4: '', 5: '+3V3'}, 'U2 regulator RT9080')
 _add('C6', '10uF ceramic', 'CB', {1: 'VBAT', 2: 'GND'}, 'C 10u (regulator in)')

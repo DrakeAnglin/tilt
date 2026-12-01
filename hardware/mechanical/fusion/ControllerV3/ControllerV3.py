@@ -307,7 +307,7 @@ def comps(c=None):
     out += [_p('Q9 cell guard 2N3904', 21.0, e1 + 18.5, TO92, 'x', 'box')]
     out += [_p(nm, 15.2, e1 + 31.0 + ROW * k, along='x') for k, nm in enumerate(
         ('R cell guard pull-up', 'R cell guard base', 'R cell guard base to ground', 'R cell wake'))]
-    out += [_p('D battery line clamp 1N5819', 15.2, e1 + 31.0 + ROW * 4, DV, 'x', 'stand'),
+    out += [_p('D battery line clamp BAT43', 15.2, e1 + 31.0 + ROW * 4, DV, 'x', 'stand'),
             ('Temperature sensor NTC', 24.5, 26.6, e1 + 23.7, e1 + 28.3, 6.0, 'box'),  # its bead is bent over to touch the cell
             ('JST-XH header', 0.6, 9.1, e1 + 18.2, e1 + 25.1, 7.0, 'box'),             # its plug stands 10 high
             _p('Charge light', 9.4, e1 + 18.2, LED3, 'x', 'box'), _p('R bleed', 9.4, e1 + 23.0, along='x'),
@@ -317,14 +317,19 @@ def comps(c=None):
             _p('U2 regulator RT9080', 1.5, e1 + 38.0, SOT23, shape='chip'),
             _p('C 10u (regulator in)', 7.0, e1 + 37.8, CB, 'x', 'cap'), _p('C 22u (regulator out)', 7.0, e1 + 42.0, CB, 'x', 'cap'),
             _p('R EN pull-up', 7.0, e1 + 46.2, along='x')]
-    # --- a surge diode across the DC jack, beside the cell's - contact; a row of five test holes at the cell's edge
-    # and four spare holes at end B (both left empty: they are reached from the floor side with the tray off)
-    out += [_p('D jack surge P6KE27CA', 42.4, 8.5, DV, shape='stand'),
-            ('Test holes (5)', 20.4, 24.0, e1 + 28.5, e1 + 42.3, 0.5, 'box'),
-            ('Spare holes (4)', 13.0, 24.3, ml - 7.3, ml - 3.7, 0.5, 'box')]
+    # --- a row of five test holes at the cell's edge
+    # and four spare holes at end B. Both rows are at the ESP sockets' 2.54 mm pitch and are left empty; each has the
+    # room of a JST XH header (5.8 wide) and of a socket strip or pin header (8.6 high) or the XH's plug (10 high), so any of those can be
+    # soldered in later, or just a wire
+    # the charger input's 220 uF stands in the room-side corner at end A (the roof is highest there); the charge
+    # line's pull-up beside port 1's fuse
+    out += [('C charger in 220uF', 0.3, 6.8, 7.6, 14.1, 11.5, 'radial'),
+            _p('R charge line pull-up', 0.5, e1 + 10.6),
+            ('Test holes (5)', 20.4, 26.2, e1 + 28.4, e1 + 43.3, 10.0, 'box'),
+            ('Spare holes (4)', 18.2, 30.6, ml - 7.3, ml - 1.5, 10.0, 'box')]
     if c['ports'] > 1:
         # --- the two wire links to the end section, at the main board's end
-        out += [_p(LINKS[0], 14.6, ml - 3.5, along='x'), _p(LINKS[1], 27.6, ml - 3.5, along='x')]
+        out += [_p(LINKS[0], 7.3, ml - 3.5, along='x'), _p(LINKS[1], 12.7, ml - 3.5, along='x')]
         # --- the end section: ports 2 and 3 complete. Fuses standing at the two outer edges (clear of the groove),
         # each port's power parts across the board, then its static capacitors in one row behind the jacks and its
         # series resistors between the jacks, round the screw's post
