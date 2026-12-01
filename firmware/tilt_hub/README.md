@@ -22,7 +22,8 @@ The first part of this page is what a builder needs. [For developers](#for-devel
   See [ADR 0008](../../docs/adr/0008-the-tilt-hub-lets-people-in.md).
 - **People and their rooms:** an Owner lets a person into the hub as an Owner (every controller) or a Guest (every
   controller, or the rooms picked: Hub access). Their phone then joins each controller through the hub (`/api/join`)
-  by itself, and a removal or role change on the hub reaches each controller, at once or when it next checks in.
+  by itself, and a removal or role change on the hub reaches each controller, at once or when it next checks in. A
+  controller that replaces another (`/api/replace`) takes its place in each Guest's chosen rooms.
 
 - **New controllers are found by themselves.** A controller nobody owns says "Tilt new" over Bluetooth for its first
   15 minutes; the hub scans for it (a few seconds every half minute, 10 % duty) and the app shows "New controller

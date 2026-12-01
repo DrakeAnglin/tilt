@@ -12,6 +12,8 @@ in its headrail; the wand still works by hand. A battery-powered controller driv
 **Tilt** iPhone app, **Apple Home** and **Alexa**, through a **Tilt Hub**: the controllers talk Thread to the hub and
 sleep, and the hub is the Matter device for every blind. No cloud, no account.
 
+Get the app: [Tilt on the App Store](https://apps.apple.com/app/id6837874705).
+
 Only the current version of each thing is kept here. Older versions are in the Git history.
 
 ## Start here
@@ -80,7 +82,7 @@ Fusion scripts run through the FusionBridge add-in: `python3 hardware/mechanical
 
 | Area | Line coverage |
 |---|---|
-| Tilt app | at least 80% |
+| Tilt app | at least 92% |
 | controller firmware | at least 100% |
 | Tilt Hub firmware | at least 99% |
 | tools | at least 99% |

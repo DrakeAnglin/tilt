@@ -3,6 +3,7 @@ name: CI
 # Runs the same tests as tools/agent/check.sh on every pull request and on main, plus the Tilt Hub build and the
 # controller build (ESP-IDF, release kind), each when its code changed. The coverage job holds every pull request to
 # the coverage rule (docs/agents/workflow.md, "Coverage") and keeps one comment on it up to date.
+# The app tests run twice at the same time, on two Macs: plain (app) and with coverage on (app-coverage).
 on:
   pull_request:
   push:
@@ -18,6 +19,7 @@ permissions:
 jobs:
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       app: ${{ steps.find.outputs.app }}
       hub: ${{ steps.find.outputs.hub }}
@@ -61,23 +63,40 @@ jobs:
 
   firmware:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libmbedtls-dev libcjson-dev clang llvm   # mbedtls: the hub tests; cjson: the hub board test; clang, llvm: coverage
+      - run: sudo apt-get update && sudo apt-get install -y libmbedtls-dev libcjson-dev clang llvm   # mbedtls (3.x, as no ESP-IDF is here): the hub tests; cjson: the hub board test; clang, llvm: coverage
       - run: tools/firmware_tests.sh
       - name: Coverage
         run: tools/coverage.sh firmware coverage
-      - uses: actions/upload-artifact@v4
+      # Two tries, each with its own limit, so a slow upload cannot eat the job's: the coverage gate needs these numbers.
+      - id: upload
+        uses: actions/upload-artifact@v4
         if: always()
+        timeout-minutes: 3
+        continue-on-error: true
         with:
           name: coverage-firmware
           path: |
             coverage/firmware.lcov
             coverage/firmware.log
           if-no-files-found: ignore
+      - name: Upload coverage-firmware (second try)
+        uses: actions/upload-artifact@v4
+        if: always() && steps.upload.outcome == 'failure'
+        timeout-minutes: 5
+        with:
+          name: coverage-firmware
+          path: |
+            coverage/firmware.lcov
+            coverage/firmware.log
+          if-no-files-found: ignore
+          overwrite: true
 
   tools:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -90,20 +109,37 @@ jobs:
       - run: python3 -m unittest hardware/mechanical/fusion/test_geometry.py   # the gear math (not measured: not one of the four areas)
       - name: Coverage
         run: tools/coverage.sh tools coverage
-      - uses: actions/upload-artifact@v4
+      # Two tries, each with its own limit, so a slow upload cannot eat the job's: the coverage gate needs these numbers.
+      - id: upload
+        uses: actions/upload-artifact@v4
         if: always()
+        timeout-minutes: 3
+        continue-on-error: true
         with:
           name: coverage-tools
           path: |
             coverage/tools.lcov
             coverage/tools.log
           if-no-files-found: ignore
+      - name: Upload coverage-tools (second try)
+        uses: actions/upload-artifact@v4
+        if: always() && steps.upload.outcome == 'failure'
+        timeout-minutes: 5
+        with:
+          name: coverage-tools
+          path: |
+            coverage/tools.lcov
+            coverage/tools.log
+          if-no-files-found: ignore
+          overwrite: true
 
+  # The app tests, once, plain. No artifact here, so an upload can never touch whether the tests passed.
+  # One run of the app tests takes 15-39 minutes when it passes, 42 the slowest failing one seen (2026-11-29/30).
   app:
     needs: changes
     if: needs.changes.outputs.app == 'true'
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       # The runner's default Xcode can be older than the app needs (its SDK lacks APIs the app uses): take its newest.
@@ -112,16 +148,44 @@ jobs:
           X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
           sudo xcode-select -s "$X" && xcodebuild -version
       - run: tools/app_tests.sh
+
+  # The same app tests with coverage on, on a second Mac at the same time as app, so the two runs do not add up.
+  app-coverage:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60      # the same measured times as app
+    steps:
+      - uses: actions/checkout@v4
+      - name: Newest Xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$X" && xcodebuild -version
       - name: Coverage
         run: tools/coverage.sh app coverage
-      - uses: actions/upload-artifact@v4
+      # Two tries, each with its own limit, so a slow upload cannot eat the job's: the coverage gate needs these numbers.
+      - id: upload
+        uses: actions/upload-artifact@v4
         if: always()
+        timeout-minutes: 3
+        continue-on-error: true
         with:
           name: coverage-app
           path: |
             coverage/app.lcov
             coverage/app.log
           if-no-files-found: ignore
+      - name: Upload coverage-app (second try)
+        uses: actions/upload-artifact@v4
+        if: always() && steps.upload.outcome == 'failure'
+        timeout-minutes: 5
+        with:
+          name: coverage-app
+          path: |
+            coverage/app.lcov
+            coverage/app.log
+          if-no-files-found: ignore
+          overwrite: true
 
   hub-build:
     name: Tilt Hub build
@@ -169,8 +233,9 @@ jobs:
   # can write to a stranger's code.
   coverage:
     if: always()
-    needs: [changes, firmware, tools, app]
+    needs: [changes, firmware, tools, app-coverage]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: write
@@ -194,7 +259,8 @@ jobs:
           for A in controller:firmware hub:firmware tools:tools app:app; do
             AREA=${A%%:*}; RUN=${A#*:}
             [ "$AREA" != app ] || [ "$APP" = true ] || continue
-            [ -f "coverage/$RUN.lcov" ] || { echo "$AREA: no coverage from the $RUN job"; continue; }
+            JOB=$RUN; [ "$RUN" != app ] || JOB=app-coverage
+            [ -f "coverage/$RUN.lcov" ] || { echo "$AREA: no coverage from the $JOB job"; continue; }
             # shellcheck disable=SC2086
             python3 tools/coverage_gate.py check --area "$AREA" --lcov "coverage/$RUN.lcov" --log "coverage/$RUN.log" \
               $GATE --out coverage-report || true
@@ -208,8 +274,11 @@ jobs:
             --limit 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
           [ -z "$ID" ] || gh run download "$ID" --repo "$GITHUB_REPOSITORY" -n coverage-report -D main-report 2>/dev/null ||
             echo "no coverage report from main yet"
+      # Information only (the comment below reads the folder, not this artifact): one short try, never a red check.
       - uses: actions/upload-artifact@v4
         if: always()
+        timeout-minutes: 3
+        continue-on-error: true
         with:
           name: coverage-report
           path: coverage-report
@@ -229,16 +298,50 @@ jobs:
           python3 tools/coverage_gate.py comment --results coverage-report --main main-report --head "$HEAD" \
             --run-url "$RUN_URL" --summary "$GITHUB_STEP_SUMMARY" "$@"
 
-  # One check to look at: green only when every job passed or was skipped on purpose.
+  # The one check a merge to main requires (the "main: checks must pass" ruleset): green only when every job here
+  # passed or was skipped on purpose, and every other workflow started on the same pull request commit did too.
+  # A workflow its path filter did not start is not needed, so there is nothing to wait for.
   ci:
     if: always()
-    needs: [changes, firmware, tools, app, hub-build, controller-build, coverage]
+    needs: [changes, firmware, tools, app, app-coverage, hub-build, controller-build, coverage]
     runs-on: ubuntu-latest
+    timeout-minutes: 350      # the App release dry run alone may take 120, after waiting for an earlier one
+    permissions:
+      actions: read
     steps:
-      - env:
+      - name: Every job here
+        env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "$RESULTS"
           for R in $RESULTS; do
             case "$R" in success|skipped) ;; *) exit 1 ;; esac
           done
+      # !cancelled(): a newer push cancels this run, and the wait must stop with it.
+      - name: Every other workflow on this commit
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          while :; do
+            # The newest run of each other workflow, one per line: name, status, conclusion.
+            if RUNS=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$HEAD&event=pull_request&per_page=100" \
+                --jq '[.workflow_runs[] | select(.path != ".github/workflows/ci.yml")] | group_by(.workflow_id)[]
+                      | max_by(.run_number) | "\(.name): \(.status) \(.conclusion)"'); then
+              echo "${RUNS:-no other workflow on this commit}"
+              if ! echo "$RUNS" | grep -qE ': (queued|in_progress|waiting|requested|pending) '; then break; fi
+            else
+              echo "could not list the runs; trying again"
+            fi
+            sleep 30
+          done
+          BAD=$(echo "$RUNS" | grep -vE '^$|: completed (success|skipped)$' || true)
+          if [ -n "$BAD" ]; then
+            echo "::error::not passed (fix it or run it again, then run this job again): $BAD"
+            exit 1
+          fi
+      # Cancelled while the steps above were passing or not run yet: never leave a green check behind.
+      - name: Cancelled
+        if: cancelled()
+        run: exit 1

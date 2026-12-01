@@ -108,6 +108,8 @@ Design proposal: [docs/pcb-v3-concept.md](../../docs/pcb-v3-concept.md). Nothing
 - [sim_v3_input.py](sim_v3_input.py) simulates the one-jack input in KiCad's own ngspice: a 5 V charger, one to six
   panels, weak light, wrong chargers and a backwards plug, at the parts' tolerance corners. 60 of 60 runs pass. (Its
   first version found two faults in the circuit, which was reworked for them.)
+- [proof_v3.py](proof_v3.py) names, for every part, how it was checked, compares the simulations' values with the
+  parts list and adds up the idle currents. A part without a check fails the tests.
 - [sim_v3_rest.py](sim_v3_rest.py) simulates the rest: the sensor's power switch, the reset button, the sense
   dividers and the cell guard (a cell the right way, backwards, backwards with a charger in, and one whose own
   protection has opened). All pass.

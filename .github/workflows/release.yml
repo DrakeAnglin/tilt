@@ -4,7 +4,9 @@ name: Firmware release
 # where the Tilt app finds it (releases/latest/download/firmware.json). How to cut one: docs/developer/firmware-release.md.
 #   fw-v2.3.0        controller, stable        fw-v2.3.0-beta1   controller, beta        hub-v0.3.4   Tilt Hub
 # The tag's message (git tag -a ... -m "...") becomes the release notes the app shows.
-# A pull request that changes the release path runs the same build and signs with a throwaway key; nothing is published.
+# A dry run: a pull request that changes the firmware, the release workflow or a tool the release build runs (the
+# paths below; not Markdown) runs the same build, tests included, and signs with a throwaway key; nothing is published.
+# The required ci check waits for it.
 on:
   push:
     tags: ['fw-v*', 'hub-v*']
@@ -14,12 +16,17 @@ on:
       - tools/release_firmware.py
       - tools/release_ci.py
       - tools/release_build.sh
+      - tools/firmware_tests.sh
+      - tools/host_cjson.py
+      - tools/host_mbedtls.py
+      - firmware/**
+      - '!**/*.md'
 
 concurrency:
-  # One release at a time: each one builds on the last firmware.json. Dry runs have their own group, so they never
-  # cancel a release that is waiting.
-  group: firmware-release-${{ github.event_name }}
-  cancel-in-progress: false
+  # One release at a time: each one builds on the last firmware.json, and a tag's release is never cancelled. Each pull
+  # request's dry run has its own group, apart from the releases: a new push stops only that pull request's old dry run.
+  group: firmware-release-${{ github.event_name == 'pull_request' && github.ref || 'push' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -27,6 +34,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45      # the longest of 20 runs took 21
     # The signing key is only given to tag runs. Keep the secret in the "release" environment, allowed for
     # fw-v* and hub-v* tags only (docs/developer/firmware-release.md).
     environment: ${{ github.event_name == 'push' && 'release' || '' }}
@@ -72,16 +80,30 @@ jobs:
           docker run --rm -v "$PWD:/w" -w /w -e FIRMWARE_SIGNING_KEY -e KIND -e CHANNEL -e GITHUB_TOKEN --entrypoint /bin/bash \
             espressif/esp-matter:release-v1.5_idf_v5.5.5@sha256:51e890d6e913be195d273384eb93785bc9e64c35751a13fdd02c79ff06c07273 \
             -c '. "$IDF_PATH/export.sh" >/dev/null && tools/release_build.sh'
-      - uses: actions/upload-artifact@v4
+      # Two tries, each with its own limit, so a slow upload cannot hang the job; publish needs this artifact.
+      - id: upload
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 3
+        continue-on-error: true
         with:
           name: release
           path: upload/
           retention-days: 30
+      - name: Upload release (second try)
+        uses: actions/upload-artifact@v4
+        if: steps.upload.outcome == 'failure'
+        timeout-minutes: 5
+        with:
+          name: release
+          path: upload/
+          retention-days: 30
+          overwrite: true
 
   publish:
     needs: build
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment: release
     permissions:
       contents: write

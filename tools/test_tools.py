@@ -3,14 +3,20 @@
   python3 -m unittest tools/test_tools.py
 The blinds_client tests need the 'cryptography' package (the ESP-IDF python has it); they are skipped without it.
 """
+import contextlib
+import io
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '../hardware/pcb'))
+import app_release  # noqa: E402
 import app_listing  # noqa: E402
 import bambu  # noqa: E402
 import bambu_project  # noqa: E402
@@ -18,6 +24,7 @@ import check_docs  # noqa: E402
 import coverage_gate  # noqa: E402
 import firmware_size  # noqa: E402
 import host_cjson  # noqa: E402
+import host_mbedtls  # noqa: E402
 import inventory  # noqa: E402
 import netlist  # noqa: E402
 import orient  # noqa: E402
@@ -29,6 +36,179 @@ try:
     import blinds_client
 except ImportError:
     blinds_client = None
+
+
+class FakeStore:
+    """App Store Connect as app_release sees it: versions and builds in, the writes recorded."""
+    def __init__(self, versions=(('1.0', 'READY_FOR_SALE'),), builds=(4,), states=('VALID',), review=(), items=()):
+        self.versions = [{'id': 'v%d' % i, 'attributes': {'versionString': v, 'appVersionState': s}}
+                         for i, (v, s) in enumerate(versions)]
+        self.builds, self.states, self.review, self.items = builds, list(states), list(review), list(items)
+        self.writes = []
+
+    def __call__(self, method, path, query=None, body=None):
+        if method != 'GET':
+            self.writes.append((method, path, body))
+            return {'data': {'id': 'new'}}
+        if path == '/v1/apps':
+            return {'data': [{'id': 'other', 'attributes': {'bundleId': 'app.tilt.blinds.x'}},
+                             {'id': 'app', 'attributes': {'bundleId': 'app.tilt.blinds'}}]}
+        if path.endswith('/appStoreVersions'):
+            return {'data': self.versions}
+        if path == '/v1/builds' and 'filter[version]' in query:
+            state = self.states.pop(0)
+            return {'data': [] if state is None else [{'id': 'b', 'attributes': {'processingState': state}}]}
+        if path == '/v1/builds':
+            return {'data': [{'attributes': {'version': str(b)}} for b in self.builds]}
+        if path.endswith('/appStoreVersionLocalizations'):
+            return {'data': [{'id': 'en'}]}
+        if path == '/v1/reviewSubmissions':
+            return {'data': self.review}
+        return {'data': self.items}
+
+
+def fake_shell(tags='', changed='app/Tilt/Tilt/TiltApp.swift', held=()):
+    def sh(*command):
+        if command[:2] == ('git', 'tag'):
+            return tags
+        if command[:2] == ('git', 'diff'):
+            return changed
+        return json.dumps([{'number': n, 'files': [{'path': p}]} for n, p in held])
+    return sh
+
+
+class AppRelease(unittest.TestCase):
+    def test_plan_releases_one_patch_up_with_the_next_build(self):
+        got = app_release.plan(FakeStore(builds=(3, 4)), fake_shell(), '1.0')
+        self.assertEqual((got['release'], got['version'], got['build']), (True, '1.0.1', 5))
+
+    def test_a_higher_version_in_the_project_wins_and_an_open_version_is_reused(self):
+        self.assertEqual(app_release.plan(FakeStore(), fake_shell(), '1.1')['version'], '1.1')
+        store = FakeStore(versions=(('1.0', 'READY_FOR_SALE'), ('1.2', 'PREPARE_FOR_SUBMISSION')))
+        self.assertEqual(app_release.plan(store, fake_shell(), '1.0')['version'], '1.2')
+
+    def test_plan_waits(self):
+        def reason(store=None, sh=None):
+            got = app_release.plan(store or FakeStore(), sh or fake_shell(), '1.0')
+            self.assertFalse(got['release'])
+            return got['reason']
+        self.assertIn('not changed', reason(sh=fake_shell(tags='app-v1.0.1\n', changed='app/Tilt/Tests/main.swift')))
+        held = reason(sh=fake_shell(held=[(7, 'app/Tilt/Shared/Api.swift'), (8, 'firmware/x.h')]))
+        self.assertIn('#7', held)
+        self.assertNotIn('#8', held)
+        sh = fake_shell(held=[(7, 'app/Tilt/Shared/Api.swift')])
+        self.assertTrue(app_release.plan(FakeStore(), sh, '1.0', bench=False)['release'])
+        self.assertIn('with Apple', reason(FakeStore(versions=(('1.0', 'WAITING_FOR_REVIEW'),))))
+        self.assertIn('rejected', reason(FakeStore(versions=(('1.0', 'REJECTED'),))))
+        self.assertIn('by hand', reason(FakeStore(versions=(('1.0', 'PREPARE_FOR_SUBMISSION'),))))
+
+    def test_an_app_change_since_the_tag_releases_and_a_firmware_bench_check_does_not_hold(self):
+        sh = fake_shell(tags='app-v1.0.1\n', held=[(8, 'firmware/x.h')])
+        self.assertTrue(app_release.plan(FakeStore(), sh, '1.0')['release'])
+
+    def test_in_app(self):
+        self.assertTrue(app_release.in_app('app/Tilt/Info.plist'))
+        for path in ('app/Tilt/whats-new.txt', 'app/Tilt/Info.plist.bak', 'app/README.md'):
+            self.assertFalse(app_release.in_app(path))
+
+    def test_the_project_and_the_release_notes_are_readable(self):
+        self.assertRegex(app_release.code_version(), r'^\d+\.\d+')
+        self.assertTrue(app_release.release_notes())
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'app/Tilt'))
+            open(os.path.join(d, 'app/Tilt/whats-new.txt'), 'w').close()
+            with self.assertRaises(SystemExit):
+                app_release.release_notes(d)
+
+    def test_wait_for_build(self):
+        slept = []
+        store = FakeStore(states=(None, 'PROCESSING', 'VALID'))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(app_release.wait_for_build(store, 'app', '1.0.1', 5, slept.append), 'b')
+            self.assertEqual(len(slept), 2)
+            with self.assertRaises(SystemExit):
+                app_release.wait_for_build(FakeStore(states=('INVALID',)), 'app', '1.0.1', 5, slept.append)
+            with self.assertRaises(SystemExit):
+                app_release.wait_for_build(FakeStore(states=('PROCESSING',)), 'app', '1.0.1', 5, slept.append, 1)
+
+    def test_submit_makes_the_version_and_sends_it_to_release_after_approval(self):
+        store = FakeStore()
+        app_release.submit(store, 'app', '1.0.1', 'b', {'whatsNew': 'New things.'})
+        self.assertEqual([(m, p) for m, p, _ in store.writes], [
+            ('POST', '/v1/appStoreVersions'), ('PATCH', '/v1/appStoreVersions/new/relationships/build'),
+            ('PATCH', '/v1/appStoreVersionLocalizations/en'), ('POST', '/v1/reviewSubmissions'),
+            ('POST', '/v1/reviewSubmissionItems'), ('PATCH', '/v1/reviewSubmissions/new')])
+        self.assertEqual(store.writes[0][2]['data']['attributes']['releaseType'], 'AFTER_APPROVAL')
+        self.assertTrue(store.writes[-1][2]['data']['attributes']['submitted'])
+
+    def test_submit_picks_up_where_a_stopped_run_left_off(self):
+        store = FakeStore(versions=(('1.0', 'READY_FOR_SALE'), ('1.0.1', 'READY_FOR_REVIEW')),
+                          review=[{'id': 'r'}], items=[{'id': 'i'}])
+        self.assertEqual(app_release.plan(store, fake_shell(), '1.0')['version'], '1.0.1')
+        app_release.submit(store, 'app', '1.0.1', 'b', {'whatsNew': 'New things.'})
+        paths = [p for _, p, _ in store.writes]
+        self.assertEqual(paths[:2], ['/v1/reviewSubmissionItems/i', '/v1/appStoreVersions/v1'])
+        self.assertNotIn('/v1/appStoreVersions', paths)
+        self.assertNotIn('/v1/reviewSubmissions', paths)
+        self.assertIn('/v1/reviewSubmissionItems', paths)
+        self.assertEqual(paths[-1], '/v1/reviewSubmissions/r')
+
+    def test_main(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            app_release.main(['plan', '--ignore-bench-check'], FakeStore(), fake_shell())
+            store = FakeStore()
+            app_release.main(['submit', '--version', '1.0.1', '--build', '5'], store)
+        sent = next(b['data']['attributes'] for _, p, b in store.writes if 'Localizations' in p)
+        self.assertEqual(sorted(sent), ['description', 'keywords', 'promotionalText', 'whatsNew'])
+        self.assertIn('release=true\n', out.getvalue())
+        self.assertIn('is with Apple', out.getvalue())
+
+    def test_main_holds_for_bench_check_unless_told_to_ignore_it(self):
+        sh = fake_shell(held=[(7, 'app/Tilt/Shared/Api.swift')])
+        for argv, said in ((['plan'], 'release=false'), (['plan', '--ignore-bench-check'], 'release=true')):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                app_release.main(argv, FakeStore(), sh)
+            self.assertIn(said, out.getvalue())
+
+    def test_no_such_app_and_a_real_command(self):
+        with self.assertRaises(SystemExit):
+            app_release.app_id(lambda *a: {'data': []})
+        self.assertIn('whats-new', app_release.run('git', 'rev-parse', '--show-prefix') + 'whats-new')
+
+    @unittest.skipUnless(blinds_client, 'needs cryptography')
+    def test_call_signs_a_token_apple_can_check(self):
+        import base64
+        import urllib.error
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec, utils
+        key = ec.generate_private_key(ec.SECP256R1())
+        seen = []
+
+        def urlopen(request, timeout):
+            seen.append(request)
+            if request.full_url.endswith('/v1/no'):
+                raise urllib.error.HTTPError(request.full_url, 403, 'no', {}, io.BytesIO(b'not allowed'))
+            return io.BytesIO(b'' if request.method == 'PATCH' else b'{"data": 1}')
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'k.p8')
+            with open(path, 'wb') as f:
+                f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                          serialization.NoEncryption()))
+            env = {'ASC_KEY_ID': 'KID', 'ASC_ISSUER_ID': 'ISS', 'ASC_KEY_PATH': path}
+            with mock.patch.dict(os.environ, env), mock.patch.object(app_release.urllib.request, 'urlopen', urlopen):
+                self.assertEqual(app_release.call('GET', '/v1/apps', {'limit': 1}), {'data': 1})
+                self.assertEqual(app_release.call('PATCH', '/v1/x', body={'a': 1}), {})
+                with self.assertRaisesRegex(SystemExit, 'not allowed'):
+                    app_release.call('GET', '/v1/no')
+        head, body, signature = seen[0].headers['Authorization'].split()[1].split('.')
+        raw = base64.urlsafe_b64decode(signature + '==')
+        key.public_key().verify(utils.encode_dss_signature(int.from_bytes(raw[:32], 'big'),
+                                                           int.from_bytes(raw[32:], 'big')),
+                                (head + '.' + body).encode(), ec.ECDSA(hashes.SHA256()))
+        self.assertEqual(json.loads(base64.urlsafe_b64decode(body + '=='))['aud'], 'appstoreconnect-v1')
 
 
 class ReleaseFirmware(unittest.TestCase):
@@ -302,6 +482,41 @@ class ReleaseCI(unittest.TestCase):
                 with self.assertRaises(SystemExit): release_ci.verify(pub, d)
         finally:
             release_ci._get = get
+
+    def test_verify_checks_a_rebuild_of_a_version_already_published(self):
+        """A pull request that raises no version rebuilds files with the names already published: verify() checks
+        them (their bytes changed), skips the fetched files left as they were, and files lists them all."""
+        import json, subprocess
+        from unittest import mock
+        site = {'firmware.json': json.dumps({'beta': {'version': '2.2.0', 'file': 'tilt-2.2.0.bin', 'patches': [{'file': 'tilt-2.2.0-from-2.1.0.patch'}]},
+                                             'hub': {'version': '0.3.3', 'file': 'tilt-hub-0.3.3.bin'}}).encode(),
+                'tilt-2.1.0.bin': b'old', 'tilt-2.2.0.bin': b'new', 'tilt-2.2.0-from-2.1.0.patch': b'p', 'tilt-hub-0.3.3.bin': b'h'}
+        releases = [{'draft': False, 'prerelease': False, 'published_at': '2026-11-01', 'assets': [{'name': n, 'browser_download_url': 'u:' + n} for n in site]}]
+        get = lambda url: json.dumps(releases).encode() if url.startswith('https://api') else site[url[2:]]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(release_ci, '_get', get), mock.patch.object(release_ci, 'OUT', d):
+            release_ci.fetch(d)
+            key, pub = os.path.join(d, 'k.pem'), os.path.join(d, 'p.pem')
+            subprocess.run(['openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', key], check=True)
+            subprocess.run(['openssl', 'ec', '-in', key, '-pubout', '-out', pub], check=True, capture_output=True)
+            with mock.patch.object(release_firmware, 'KEY', key):
+                for name, tail in [('tilt-2.2.0.bin', b'TILTSIG1'), ('tilt-2.2.0-from-2.1.0.patch', b'TILTDLT1'), ('tilt-hub-0.3.3.bin', b'TILTSIG1')]:
+                    body = name.encode() * 20
+                    open(os.path.join(d, name), 'wb').write(body + release_firmware.sign(body) + tail)
+            import contextlib, io
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                release_ci.verify(pub, d)
+            self.assertEqual(said.getvalue().split('\n')[:-1], ['signature ok: ' + n for n in
+                             ('tilt-2.2.0-from-2.1.0.patch', 'tilt-2.2.0.bin', 'tilt-hub-0.3.3.bin')])
+            self.assertEqual(len(self.run_main('files').split()), 4)
+            open(os.path.join(d, 'tilt-hub-0.3.3.bin'), 'r+b').write(b'X')
+            with self.assertRaises(SystemExit) as e:
+                release_ci.verify(pub, d)
+            self.assertEqual(e.exception.code, 'bad signature: tilt-hub-0.3.3.bin')
+            for name in ('tilt-2.2.0.bin', 'tilt-2.2.0-from-2.1.0.patch', 'tilt-hub-0.3.3.bin'):
+                open(os.path.join(d, name), 'wb').write(site[name])          # nothing rebuilt: as before
+            with self.assertRaises(SystemExit) as e:
+                release_ci.verify(pub, d)
+            self.assertEqual(e.exception.code, 'nothing was built')
 
     def test_listed_files_names_every_image_and_patch_once(self):
         listing = {'stable': {'file': 'tilt-2.3.0.bin', 'patches': [{'file': 'tilt-2.3.0-from-2.2.0.patch'}]},
@@ -1070,6 +1285,33 @@ class BlindsClientTalks(unittest.TestCase):
         self.assertEqual(self.c.paths, ['/x/pair'])
         self.assertEqual(self.c.bodies[0]['name'], 'Mac')
 
+    def test_hex_is_read_lower_case_only(self):
+        # as the firmware reads it (tilt_hex.h unhex, #349): an id has one spelling
+        self.assertEqual(blinds_client.unhex('0123456789abcdef', 'id'), bytes.fromhex('0123456789abcdef'))
+        for bad in ('0123456789ABCDEF', '0123456789abcdeF', '01 23', ' 0123', '+f', '0g', '012'):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit) as e:
+                blinds_client.unhex(bad, 'the saved id')
+            self.assertIn('the saved id is not lower-case hex', str(e.exception))
+
+    def test_a_saved_id_in_upper_case_is_refused_before_anything_is_sent(self):
+        self.quietly(blinds_client.pair, 'Mac')
+        d = blinds_client.load()
+        d['mac']['cid'] = d['mac']['cid'].upper().replace('0', 'A')
+        blinds_client.save(d)
+        self.c.paths.clear()
+        with self.assertRaises(SystemExit) as e:
+            blinds_client.call('/api/s')
+        self.assertIn('the saved id is not lower-case hex', str(e.exception))
+        self.assertEqual(self.c.paths, [])
+
+    def test_a_boot_id_in_upper_case_is_refused(self):
+        self.quietly(blinds_client.pair, 'Mac')
+        real = self.c.http
+        with mock.patch.object(blinds_client, 'http', lambda p, data=None: (200, b'{"boot":"A1B2C3D4"}') if p == '/x/hello' else real(p, data)):
+            with self.assertRaises(SystemExit) as e:
+                blinds_client.call('/api/s')
+        self.assertIn("the controller's boot id is not lower-case hex", str(e.exception))
+
     def test_a_wrong_check_is_not_trusted_and_nothing_is_saved(self):
         self.c.wrong_check = True
         with self.assertRaises(SystemExit) as e:
@@ -1335,6 +1577,25 @@ class CheckDocs(unittest.TestCase):
     def test_docs_clean(self):
         self.assertEqual(check_docs.problems(os.path.join(HERE, '..')), [])
 
+
+class AppStoreLink(unittest.TestCase):
+    """The App Store link is written once in the app (Shared/Words.swift); Markdown cannot read Swift, so this keeps
+    the README, the site and the docs on the same link (#301)."""
+    PAGES = ['README.md', 'site/index.md', 'site/support.md', 'docs/build-guide.md', 'docs/developer/app-store.md']
+
+    def test_pages_use_the_apps_link(self):
+        import re
+        root = os.path.join(HERE, '..')
+        with open(os.path.join(root, 'app/Tilt/Shared/Words.swift')) as f:
+            link = re.search(r'static let appStoreLink = "([^"]+)"', f.read()).group(1)
+        self.assertEqual(link, 'https://apps.apple.com/app/id6837874705')
+        for page in self.PAGES:
+            with open(os.path.join(root, page)) as f:
+                text = f.read()
+            self.assertIn(link, text, page)
+            others = {u for u in re.findall(r'https://apps\.apple\.com/[^\s)\]>"]*', text) if u != link}
+            self.assertEqual(others, set(), f'{page}: another App Store link')
+
 class FirmwareBuildCI(unittest.TestCase):
     """CI's Tilt Hub build and controller build (.github/workflows/ci.yml, tools/firmware_build_ci.sh)."""
 
@@ -1353,18 +1614,6 @@ class FirmwareBuildCI(unittest.TestCase):
         release = set(re.findall(image, self.workflow('release.yml')))
         self.assertEqual(len(release), 1)
         self.assertEqual(set(re.findall(image, self.workflow('ci.yml'))), release)
-
-    def test_ci_check_waits_for_the_hub_build(self):
-        import re
-        job = re.search(r'^  ci:\n(.*?)(?=^  \S|\Z)', self.workflow('ci.yml'), re.M | re.S).group(1)
-        needs = re.search(r'^    needs: \[([^\]]*)\]', job, re.M).group(1)
-        self.assertIn('hub-build', [n.strip() for n in needs.split(',')])
-
-    def test_ci_check_waits_for_the_controller_build(self):
-        import re
-        job = re.search(r'^  ci:\n(.*?)(?=^  \S|\Z)', self.workflow('ci.yml'), re.M | re.S).group(1)
-        needs = re.search(r'^    needs: \[([^\]]*)\]', job, re.M).group(1)
-        self.assertIn('controller-build', [n.strip() for n in needs.split(',')])
 
     def test_ci_builds_the_controller_like_a_release(self):
         script = open(os.path.join(HERE, 'firmware_build_ci.sh')).read()
@@ -1389,6 +1638,132 @@ class FirmwareBuildCI(unittest.TestCase):
         for path in ('firmware/blinds_matter/test/logic_test.cpp', 'app/x.swift', 'docs/x.md',
                      'firmware/tilt_hub/main/app_main.cpp'):
             self.assertFalse(builds(path), path)
+
+
+class WorkflowLimits(unittest.TestCase):
+    """Time limits, the two app jobs and the upload tries in .github/workflows/ (#334). Plain text, no YAML package."""
+
+    DIR = os.path.join(HERE, '..', '.github', 'workflows')
+
+    def files(self):
+        return sorted(n for n in os.listdir(self.DIR) if n.endswith(('.yml', '.yaml')))
+
+    def jobs(self, name):
+        """{job name: its text} for one workflow file."""
+        import re
+        text = open(os.path.join(self.DIR, name)).read()
+        body = re.search(r'^jobs:\n(.*)', text, re.M | re.S).group(1)
+        parts = re.split(r'^  ([\w-]+):[ \t]*\n', body, flags=re.M)
+        return dict(zip(parts[1::2], parts[2::2]))
+
+    def steps(self, job):
+        """Each step of a job, as its text."""
+        import re
+        return ['        ' + s for s in re.split(r'^      - ', job.split('\n    steps:\n', 1)[1], flags=re.M)[1:]]
+
+    def line(self, text, key, indent=4):
+        import re
+        m = re.search(r'^ {%d}%s: *(.*)$' % (indent, re.escape(key)), text, re.M)
+        return m.group(1).strip() if m else None
+
+    def needs(self, job):
+        return {n.strip() for n in self.line(job, 'needs').strip('[]').split(',')}
+
+    def test_every_job_has_a_time_limit(self):
+        missing = [f'{f}: {j}' for f in self.files() for j, text in self.jobs(f).items()
+                   if not (self.line(text, 'timeout-minutes') or '').split('#')[0].strip().isdigit()]
+        self.assertEqual(missing, [])
+
+    def test_app_tests_and_app_coverage_run_side_by_side(self):
+        jobs = self.jobs('ci.yml')
+        self.assertIn('app-coverage', list(jobs))
+        app, cov = jobs['app'], jobs['app-coverage']
+        self.assertIn('run: tools/app_tests.sh', app)
+        self.assertNotIn('coverage.sh', app)
+        self.assertNotIn('upload-artifact', app)
+        self.assertIn('run: tools/coverage.sh app coverage', cov)
+        self.assertNotIn('app_tests.sh', cov)
+        for key in ('needs', 'if', 'runs-on'):
+            self.assertEqual(self.line(app, key), self.line(cov, key), key)
+        self.assertEqual(self.line(app, 'needs'), 'changes')
+        for job in (app, cov):
+            self.assertIn('name: Newest Xcode', job)
+            self.assertEqual(self.line(job, 'timeout-minutes').split('#')[0].strip(), '60')
+
+    def test_the_xcode_tests_start_on_a_ready_simulator_with_a_plain_keyboard(self):
+        # A new "Tilt tests" simulator on CI: started by xcodebuild, the UI test runner timed out waiting for it
+        # ("Timed out waiting for AX loaded notification"), and the first keyboard on it hung testAScene (#336).
+        text = open(os.path.join(HERE, 'app_tests.sh')).read()
+        run = text.index('xcodebuild test')
+        boot = text.find('bootstatus "$TSIM" -b')
+        self.assertTrue(0 <= boot < run, 'app_tests.sh waits for "Tilt tests" to finish starting before xcodebuild')
+        for key in ('KeyboardPrediction', 'KeyboardAutocorrection', 'DidShowContinuousPathIntroduction'):
+            at = text.find(key)
+            self.assertTrue(boot < at < run, f'{key} is set on "Tilt tests" once it runs, before xcodebuild')
+
+    def test_a_simulator_xcodebuild_cannot_find_gets_one_more_try(self):
+        # On CI xcodebuild once found no "Tilt tests" right after it started, and ran no test at all (#346).
+        text = open(os.path.join(HERE, 'app_tests.sh')).read()
+        import re
+        runs = [m.start() for m in re.finditer(r'^ *xtest$', text, re.M)]     # each run of the Xcode tests
+        retry = text.find('Unable to find a device matching')
+        self.assertIn('xcodebuild test', text[text.index('xtest() {'):runs[0]])
+        self.assertEqual(len(runs), 2, 'the Xcode tests run at most twice')
+        self.assertTrue(runs[0] < retry < runs[1], 'the second run only after the missing-device error')
+
+    def test_coverage_job_reads_app_coverage(self):
+        needs = self.needs(self.jobs('ci.yml')['coverage'])
+        self.assertIn('app-coverage', needs)
+        self.assertNotIn('app', needs)
+
+    def test_ci_check_waits_for_every_other_job(self):
+        jobs = self.jobs('ci.yml')
+        self.assertEqual(set(jobs) - {'ci'} - self.needs(jobs['ci']), set())
+
+    def uploads(self):
+        """(file, job, step text) for every actions/upload-artifact step."""
+        return [(f, j, s) for f in self.files() for j, text in self.jobs(f).items()
+                for s in self.steps(text) if (self.line(s, 'uses', 8) or '').startswith('actions/upload-artifact')]
+
+    def test_every_upload_has_its_own_short_limit(self):
+        bad = []
+        for f, j, s in self.uploads():
+            limit = (self.line(s, 'timeout-minutes', 8) or '').split('#')[0].strip()
+            if not limit.isdigit() or int(limit) > 5:
+                bad.append(f'{f}: {j}: {self.line(s, "name", 10)}')
+        self.assertEqual(bad, [])
+
+    def test_gate_uploads_are_tried_twice(self):
+        import re
+        found = {}
+        for f, j, s in self.uploads():
+            found.setdefault(self.line(s, 'name', 10), []).append((f, j, s))
+        for artifact in ('coverage-firmware', 'coverage-tools', 'coverage-app', 'release'):
+            with self.subTest(artifact=artifact):
+                tries = found.get(artifact, [])
+                self.assertEqual(len(tries), 2, artifact)
+                (f1, j1, first), (f2, j2, second) = tries
+                self.assertEqual((f1, j1), (f2, j2))
+                self.assertEqual(self.line(first, 'continue-on-error', 8), 'true')
+                self.assertEqual(self.line(first, 'timeout-minutes', 8), '3')
+                ident = self.line(first, 'id', 8)
+                self.assertTrue(ident, 'the first try has an id')
+                self.assertRegex(self.line(second, 'if', 8) or '',
+                                 r"steps\.%s\.outcome == 'failure'" % re.escape(ident))
+                self.assertEqual(self.line(second, 'timeout-minutes', 8), '5')
+                self.assertEqual(self.line(second, 'overwrite', 10), 'true')
+                self.assertIsNone(self.line(second, 'continue-on-error', 8))
+                path = lambda s: s.split('path:', 1)[1].split('\n          if-no-files-found', 1)[0].split('\n          retention', 1)[0]
+                self.assertEqual(path(first), path(second), 'the second try uploads the same files')
+                if f1 == 'ci.yml':   # coverage is uploaded after failed tests too
+                    for step in (first, second):
+                        self.assertIn('always()', self.line(step, 'if', 8) or '')
+
+    def test_coverage_report_upload_never_fails_the_check(self):
+        report = [s for f, j, s in self.uploads() if self.line(s, 'name', 10) == 'coverage-report']
+        self.assertEqual(len(report), 1)
+        self.assertEqual(self.line(report[0], 'continue-on-error', 8), 'true')
+        self.assertEqual(self.line(report[0], 'timeout-minutes', 8), '3')
 
 
 class FirmwareSize(unittest.TestCase):
@@ -1500,6 +1875,198 @@ class HostCJSON(unittest.TestCase):
             script = f.read()
         self.assertIn('python3 ../../../tools/host_cjson.py "$OUT"', script)
         self.assertIn('@"$OUT/cjson.args"', script)
+
+
+class HostMbedTLS(unittest.TestCase):
+    """The mbedtls for the firmware's Mac tests (tools/host_mbedtls.py): ESP-IDF's copy, else a system mbedtls 3,
+    else stop. The firmware runs ESP-IDF's mbedtls 3.6; an older system one does not build its calls."""
+
+    def args_file(self, out):
+        with open(os.path.join(out, 'mbedtls.args')) as f:
+            return f.read().split('\n')[:-1]
+
+    def fake_idf(self, idf):
+        """An ESP-IDF tree whose mbedtls sources are tiny C files, so they compile in a moment."""
+        lib = os.path.join(idf, 'components', 'mbedtls', 'mbedtls', 'library')
+        os.makedirs(lib)
+        os.makedirs(os.path.join(idf, 'components', 'mbedtls', 'mbedtls', 'include'))
+        for name in host_mbedtls.SOURCES:
+            with open(os.path.join(lib, name + '.c'), 'w') as f:
+                f.write('int mbed_marker_%s(void) { return 1; }\n' % name)
+        return os.path.join(idf, 'components', 'mbedtls', 'mbedtls')
+
+    def fake_system(self, prefix, major):
+        inc = os.path.join(prefix, 'include', 'mbedtls')
+        os.makedirs(inc)
+        if major >= 3:
+            with open(os.path.join(inc, 'build_info.h'), 'w') as f:
+                f.write('#define MBEDTLS_VERSION_MAJOR  %d\n#define MBEDTLS_VERSION_STRING "%d.6.2"\n' % (major, major))
+        else:
+            with open(os.path.join(inc, 'version.h'), 'w') as f:
+                f.write('#define MBEDTLS_VERSION_MAJOR  2\n#define MBEDTLS_VERSION_STRING         "2.28.8"\n')
+
+    def run_main(self, argv, **kw):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = host_mbedtls.main(argv, **kw)
+        return code, err.getvalue()
+
+    def test_esp_idf_copy_comes_before_a_system_mbedtls_3(self):
+        with tempfile.TemporaryDirectory() as idf, tempfile.TemporaryDirectory() as prefix, \
+                tempfile.TemporaryDirectory() as out:
+            mbed = self.fake_idf(idf)
+            self.fake_system(prefix, 3)
+            self.assertEqual(self.run_main([out], env={'IDF_PATH': idf}, prefixes=[prefix])[0], 0)
+            args = self.args_file(out)
+            self.assertIn('"-I%s"' % os.path.join(mbed, 'include'), args)
+            self.assertIn('"-DMBEDTLS_USER_CONFIG_FILE=\\"mbedtls_host.h\\""', args)
+            self.assertIn('"-I%s"' % host_mbedtls.HOST_HEADER_DIR, args)
+            self.assertTrue(os.path.isfile(os.path.join(host_mbedtls.HOST_HEADER_DIR, 'mbedtls_host.h')))
+            for name in ('ecdsa', 'gcm', 'cipher_wrap', 'hkdf', 'base64', 'aesce', 'aesni'):  # aesni: an x86 host links it
+                obj = os.path.join(out, 'mbed_%s.o' % name)
+                self.assertIn('"%s"' % obj, args)
+                self.assertTrue(os.path.isfile(obj), obj)
+            self.assertNotIn('"-lmbedcrypto"', args)
+            self.assertFalse(any(prefix in a for a in args))
+
+    def test_esp_idf_in_the_home_folder_when_no_idf_path(self):
+        with tempfile.TemporaryDirectory() as home:
+            mbed = self.fake_idf(os.path.join(home, 'esp', 'esp-idf'))
+            self.assertEqual(host_mbedtls.idf_mbedtls({}, home), mbed)
+
+    def test_system_mbedtls_3_without_esp_idf(self):
+        with tempfile.TemporaryDirectory() as empty, tempfile.TemporaryDirectory() as prefix, \
+                tempfile.TemporaryDirectory() as out:
+            self.fake_system(prefix, 3)
+            self.assertEqual(self.run_main([out], env={'IDF_PATH': empty}, home=empty, prefixes=[empty, prefix])[0], 0)
+            self.assertEqual(self.args_file(out), ['"-I%s"' % os.path.join(prefix, 'include'),
+                                                   '"-L%s"' % os.path.join(prefix, 'lib'), '"-lmbedcrypto"'])
+
+    def test_system_mbedtls_in_usr_needs_no_folders(self):
+        self.assertEqual(host_mbedtls.prefix_args('/usr'), ['-lmbedcrypto'])
+        self.assertEqual(host_mbedtls.system_prefixes()[-3:], ['/opt/homebrew', '/usr/local', '/usr'])
+
+    def test_system_mbedtls_2_is_refused(self):
+        with tempfile.TemporaryDirectory() as empty, tempfile.TemporaryDirectory() as prefix:
+            self.fake_system(prefix, 2)
+            code, err = self.run_main([empty], env={'IDF_PATH': empty}, home=empty, prefixes=[prefix])
+            self.assertEqual(code, 1)
+            self.assertIn('mbedtls 2.28.8', err)
+            self.assertIn(prefix, err)
+            self.assertIn('needs mbedtls 3', err)
+            self.assertEqual(len(err.strip().splitlines()), 1)
+            self.assertFalse(os.path.exists(os.path.join(empty, 'mbedtls.args')))
+
+    def test_a_later_mbedtls_3_wins_over_an_earlier_mbedtls_2(self):
+        with tempfile.TemporaryDirectory() as empty, tempfile.TemporaryDirectory() as old, \
+                tempfile.TemporaryDirectory() as new:
+            self.fake_system(old, 2)
+            self.fake_system(new, 3)
+            self.assertEqual(self.run_main([empty], env={'IDF_PATH': empty}, home=empty, prefixes=[old, new])[0], 0)
+            self.assertIn('"-I%s"' % os.path.join(new, 'include'), self.args_file(empty))
+
+    def test_none_stops_with_the_install_line(self):
+        with tempfile.TemporaryDirectory() as empty:
+            code, err = self.run_main([empty], env={'IDF_PATH': empty}, home=empty, prefixes=[empty])
+            self.assertEqual(code, 1)
+            self.assertIn('brew install mbedtls', err)
+            self.assertIn('apt-get install libmbedtls-dev', err)
+            self.assertFalse(os.path.exists(os.path.join(empty, 'mbedtls.args')))
+
+    def test_usage(self):
+        self.assertEqual(self.run_main([])[0], 2)
+
+    def test_the_firmware_tests_read_their_arguments(self):
+        with open(os.path.join(HERE, 'firmware_tests.sh')) as f:
+            script = f.read()
+        self.assertIn('python3 ../../../tools/host_mbedtls.py "$OUT"', script)
+        self.assertEqual(script.count('@"$OUT/mbedtls.args"'), 4)
+        self.assertNotIn('-lmbedcrypto', script)
+        self.assertNotIn('brew --prefix', script)
+        self.assertNotIn('$MBED', script)
+
+
+class ReleaseDryRun(unittest.TestCase):
+    """When .github/workflows/release.yml runs as a dry run on a pull request, and its concurrency groups."""
+
+    def workflow(self):
+        with open(os.path.join(HERE, '..', '.github', 'workflows', 'release.yml')) as f:
+            return f.read()
+
+    def paths(self):
+        import re
+        block = re.search(r'^  pull_request:\n    paths:\n((?:      - .*\n)+)', self.workflow(), re.M).group(1)
+        return [l.strip()[2:].strip().strip("'\"") for l in block.splitlines()]
+
+    @staticmethod
+    def glob(pattern):
+        """GitHub's path filter: ** crosses folders, * does not."""
+        import re
+        out, i = '', 0
+        while i < len(pattern):
+            if pattern.startswith('**/', i):
+                out, i = out + '(?:.*/)?', i + 3
+            elif pattern.startswith('**', i):
+                out, i = out + '.*', i + 2
+            elif pattern[i] == '*':
+                out, i = out + '[^/]*', i + 1
+            else:
+                out, i = out + re.escape(pattern[i]), i + 1
+        return re.compile(out + r'\Z')
+
+    def starts(self, path):
+        """Whether a pull request that changes only this file starts a dry run (the last matching pattern wins)."""
+        hit = False
+        for p in self.paths():
+            if p.startswith('!'):
+                hit = hit and not self.glob(p[1:]).match(path)
+            elif self.glob(p).match(path):
+                hit = True
+        return hit
+
+    def test_dry_run_starts_for_what_the_release_build_reads(self):
+        for path in ('firmware/tilt_hub/test/hub_board_test.cpp', 'firmware/tilt_hub/main/cloud.h',
+                     'firmware/blinds_matter/main/web.h', 'tools/firmware_tests.sh', 'tools/host_mbedtls.py',
+                     'tools/host_cjson.py', 'tools/release_build.sh', '.github/workflows/release.yml'):
+            self.assertTrue(self.starts(path), path)
+        for path in ('app/x.swift', 'docs/x.md', 'firmware/README.md', 'tools/orient.py'):
+            self.assertFalse(self.starts(path), path)
+
+    def test_every_tool_the_release_build_runs_starts_a_dry_run(self):
+        import re
+        named = set()
+        for script in ('release_build.sh', 'firmware_tests.sh'):
+            with open(os.path.join(HERE, script)) as f:
+                named |= set(re.findall(r'\btools/[\w./-]+\.(?:py|sh)\b', f.read()))
+        self.assertIn('tools/host_mbedtls.py', named)
+        for path in sorted(named):
+            self.assertTrue(self.starts(path), path)
+
+    def concurrency(self, event, ref):
+        """The workflow's concurrency group and cancel-in-progress for one run, with its two expressions worked out."""
+        import re
+        block = re.search(r'^concurrency:\n((?:  .*\n)+)', self.workflow(), re.M).group(1)
+        values = dict(re.findall(r'^  (group|cancel-in-progress): (.*)$', block, re.M))
+
+        def work_out(text):
+            def expr(m):
+                e = m.group(1).replace("github.event_name == 'pull_request'", repr(event == 'pull_request'))
+                e = e.replace('github.event_name', repr(event)).replace('github.ref', repr(ref)).replace('&&', ' and ').replace('||', ' or ')
+                self.assertRegex(e, r"^[\s\w'/.-]*$")
+                v = eval(e)  # noqa: S307 (only the workflow's own words, checked above)
+                return str(v).lower() if isinstance(v, bool) else str(v)
+            return re.sub(r'\$\{\{(.*?)\}\}', expr, text)
+        return work_out(values['group']), work_out(values['cancel-in-progress'])
+
+    def test_each_pull_request_has_its_own_dry_run_group(self):
+        a = self.concurrency('pull_request', 'refs/pull/7/merge')
+        b = self.concurrency('pull_request', 'refs/pull/8/merge')
+        self.assertEqual(a, ('firmware-release-refs/pull/7/merge', 'true'))
+        self.assertEqual(b, ('firmware-release-refs/pull/8/merge', 'true'))
+
+    def test_tag_releases_share_one_group_and_are_never_cancelled(self):
+        self.assertEqual(self.concurrency('push', 'refs/tags/fw-v2.3.0'), ('firmware-release-push', 'false'))
+        self.assertEqual(self.concurrency('push', 'refs/tags/hub-v0.3.4'), ('firmware-release-push', 'false'))
 
 
 class HubPeopleLock(unittest.TestCase):
@@ -2223,6 +2790,14 @@ class CoverageGate(unittest.TestCase):
         r = self.G.measure('tools', src, cov, None, floor=59)
         self.assertIn('floor can go up to 61', ' '.join(r['notes']))
 
+    def test_the_floor_note_can_be_left_out(self):
+        # Measured on this Mac (check.sh): another compiler or simulator than CI's, so no "floor can go up" (#351).
+        src = {self.F: 'x = 1\n' * 1000}
+        cov = self.G.parse_lcov(lcov(self.F, {n: (1 if n <= 614 else 0) for n in range(1, 1001)}))
+        r = self.G.measure('tools', src, cov, None, floor=59, raise_note=False)
+        self.assertTrue(r['ok'], r)
+        self.assertNotIn('floor can go up', ' '.join(r['notes']))
+
     def test_a_tracked_file_missing_from_the_lcov_counts_as_uncovered(self):
         src = {self.F: 'x = 1\n' * 4, 'tools/other.py': 'a = 1\nb = 2\n# no\n\nc = 3\nd = 4\n'}
         cov = self.G.parse_lcov(lcov(self.F, {1: 1, 2: 1, 3: 1, 4: 1}))
@@ -2901,6 +3476,11 @@ class LeftOverBranches(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn('usage', r.stderr)
 
+    def test_host_mbedtls_as_a_script(self):
+        r = run_script('host_mbedtls.py')
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('usage', r.stderr)
+
     def test_release_firmware_as_a_script(self):
         r = run_script('release_firmware.py', '--help')
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -2942,7 +3522,7 @@ class CoverageGateEdges(unittest.TestCase):
             _, excluded, errors = self.G.area_inputs('tools', ['tools/bench_json.py'])
         self.assertEqual((excluded, errors), (set(), ['tools/no-such-list.txt is missing']))
 
-    def check(self, *extra, floors=None, changed=None):
+    def check(self, *extra, floors=None, changed=None, one_file=False):
         import contextlib, io
         from unittest import mock
         with tempfile.TemporaryDirectory() as tmp:
@@ -2952,12 +3532,41 @@ class CoverageGateEdges(unittest.TestCase):
             patches = [mock.patch.object(self.G, 'changed_since', lambda base: changed or {})]
             if floors is not None:
                 patches.append(mock.patch.object(self.G, 'read_floors', lambda text: floors))
+            if one_file:  # the area is bench_json.py alone: 1 of its 3 code lines covered, 33%
+                patches.append(mock.patch.object(self.G, 'area_inputs', lambda area: (
+                    {'tools/bench_json.py': self.G.read('tools/bench_json.py')}, set(), [])))
             with contextlib.ExitStack() as stack:
                 for p in patches:
                     stack.enter_context(p)
                 said = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 code = self.G.main(['check', '--area', 'tools', '--lcov', path, '--base', 'x', *extra])
         return code, said.getvalue()
+
+    def test_check_local_never_says_a_floor_can_go_up(self):
+        code, said = self.check('--local', floors={'tools': 1}, one_file=True)
+        self.assertEqual(code, 0, said)
+        self.assertNotIn('floor can go up', said)
+
+    def test_check_in_ci_still_says_a_floor_can_go_up(self):
+        code, said = self.check(floors={'tools': 1}, one_file=True)
+        self.assertEqual(code, 0, said)
+        self.assertIn('floor can go up to', said)
+
+    def test_check_local_still_fails_under_the_floor(self):
+        code, said = self.check('--local', floors={'tools': 100}, one_file=True)
+        self.assertEqual(code, 1)
+        self.assertIn('under the floor of', said)
+
+    def test_only_the_local_gate_passes_local(self):
+        sh = self.G.read('tools/agent/check.sh')
+        self.assertRegex(sh, r'coverage_gate\.py check [^\n]*--local')
+        self.assertNotIn('--local', self.G.read('.github/workflows/ci.yml'))
+
+    def test_the_docs_say_only_ci_raises_a_floor(self):
+        flow = self.G.read('docs/agents/workflow.md')
+        self.assertNotIn('measures what CI measures', flow)
+        self.assertIn("CI's coverage comment", flow)
+        self.assertIn("CI's coverage comment", self.G.read(self.G.FLOORS))
 
     def test_no_floor_for_the_area_is_an_error(self):
         code, said = self.check(floors={})
@@ -3070,6 +3679,75 @@ class AppListingTest(unittest.TestCase):
             key = name[:-4].replace('-', '_')
             app_listing.texts(self.folder(**{key: 'x' * limit}))
             self.stops(self.folder(**{key: 'x' * (limit + 1)}), name, str(limit))
+
+
+class CIWaitsForOtherWorkflows(unittest.TestCase):
+    """The step of ci.yml's `ci` job that holds the required check until every other workflow has passed."""
+
+    def script(self):
+        with open(os.path.join(HERE, '..', '.github', 'workflows', 'ci.yml')) as f:
+            block = f.read().split('- name: Every other workflow on this commit\n')[1].split('        run: |\n')[1]
+        lines = []
+        for line in block.splitlines():
+            if line and not line.startswith(' ' * 10):
+                break
+            lines.append(line[10:])
+        return '\n'.join(lines)
+
+    def wait(self, *answers):
+        """Run the step; each call of gh gets the next answer (a list of runs, or None for a failed call).
+        Returns (exit code, output, calls of gh). It stops with 3 if it would wait past the last answer."""
+        with tempfile.TemporaryDirectory() as d:
+            for n, runs in enumerate(answers):
+                if runs is not None:
+                    with open(os.path.join(d, str(n)), 'w') as f:
+                        json.dump({'workflow_runs': runs}, f)
+            fakes = {
+                # gh api <url> --jq <filter>: the real filter, on the next answer.
+                'gh': 'n=$(cat "$D/n" 2>/dev/null || echo 0); echo $((n + 1)) > "$D/n"\n'
+                      '[ -f "$D/$n" ] || exit 1\njq -r "$4" "$D/$n"\n',
+                'sleep': f'[ "$(cat "$D/n")" -lt {len(answers)} ] || kill -s USR1 $PPID\n',
+            }
+            for name, body in fakes.items():
+                with open(os.path.join(d, name), 'w') as f:
+                    f.write('#!/bin/sh\n' + body)
+                os.chmod(os.path.join(d, name), 0o755)
+            env = dict(os.environ, PATH=d + os.pathsep + os.environ['PATH'], D=d, GITHUB_REPOSITORY='o/r', HEAD='abc')
+            p = subprocess.run(['bash', '-eo', 'pipefail', '-c', "trap 'exit 3' USR1\n" + self.script()],
+                               env=env, capture_output=True, text=True, timeout=60)
+            with open(os.path.join(d, 'n')) as f:
+                return p.returncode, p.stdout + p.stderr, int(f.read())
+
+    @staticmethod
+    def run_of(conclusion, status='completed', workflow=1, number=1, path='.github/workflows/site.yml'):
+        return {'name': f'W{workflow}', 'workflow_id': workflow, 'run_number': number, 'path': path,
+                'status': status, 'conclusion': conclusion}
+
+    def test_passes_when_nothing_else_ran_or_all_passed_or_were_skipped(self):
+        for runs in ([], [self.run_of('success'), self.run_of('skipped', workflow=2)]):
+            self.assertEqual(self.wait(runs)[0], 0, runs)
+
+    def test_anything_else_stops_the_merge(self):
+        for conclusion in ('failure', 'cancelled', 'timed_out', 'action_required', 'neutral'):
+            code, out, _ = self.wait([self.run_of('success', workflow=2), self.run_of(conclusion)])
+            self.assertEqual(code, 1, conclusion)
+            self.assertIn(f'W1: completed {conclusion}', out)
+
+    def test_waits_for_an_unfinished_run(self):
+        for status in ('queued', 'in_progress', 'waiting', 'requested', 'pending'):
+            running = [self.run_of(None, status=status)]
+            self.assertEqual(self.wait(running)[0], 3, status)
+            code, _, calls = self.wait(running, [self.run_of('success')])
+            self.assertEqual((code, calls), (0, 2), status)
+
+    def test_a_failed_listing_is_tried_again_not_passed(self):
+        self.assertEqual(self.wait(None)[0], 3)
+        self.assertEqual(self.wait(None, [self.run_of('failure')])[0], 1)
+
+    def test_only_the_newest_run_of_a_workflow_counts_and_never_ci_itself(self):
+        runs = [self.run_of('failure', number=1), self.run_of('success', number=2),
+                self.run_of(None, status='in_progress', workflow=9, path='.github/workflows/ci.yml')]
+        self.assertEqual(self.wait(runs)[0], 0)
 
 
 if __name__ == '__main__':

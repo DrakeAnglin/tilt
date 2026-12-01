@@ -76,7 +76,7 @@ A phone an Owner let in without owner rights. Can move blinds and make or change
 _Avoid_: user, member
 
 **Hub access**:
-The controllers a person let into the Tilt Hub may use: all of them (those added later too), or chosen ones. An Owner always has all. The Owner picks it at Let In and can change it later; the hub then lets the phone in on, or removes it from, each controller ([ADR 0008](docs/adr/0008-the-tilt-hub-lets-people-in.md)). The app calls a controller a room here.
+The controllers a person let into the Tilt Hub may use: all of them (those added later too), or chosen ones. An Owner always has all. The Owner picks it at Let In and can change it later; the hub then lets the phone in on, or removes it from, each controller ([ADR 0008](docs/adr/0008-the-tilt-hub-lets-people-in.md)). A controller that replaces another takes its place in each person's Hub access. The app calls a controller a room here.
 _Avoid_: permissions, invite
 
 **Matter user**:

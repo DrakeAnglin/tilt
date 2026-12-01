@@ -33,7 +33,6 @@ static const esp_partition_t *stage;
 static uint32_t stageSize;
 static bool stageDelta;                           // the staged file is a patch (blinds_matter/main/hub_link.h)
 static uint32_t pieceBytes = 480, piecesInFlight = 6;   // piece size and pieces in flight (?ch=&win= on the upload, for tuning). Measured: 480 x 6 is about 4 KB/s; 960 x 8 lost most pieces
-static Deadline upload[MAX_CTRL];                // an owner allowed an upload for this controller (sealed /api/upload)
 static void otaFail(Ctrl &k, const char *why) { k.otaSt = OTA_FAILED; cleanName(k.otaErr, sizeof k.otaErr, why); ESP_LOGW(TAG, "%s: update failed: %s", k.s.id, why); alertUpdateFailed((int)(&k - ctrls), why); }
 // What the sending keeps from one update to the next: the last offset it logged, and the pieces lost since the pieces
 // last got smaller.
@@ -111,7 +110,7 @@ static Deadline hubUpdate;                       // an owner allowed the hub's o
 static bool cloudBusy() {                        // a firmware file is coming in or going out: no TLS meanwhile (memory)
   uint64_t now = uptimeMs();
   if (otaFor >= 0 || hubUpdate.open(now)) return true;
-  for (auto &u : upload) if (u.open(now)) return true;
+  for (auto &k : ctrls) if (k.upload.open(now)) return true;
   return false;
 }
 static esp_err_t hHubUpdate(httpd_req_t *r) {
@@ -149,7 +148,7 @@ static esp_err_t hHubUpdate(httpd_req_t *r) {
 // progress is in /hub ("ota").
 static esp_err_t hUpload(httpd_req_t *r, int c) {
   if (hubTrial) { httpd_resp_set_status(r, "409 Conflict"); return httpd_resp_sendstr(r, "{\"ok\":0,\"err\":\"the Tilt Hub is trying its own new firmware: try again in a few minutes\"}"); }
-  if (!upload[c].open(uptimeMs())) { httpd_resp_set_status(r, "403 Forbidden"); return httpd_resp_sendstr(r, "{\"ok\":0,\"err\":\"the Tilt Hub's owner has to allow this update first\"}"); }
+  if (!ctrls[c].upload.open(uptimeMs())) { httpd_resp_set_status(r, "403 Forbidden"); return httpd_resp_sendstr(r, "{\"ok\":0,\"err\":\"the Tilt Hub's owner has to allow this update first\"}"); }
   if (!stage) { httpd_resp_set_status(r, "500 Internal Server Error"); return httpd_resp_sendstr(r, "{\"ok\":0,\"err\":\"the hub has no room for firmware\"}"); }
   if (otaFor >= 0) { httpd_resp_set_status(r, "409 Conflict"); return httpd_resp_sendstr(r, "{\"ok\":0,\"err\":\"the hub is updating another controller\"}"); }
   if (r->content_len < 1000 || r->content_len > stage->size) { httpd_resp_set_status(r, "400 Bad Request"); return httpd_resp_sendstr(r, "{\"ok\":0,\"err\":\"that is not a firmware file\"}"); }
@@ -160,7 +159,7 @@ static esp_err_t hUpload(httpd_req_t *r, int c) {
     if (httpd_query_key_value(q, "win", v, sizeof v) == ESP_OK) piecesInFlight = constrain_u(atoi(v), 1, 16);
   }
   otaFor = c;
-  upload[c].close();                               // one upload per allowance
+  ctrls[c].upload.close();                         // one upload per allowance
   esp_partition_erase_range(stage, 0, (r->content_len + 4095) & ~4095u);
   static char buf[4096];
   uint32_t got = 0;

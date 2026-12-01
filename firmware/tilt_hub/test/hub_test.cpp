@@ -338,7 +338,7 @@ static std::string cmdOf(HubPeople &p, FakeHub &h, int slot, const std::string &
   CHECK(a.handled && h.held == 0, "a people command: handled, the lock given back");
   return a.json;
 }
-static std::string hex8(uint8_t n) { uint8_t id[8]; idOf(n, id); return HubPeople::hexOf8(id); }
+static std::string hex8(uint8_t n) { uint8_t id[8]; idOf(n, id); return hexOf(id, 8); }
 // The Owner (phone 1) lets phone `n` in: as an Owner, or a Guest with the rooms in `rooms` ("all=1" or "ids=...").
 static int letIn(HubPeople &p, FakeHub &h, uint8_t n, bool asOwner, const std::string &rooms) {
   fakeNow += 20000;
@@ -550,6 +550,96 @@ static void accessTests() {
     CHECK(cmdOf(p, h, 0, "/api/leave").find("you are the hub's only owner") != std::string::npos, "the only owner may not leave others behind"); }
 }
 
+// ---- a new controller replaces an old one (#353): it takes the old one's place in each Guest's chosen rooms
+static void replaceTests() {
+  // A Guest with rooms A and B: D in A's place, the save hook once.
+  { HubPeople p = fresh(); FakeHub h; addIn(p, 1, true);
+    int s = letIn(p, h, 2, false, "ids=" + std::string(A) + "," + B);
+    saves = 0;
+    p.ctrlReplaced(A, D);
+    CHECK(cmdOf(p, h, 0, "/api/keys").find("\"all\":0,\"ids\":[\"dddddddddddd\",\"bbbbbbbbbbbb\"]") != std::string::npos, "its row lists D and B");
+    CHECK(p.mayUse(s, D) && !p.mayUse(s, A) && p.mayUse(s, B), "it may use D, not A");
+    CHECK(saves == 1, "saved once"); }
+  // A Guest that has D ticked already: D once, A gone.
+  { HubPeople p = fresh(); FakeHub h; addIn(p, 1, true);
+    int s = letIn(p, h, 2, false, "ids=" + std::string(A) + "," + D);
+    p.ctrlReplaced(A, D);
+    CHECK(p.roomsJson(s) == ",\"all\":0,\"ids\":[\"dddddddddddd\"]" && !p.mayUse(s, A), "D once, not A"); }
+  // A Guest with a grant on A and on B: the one on A becomes a removal job, B's stays; A comes back and it is settled.
+  { HubPeople p = fresh(); FakeHub h; addIn(p, 1, true);
+    int s = letIn(p, h, 2, false, "ids=" + std::string(A) + "," + B);
+    for (const char *c : {A, B}) CHECK(joined(cmdOf(p, h, s, "/api/join?id=" + std::string(c) + "&pub=KEY")), "joins A and B");
+    std::string onA = h.find(A)->in[0];
+    h.find(A)->answers = false;                  // the old one is away
+    p.ctrlReplaced(A, D);
+    std::vector<Job> js = p.jobs(A);
+    CHECK(js.size() == 1 && js[0].cmd == "/api/revoke?cid=" + onA, "its grant on A: a removal job with its cid");
+    CHECK(p.jobs(B).empty() && grantsOf(p, 2, GP_NONE) == 1, "its grant on B as before");
+    runJobs(p, h);
+    CHECK(p.jobs(A).size() == 1, "A not answering: the job is kept");
+    h.find(A)->answers = true;                   // the old controller comes back
+    runJobs(p, h, A);
+    CHECK(h.find(A)->in.empty() && p.jobs().empty() && grantsOf(p, 2) == 1, "A back: the revoke sent and settled"); }
+  // A Guest with all rooms, an Owner (each with a grant on A) and a waiting phone: nothing changes, no save.
+  { HubPeople p = fresh(); FakeHub h; int o = addIn(p, 1, true);
+    int s = letIn(p, h, 2, false, "all=1");
+    CHECK(joined(cmdOf(p, h, s, "/api/join?id=" + std::string(A) + "&pub=KEY")), "the Guest with all joins A");
+    p.grantAdd(p.keys[o].id, A, p.keys[o].id, 1, GP_NONE);
+    addAsked(p, 3);
+    HubAccessFile before = p.access;
+    saves = 0;
+    p.ctrlReplaced(A, D);
+    CHECK(!memcmp(&before, &p.access, sizeof before) && saves == 0, "rooms and grants as they were, no save");
+    CHECK(p.mayUse(s, A) && p.mayUse(s, D) && p.mayUse(o, A), "all rooms: A and D both"); }
+  // A removal job already waiting for A (a person removed earlier): still there.
+  { HubPeople p = fresh(); FakeHub h; addIn(p, 1, true);
+    int s = letIn(p, h, 2, false, "ids=" + std::string(A));
+    letIn(p, h, 3, false, "ids=" + std::string(A));
+    uint8_t gone[8], cid[8]; idOf(9, gone); idOf(0x50, cid);
+    p.grantAdd(gone, A, cid, 0, GP_REVOKE);
+    p.ctrlReplaced(A, D);
+    std::vector<Job> js = p.jobs(A);
+    CHECK(js.size() == 1 && js[0].cmd == "/api/revoke?cid=" + hexOf(cid, 8), "the earlier removal still waits for A");
+    CHECK(p.mayUse(s, D) && !p.mayUse(s, A), "and the Guest moved"); }
+  // An id nobody has: nothing changes, no save.
+  { HubPeople p = fresh(); FakeHub h; addIn(p, 1, true);
+    letIn(p, h, 2, false, "ids=" + std::string(A));
+    HubAccessFile before = p.access;
+    saves = 0;
+    p.ctrlReplaced(C, D);
+    CHECK(!memcmp(&before, &p.access, sizeof before) && saves == 0, "nobody had C: nothing changes"); }
+}
+
+// ---- an id has one spelling (#349): lower-case hex, as hexOf writes it; any other spelling is "bad id"
+static void strictIdTests() {
+  { HubPeople p = fresh(); FakeHub h; int o = addIn(p, 1, true); addIn(p, 0xab, false); addAsked(p, 0xac);
+    std::string up = hex8(0xab), waits = hex8(0xac);
+    for (char &c : up) c = (char)toupper((unsigned char)c);
+    for (char &c : waits) c = (char)toupper((unsigned char)c);
+    CHECK(up == "AB00000000000000", "the id in upper case");
+    HubKey keys[HUB_KEYS]; HubAccessFile access;
+    memcpy(keys, p.keys, sizeof keys); memcpy(&access, &p.access, sizeof access);
+    int before = saves;
+    for (const std::string &cmd : {"/api/approve?ok=1&cid=" + waits, "/api/approve?ok=0&cid=" + waits, "/api/revoke?cid=" + up,
+                                   "/api/makeowner?on=1&cid=" + up, "/api/access?all=1&cid=" + up, "/api/have?id=" + std::string(A) + "&cid=" + up,
+                                   "/api/revoke?cid=+" + up.substr(1), "/api/revoke?cid=%20" + hex8(0xab).substr(1)})
+      CHECK(cmdOf(p, h, o, cmd) == "{\"ok\":0,\"err\":\"bad id\"}", (cmd + ": bad id").c_str());
+    CHECK(!memcmp(keys, p.keys, sizeof keys) && !memcmp(&access, &p.access, sizeof access) && saves == before && h.sent.empty(),
+          "nothing changed, saved or sent"); }
+  // A controller that answers a join with its cid in upper case: a bad answer, nothing let in.
+  { HubPeople p = fresh(); addIn(p, 1, true);
+    struct Upper : FakeHub { int ask(const std::string &id, const std::string &body, std::string &ans) override {
+      int st = FakeHub::ask(id, body, ans);
+      size_t at = ans.find("\"cid\":\"");
+      if (at != std::string::npos) ans.replace(at + 7, 16, "AB000000000000CD");
+      return st; } } h;
+    int s = letIn(p, h, 2, false, "all=1");
+    h.sent.clear();
+    std::string ans = cmdOf(p, h, s, "/api/join?id=" + std::string(A) + "&pub=KEY");
+    CHECK(ans.find("a bad answer") != std::string::npos && why(ans) == "asleep", "an upper-case cid: a bad answer");
+    CHECK(h.sentCount("/api/approve") == 0 && grantsOf(p, 2) == 0, "no approve sent, nothing noted"); }
+}
+
 // ---- update files
 static std::vector<uint8_t> readBin(const std::string &name) {
   std::ifstream f("files/" + name, std::ios::binary);
@@ -559,7 +649,7 @@ static uint8_t PUB[65];
 static void loadPub() {
   std::ifstream f("files/test-key.pub.hex");
   std::string h; f >> h;
-  for (int i = 0; i < 65 && (size_t)i * 2 + 1 < h.size(); i++) PUB[i] = (uint8_t)strtol(h.substr(i * 2, 2).c_str(), nullptr, 16);
+  CHECK(unhex(h, PUB, 65), "the test key is 65 bytes of lower-case hex");
 }
 static const char *stage(const std::vector<uint8_t> &f, const char *running, bool &delta) { MemReader r(f.data(), f.size()); return stageCheck(r, f.size(), running, PUB, delta); }
 static int hubFile(const std::vector<uint8_t> &f, const char *running, const char *&err, char *ver) { MemReader r(f.data(), f.size()); return hubFileCheck(r, f.size(), running, PUB, err, ver); }
@@ -663,6 +753,8 @@ int main() {
   waitingTests();
   peopleOpTests();
   accessTests();
+  replaceTests();
+  strictIdTests();
   fileTests();
   hubTrialTests();
   printf("%d passed, %d failed\n", passed, failed);

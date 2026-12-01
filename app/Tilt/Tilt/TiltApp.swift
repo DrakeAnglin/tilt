@@ -145,9 +145,10 @@ struct JoinSheet: View {
         }
         .padding(24)
     }
-    private func answer(_ ok: Bool) {
+    /// The task that sends the answer and then closes the sheet (a test waits for it).
+    @discardableResult func answer(_ ok: Bool) -> Task<Void, Never> {
         busy = true
-        Task { await ask.controller.answer(ask.phone, approve: ok, owner: owner); done() }
+        return Task { await ask.controller.answer(ask.phone, approve: ok, owner: owner); done() }
     }
 }
 

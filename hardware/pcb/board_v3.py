@@ -190,28 +190,29 @@ def silk(board):
 
 # track widths (mm). The battery line's trunk and the motors' ground return are laid first, wide, on an empty board;
 # the branches to the small parts are thin enough to leave their pads cleanly. 0.4 mm carries the charger's 0.55 A
-WIDTH = {'VBAT': 0.4, 'CELL+': 0.8, 'GND': 0.3, 'DCIN': 0.4, 'VPROT': 0.4, 'CHG_IN': 0.4,
+WIDTH = {'VBAT': 0.4, 'CELL+': 0.8, 'CELL_F': 0.8, 'GND': 0.3, 'DCIN': 0.4, 'VPROT': 0.4, 'CHG_IN': 0.4,
          '+3V3': 0.4, '+3V3_T': 0.4, 'VBAT_T': 0.6, 'P1_VBAT': 0.5, 'P2_VBAT': 0.5, 'P3_VBAT': 0.5}
-FIRST = {'VBAT': ([('F4', '1'), ('D6', '1'), ('C5', '1'), ('F1', '1'), ('W1', '1')], 0.6),
+FIRST = {'VBAT': ([('Q6', '2'), ('Q7', '2'), ('Q8', '2'), ('C5', '1'), ('F1', '1'), ('W1', '1')], 0.6),
          'VBAT_T': ([('W1', '2'), ('F2', '1'), ('F3', '1')], 0.6),
          'GND': ([('BT2', '1'), ('J5', '1'), ('D6', '2'), ('C5', '2'), ('J6', '3'), ('J7', '3'), ('J8', '3')], 0.6)}
-EARLY = ('GND', 'CELL+', 'VBAT', 'VBAT_T')
-TRIES = 3
+EARLY = ('GND', 'CELL+', 'CELL_F', 'VBAT', 'VBAT_T')
+SMD_ONLY = ('GND',)             # every through-hole GND pad is joined by the two ground fills; only the chips' need a track
+TRIES = 1
 
 
 def base_order():
     jack_side = ['P%d_%s' % (k, sig) for k in (1, 2, 3) for sig in ('IN1', 'IN2', 'EN', 'ANG')]
-    power = ['CELL+', 'VBAT', 'VBAT_T', '+3V3_T', 'P1_VBAT', 'P2_VBAT', 'P3_VBAT', 'DCIN', 'VPROT', 'CHG_IN', '+3V3']
-    # GND is not in the list: its trunk is laid first, and every other GND pad is joined by the two ground fills
-    # (a through-hole pad touches both), with a short track to a via for the few surface-mount ones
-    return jack_side + power + sorted(n for n in N.nets() if n not in power and n not in jack_side and n != 'GND')
+    power = ['CELL+', 'CELL_F', 'VBAT', 'VBAT_T', '+3V3_T', 'P1_VBAT', 'P2_VBAT', 'P3_VBAT', 'DCIN', 'VPROT', 'CHG_IN', '+3V3']
+    # GND comes last: its trunk is laid first of all, every through-hole GND pad is joined by the two ground fills (a
+    # through-hole pad touches both), and only the few surface-mount GND pads get a track here
+    return jack_side + power + sorted(n for n in N.nets() if n not in power and n not in jack_side and n != 'GND') + ['GND']
 
 
 def attempt(order, verbose):
     b = build()
     keep = [(0,) + r for r in base_rects()]
     fails, stats, grid = router.route(b, N.outline_polygon(), WIDTH, order, default_w=0.2, first=FIRST, keep=keep,
-                                      log=(lambda m: print(m, flush=True)) if verbose else None, early=EARLY)
+                                      log=(lambda m: print(m, flush=True)) if verbose else None, early=EARLY, smd_only=SMD_ONLY, ripups=4)
     return b, fails, stats, grid
 
 

@@ -110,6 +110,7 @@ struct SimTilter : Tilter, Rod {   // the rod, gear play, speed, hard stops and 
   uint32_t handAt = 0, handMs = 0; float handRate = 0;   // a hand turning the wand steadily (deg/s) for a while
   uint32_t glitchAt = 0, glitchMs = 0; float glitchBy = 0;   // the reading is off by this much for a while
   int spikeEvery = 0; float spikeBy = 0; int reads = 0;      // every Nth reading is off by this much (brush noise)
+  uint32_t blipEvery = 0, blipMs = 0;   // blind spot that flickers: a fresh reading for blipMs every blipEvery ms
   bool firstZero = false;       // the first reading after the sensor wakes is 0 (Left, 2026-11-23)
   bool strainZeros = false;     // straining against an end stop, the PWM sensor reads 0 in bursts (Left, 2026-11-23)
   uint32_t motorAfterHand = 0;  // ms the motor ran once the hand started
@@ -139,9 +140,10 @@ struct SimTilter : Tilter, Rod {   // the rod, gear play, speed, hard stops and 
     float g = dir && glitchMs && t >= glitchAt && t < glitchAt + glitchMs ? glitchBy : 0;   // motor noise: only while it runs
     if (spikeEvery && ++reads % spikeEvery == 0) g += spikeBy;
     if (strainZeros && dir && (rod <= lo + 0.5f || rod >= hi - 0.5f) && ++reads % 60 < 15) return 0;
-    return inBlind() ? 0 : fmodf(wrapped() + (dir ? 3.0f : 0) + g + 360.0f, 360.0f);
+    return inBlind() && !blip() ? 0 : fmodf(wrapped() + (dir ? 3.0f : 0) + g + 360.0f, 360.0f);
   }
-  bool noReading() override { return inBlind() || dropping(); }
+  bool blip() { return blipEvery && t % blipEvery < blipMs; }
+  bool noReading() override { return (inBlind() && !blip()) || dropping(); }
   bool lost() override { return dropping() && judge.lost; }
   float note(float a) override { return a; }
   void motor(int d, int pct) override { dir = d; duty = pct; }
@@ -246,6 +248,17 @@ static void dropoutTests() {
     CHECK(s.endMsg == "already there" && near(t, 50, 5), "a dropout after a move: the next move to the same tilt does nothing"); }
 }
 static void tilterTests() {
+  // Issue #344: a reading that stays in the blind spot is not "passing its zero". The motor must not run on to the time limit.
+  { SimTilter s; s.blindLo = 0; s.blindHi = 360; s.go(50);
+    CHECK(s.endMsg == "stopped: no reading from the sensor", "a blind spot with no end: the move stops and says why");
+    CHECK(s.last.runMs <= s.set.graceMs + BLIND_STOP_MS + 100, "a blind spot with no end: no later than the gear play wait and BLIND_STOP_MS");
+    CHECK(s.mem.lead[0] == TiltMemory().lead[0] && s.mem.lead[1] == TiltMemory().lead[1], "a blind spot with no end: no run-on learned from a guess"); }
+  { SimTilter s; s.blindLo = 0; s.blindHi = 360; s.blipEvery = 3000; s.blipMs = 20; s.go(50);   // a fresh blip now and then
+    CHECK(s.endMsg == "stopped: no reading from the sensor" && s.last.runMs < 60000, "a flickering blind spot: stopped long before the time limit"); }
+  { SimTilter s; s.blindLo = 0; s.blindHi = 360;                // and a seek, which a stall ends, is bounded the same way
+    Move m; moveFresh(m, MV_JOG, 0, s.t); m.jogDir = -1; m.pct = 100; m.seek = true; m.deadline = s.t + 100000;
+    while (m.kind != MV_NONE && s.t < 120000) { s.step(10); moveTick(m, s, s.t); }
+    CHECK(s.endMsg == "stopped: no reading from the sensor" && s.last.runMs < 40000, "a blind seek: stopped, not run to its deadline"); }
   { SimTilter s; float t = s.go(50);
     CHECK(s.endMsg == "reached" && near(t, 50, 5), "reaches a Target through gear play and the high reading"); }
   { SimTilter s; s.go(50); float before = s.mem.lead[0];
@@ -1082,13 +1095,24 @@ int main() {
   CHECK(hubRule("/api/makeowner", them) == nullptr, "the hub's key may change a phone's role");
   CHECK(hubRule("/api/revoke", "all") != nullptr, "the hub's key may not remove every phone");
   CHECK(hubRule("/api/makeowner", me) != nullptr && hubRule("/api/approve", me) != nullptr, "the hub's key may not change its own role");
-  {  // its own id spelled another way the handler's unhex still reads (#305 review M1): refused, as is any other spelling
+  {  // the one hex reader (#349): lower-case hex only, exact length, so an id has one spelling
+    uint8_t b[8] = {0};
+    const uint8_t want[8] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef};
+    CHECK(unhex("0123456789abcdef", b, 8) && memcmp(b, want, 8) == 0, "unhex reads a lower-case id into its 8 bytes");
+    CHECK(hexOf(b, 8) == "0123456789abcdef", "hexOf of the bytes read gives the same text back");
+    for (const char *bad : {"0123456789ABCDEF", "0123456789abcdeF", "+123456789abcdef", "-123456789abcdef",
+                            " 123456789abcdef", "0123456789abcde ", "0123456789abcdeg", "0123456789abcde",
+                            "0123456789abcdef0", ""})
+      CHECK(!unhex(bad, b, 8), (std::string("unhex refuses \"") + bad + "\"").c_str());
+    CHECK(unhex("", b, 0), "a 0-byte read of \"\" is fine");
+  }
+  {  // its own id spelled another way (#305 review M1): refused, as is any other spelling
     std::string up = me;
     for (char &ch : up) ch = (char)toupper((unsigned char)ch);
     for (const std::string &c : {up, " " + me.substr(1), "+" + me.substr(1), me + " ", me.substr(0, 15), std::string("AABBCCDDEEFF0011")})
       CHECK(hubRule("/api/makeowner", c) != nullptr, ("the hub's key: a cid not written as ids are (" + c + ") is refused").c_str());
     CHECK(canonicalCid(them) && !canonicalCid("all") && !canonicalCid("") && !canonicalCid("1122334455667g88"), "the one spelling of an id: 16 lower-case hex");
-    CHECK(permitRule(KEEPER, true, false, up, me) == nullptr, "an Owner's phone is not held to it (the handler finds the phone either way)");
+    CHECK(permitRule(KEEPER, true, false, up, me) == nullptr, "an Owner's phone is not held to it (the handler answers \"bad id\")");
   }
   CHECK(permitRule(KEEPER, true, true, "all", me) != nullptr, "not even a hub key made an Owner may remove every phone");
   CHECK(permitRule(KEEPER, true, false, "all", me) == nullptr, "an Owner's phone may remove every phone");
@@ -1405,8 +1429,7 @@ int main() {
                       "66cf00";
     CHECK(sizeof(HomeCode) == 144 && strlen(hex) == 2 * sizeof(HomeCode), "HomeCode is 144 bytes, as the Mac's tool writes it");
     HomeCode t;
-    uint8_t *b = (uint8_t *)&t;
-    for (size_t i = 0; i < sizeof t; i++) { char h[3] = {hex[2 * i], hex[2 * i + 1], 0}; b[i] = (uint8_t)strtol(h, nullptr, 16); }
+    CHECK(unhex(hex, (uint8_t *)&t, sizeof t), "the tool's Apple Home code is lower-case hex");
     CHECK(homeCodeKeep(t, sizeof t), "the tool's Apple Home code is kept");
     CHECK(t.pin == 20202021 && t.disc == 3840 && t.iter == 1000 && t.salt[0] == 0 && t.salt[31] == 0x1f,
           "the tool's passcode, discriminator, iterations and salt land in their fields");

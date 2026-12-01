@@ -5,9 +5,63 @@ Tilt 1.0 (build 3) was submitted to the App Store on 2026-11-21. Apple answered 
 notes (issue #126). Build 4 goes back with both. This page keeps the account steps, the answers given in App Store
 Connect, and how firmware is published, for the next release.
 
-**Status (2026-11-25):** build 4 resubmitted with the notes below, the recording attached (in App Review Information and
-in the Resolution Center reply), and a reply to Apple. Waiting for review. The version is set to release automatically
-once approved.
+**Status (2026-11-28):** released. Build 4 was resubmitted on 2026-11-25 with the notes below and the recording, and
+Tilt 1.0 went live on 2026-11-28: https://apps.apple.com/app/id6837874705
+
+## Releasing the app
+
+You start it; nothing releases on a merge or on a timer. On GitHub: **Actions, App release, Run workflow** (branch
+`main`). Or:
+
+```bash
+gh workflow run app-release.yml -R DrakeAnglin/tilt
+```
+
+The run:
+
+1. runs the app tests and builds the app,
+2. uploads it to App Store Connect (Apple's cloud signing: no certificate is stored in GitHub),
+3. sends it to Apple's review, set to release by itself once approved,
+4. tags the commit `app-v<version>`.
+
+The run fails at once, saying why, when:
+
+- the app has not changed since the last release,
+- a merged change to the app still has `bench-check` (staging, `docs/agents/review-policy.md`). Check it on the real
+  devices and take the label off, or tick **ignore_bench_check** to release anyway,
+- another version is with Apple (only one can be at a time),
+- Apple rejected a version: answer that in App Store Connect first,
+- no version is on the App Store yet (the first one is sent by hand).
+
+It takes over a version or an unsent review submission started by hand in App Store Connect.
+
+The version goes up by a patch each time (1.0.1, 1.0.2). For a bigger step, raise `MARKETING_VERSION` in the Xcode
+project. The "What's New" text is `app/Tilt/whats-new.txt`: change it before a release people will notice. The
+description, promotional text and keywords are sent from `app/Tilt/listing/` with each version.
+
+It does not look at firmware releases: publish any firmware the app needs first.
+
+### Set up once (owner)
+
+1. App Store Connect, Users and Access, Integrations, App Store Connect API: make a team key with the **Admin** role
+   (cloud signing needs it). Download the `.p8` file (Apple offers it once) and note the Key ID and Issuer ID.
+2. GitHub, repo Settings, Environments: make `app-store` (it may already be there, made by the first run), and limit its
+   deployment branches to `main`. Do this before adding the secrets.
+3. Add three secrets to that environment (each command asks for the value, or reads the file):
+
+```bash
+gh secret set ASC_KEY_ID --env app-store -R DrakeAnglin/tilt
+```
+
+```bash
+gh secret set ASC_ISSUER_ID --env app-store -R DrakeAnglin/tilt
+```
+
+```bash
+gh secret set ASC_KEY_P8 --env app-store -R DrakeAnglin/tilt < ~/Downloads/AuthKey_XXXXXXXXXX.p8
+```
+
+Until then a run fails and says the key is missing.
 
 ## Account steps (owner only)
 1. ~~App Store Connect record~~ done 2026-11-21: "Tilt: Smart Blinds" (the name Tilt was taken), bundle ID `app.tilt.blinds`, SKU TILT001. The home-screen name stays Tilt.
@@ -26,6 +80,7 @@ once approved.
    every update (the Mac tools need that key today).
 
 ## Listing status (filled in App Store Connect, 2026-11-21)
+- Listing: https://apps.apple.com/app/id6837874705 (Apple ID 6837874705). The app's Share Tilt sends this link (`TiltWords.appStoreLink`).
 - Version page: promotional text, description, keywords, support and marketing URLs, copyright, App Review notes,
   sign-in not required, automatic release, App Review contact, screenshots, build 3 (build 4 for the resubmission).
 - App Information: subtitle "Smart tilt for your blinds", Lifestyle / Utilities, no third-party content, rated 4+.

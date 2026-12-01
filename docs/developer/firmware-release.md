@@ -14,6 +14,9 @@ A release is a version tag on `main`. The GitHub Action (`.github/workflows/rele
 
 The Action stops, and publishes nothing, when the tag is not on `main`, the tag and the code's version differ, a logic test fails, the build fails, a `secrets.h` value is in the image, or a signature does not check out.
 
+A pull request that changes the firmware or the release tools runs the same Action as a dry run: the tests, both builds and the checks, signed with a throwaway key, and nothing is published.
+The `ci` check waits for it, so a change that would break a release cannot merge.
+
 Each release carries the new `firmware.json` and every file it names (stable, beta, hub, and the patches from the last three controller images), because the app only reads the newest release.
 
 ## Roll back

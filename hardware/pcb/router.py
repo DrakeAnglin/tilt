@@ -257,6 +257,76 @@ def astar(grid, net, starts, goals, half_w, layers_allowed=(0, 1), start_layers=
     return None
 
 
+def blockers(grid, base, net, starts, goals, half_w, start_layers=(0, 1), cross_cost=40.0):
+    """Which nets' tracks lie across the cheapest way from a pad to its net's copper. Like astar, but a cell held by
+    another net's TRACK may be crossed at a price; a pad, a hole or the board's edge (what `base` holds) may not.
+    Returns the set of net codes crossed, or None if there is no way even then."""
+    r = half_w + CLEAR + GRID_MARGIN
+    nx, ny = grid.nx, grid.ny
+    offs = grid.offsets(r)
+
+    def look(l, ix, iy):
+        own, bas = grid.own[l], base[l]
+        found = set()
+        for dx, dy in offs:
+            jx, jy = ix + dx, iy + dy
+            if not (0 <= jx < nx and 0 <= jy < ny):
+                return None
+            i = jy * nx + jx
+            b = bas[i]
+            if b != FREE and b != net:
+                return None
+            o = own[i]
+            if o != FREE and o != net:
+                found.add(o)
+        return found
+
+    gpts = [(gx, gy) for _, gx, gy in goals]
+    step_g = max(1, len(gpts) // 60)
+
+    def h(ix, iy):
+        return min(abs(ix - gx) + abs(iy - gy) for gx, gy in gpts[::step_g]) * 0.9
+
+    openq, cost, came, seen = [], {}, {}, {}
+    for ix, iy in starts:
+        for l in start_layers:
+            cost[(l, ix, iy)] = 0.0
+            came[(l, ix, iy)] = None
+            heapq.heappush(openq, (h(ix, iy), 0.0, (l, ix, iy)))
+    start_set = {(l, ix, iy) for ix, iy in starts for l in start_layers}
+    while openq:
+        f, g, st = heapq.heappop(openq)
+        if g > cost.get(st, 1e18) + 1e-9:
+            continue
+        if st in goals:
+            crossed = set()
+            while st is not None:
+                crossed |= seen.get(st, set())
+                st = came[st]
+            return crossed
+        l, ix, iy = st
+        nxt = [((l, ix + dx, iy + dy), 1.0 if dx == 0 or dy == 0 else 1.4142) for dx, dy in DIRS] + [((1 - l, ix, iy), VIA_COST)]
+        for key, step in nxt:
+            if key not in seen:
+                if key in goals or key in start_set:
+                    seen[key] = set()
+                else:
+                    a = look(key[0], key[1], key[2])
+                    if a is not None and key[0] != l:               # a via: the other layer's cell and both drills must be clear too
+                        b = look(l, ix, iy)
+                        a = None if b is None or not via_hole_ok(grid, *grid.xy(ix, iy)) else a | b
+                    seen[key] = a
+            a = seen[key]
+            if a is None:
+                continue
+            ng = g + step + cross_cost * len(a)
+            if ng < cost.get(key, 1e18):
+                cost[key] = ng
+                came[key] = st
+                heapq.heappush(openq, (ng + h(key[1], key[2]), ng, key))
+    return None
+
+
 def split_at(board, netinfo, layer, pt):
     """If pt lies inside a track of this net on this layer (not at an end), split that track there."""
     p = pcbnew.VECTOR2I(MM(pt[0]), MM(pt[1]))
@@ -334,7 +404,7 @@ def emit(board, grid, net, netinfo, path, half_w):
     return n_tracks, n_vias
 
 
-def route(board, outline_pts, widths, order, default_w=0.3, first=None, keep=(), log=None, early=()):
+def route(board, outline_pts, widths, order, default_w=0.3, first=None, keep=(), log=None, early=(), smd_only=(), ripups=0):
     """Route every net in 'order' (net names). widths: {net: track width mm}. first: {net: ([(ref, pad), ...], width)}
     pads joined first, in that order, as one tree of that width (e.g. the motor-return GND). early: nets whose 'first'
     group is laid before anything else, while the board is still empty; the rest of each such net follows at its own
@@ -350,10 +420,12 @@ def route(board, outline_pts, widths, order, default_w=0.3, first=None, keep=(),
         for pad in fp.Pads():
             if pad.GetNetname():
                 pads_of.setdefault(pad.GetNetname(), []).append(pad)
+    base = [list(layer) for layer in grid.own]              # pads, holes and edges only: what a rip-up goes back to
+    code_name = {v: k for k, v in netcode.items()}
     failures, stats = [], [0, 0]
     trees, joined = {}, {}                                  # per net: the cells of its copper so far; the pads on it
 
-    def join(name, pad, half_w):
+    def join(name, pad, half_w, trunk=False):
         net = netcode[name]
         cells = pad_cells(grid, pad)
         own = {(l, ix, iy) for ix, iy in cells for l in pad_layers(pad)}
@@ -361,7 +433,11 @@ def route(board, outline_pts, widths, order, default_w=0.3, first=None, keep=(),
             trees[name] = own
             joined[name] = [pad]
             return
-        path = astar(grid, net, cells, trees[name], half_w, start_layers=pad_layers(pad))
+        # a trunk between through-hole pads stays on the underside, so the tracks laid later can cross it on top
+        only = (1,) if trunk and len(pad_layers(pad)) == 2 else (0, 1)
+        path = astar(grid, net, cells, trees[name], half_w, layers_allowed=only, start_layers=pad_layers(pad))
+        if path is None and only != (0, 1):
+            path = astar(grid, net, cells, trees[name], half_w, start_layers=pad_layers(pad))
         if path is None:
             failures.append('%s: %s-%s' % (name, pad.GetParentFootprint().GetReference(), pad.GetNumber()))
         else:
@@ -384,24 +460,79 @@ def route(board, outline_pts, widths, order, default_w=0.3, first=None, keep=(),
         if log:
             log('%s trunk (%d pads)' % (name, len(got)))
         for pad in got:
-            join(name, pad, pre_w / 2)
-    for name in order:
+            join(name, pad, pre_w / 2, trunk=True)
+
+    def route_net(name):
         pads = pads_of.get(name, [])
         if len(pads) < 2:
-            continue
-        if log:
-            log('%s (%d pads), %d not routed so far' % (name, len(pads), len(failures)))
+            return
         half_w = widths.get(name, default_w) / 2
         got, pre_w = pre_pads(name)
         for pad in got:
             if pad not in joined.get(name, []):
-                join(name, pad, pre_w / 2)
+                join(name, pad, pre_w / 2, trunk=True)
         todo = [p for p in pads if p not in joined.get(name, [])]
+        if name in smd_only:                                # the rest of this net is left to a copper fill
+            todo = [p for p in todo if len(pad_layers(p)) == 1]
         while todo:
             if name in joined:                              # nearest pad to what is already joined, each time
                 done = joined[name]
                 todo.sort(key=lambda p: min((p.GetPosition() - q.GetPosition()).EuclideanNorm() for q in done))
             join(name, todo.pop(0), half_w)
+
+    def rip(name):
+        """Take a net's tracks and vias off the board and off the grid; its pads stay."""
+        code = netcode[name]
+        gone = set()
+        for t in list(board.GetTracks()):
+            if t.GetNetname() == name:
+                if t.GetClass() == 'PCB_VIA':
+                    gone.add((round(TO(t.GetPosition().x), 3), round(TO(t.GetPosition().y), 3)))
+                board.Remove(t)
+        grid.holes = [h_ for h_ in grid.holes if (round(h_[0], 3), round(h_[1], 3)) not in gone]
+        for layer in (0, 1):
+            own, bas = grid.own[layer], base[layer]
+            for i_, c_ in enumerate(own):
+                if c_ == code:
+                    own[i_] = bas[i_]
+        trees.pop(name, None)
+        joined.pop(name, None)
+        failures[:] = [f_ for f_ in failures if not f_.startswith(name + ':')]
+
+    for name in order:
+        if log:
+            log('%s (%d pads), %d not routed so far' % (name, len(pads_of.get(name, [])), len(failures)))
+        route_net(name)
+    # rip-up: for a pad that could not be joined, find whose tracks are in the way, lift them and this net, lay this
+    # net first and then the others again. Kept only if it leaves fewer pads unjoined than before.
+    key_of = {(p.GetParentFootprint().GetReference(), p.GetNumber(), name): p for name, ps in pads_of.items() for p in ps}
+    for _ in range(ripups):
+        if not failures:
+            break
+        progress = False
+        for f in list(failures):
+            if f not in failures:
+                continue
+            name, rest = f.split(': ')
+            ref, num = rest.rsplit('-', 1)
+            pad = key_of.get((ref, num, name))
+            if pad is None or name not in trees or name in early:
+                continue
+            half_w = widths.get(name, default_w) / 2
+            crossed = blockers(grid, base, netcode[name], pad_cells(grid, pad), trees[name], half_w, pad_layers(pad))
+            names = [code_name[c] for c in (crossed or ()) if c in code_name]
+            if not crossed or any(n in early for n in names) or len(names) > 4:
+                continue
+            before = len(failures)
+            for n in [name] + names:
+                rip(n)
+            for n in [name] + names:
+                route_net(n)
+            if log:
+                log('rip-up for %s: lifted %s; unjoined %d -> %d' % (f, ', '.join(names), before, len(failures)))
+            progress = progress or len(failures) < before
+        if not progress:
+            break
     return failures, stats, grid
 
 
