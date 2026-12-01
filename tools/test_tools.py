@@ -1690,6 +1690,17 @@ class WorkflowLimits(unittest.TestCase):
             self.assertIn('name: Newest Xcode', job)
             self.assertEqual(self.line(job, 'timeout-minutes').split('#')[0].strip(), '60')
 
+    def test_the_xcode_tests_start_on_a_ready_simulator_with_a_plain_keyboard(self):
+        # A new "Tilt tests" simulator on CI: started by xcodebuild, the UI test runner timed out waiting for it
+        # ("Timed out waiting for AX loaded notification"), and the first keyboard on it hung testAScene (#336).
+        text = open(os.path.join(HERE, 'app_tests.sh')).read()
+        run = text.index('xcodebuild test')
+        boot = text.find('bootstatus "$TSIM" -b')
+        self.assertTrue(0 <= boot < run, 'app_tests.sh waits for "Tilt tests" to finish starting before xcodebuild')
+        for key in ('KeyboardPrediction', 'KeyboardAutocorrection', 'DidShowContinuousPathIntroduction'):
+            at = text.find(key)
+            self.assertTrue(boot < at < run, f'{key} is set on "Tilt tests" once it runs, before xcodebuild')
+
     def test_coverage_job_reads_app_coverage(self):
         needs = self.needs(self.jobs('ci.yml')['coverage'])
         self.assertIn('app-coverage', needs)

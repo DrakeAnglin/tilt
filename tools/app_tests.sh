@@ -31,6 +31,14 @@ if [ -z "$TSIM" ]; then
   TYPE=$(xcrun simctl list devicetypes | sed -n 's/^iPhone.*(\(com\.apple\.CoreSimulator\.SimDeviceType\.[^)]*\))$/\1/p' | head -1)
   echo "making the iPhone simulator \"Tilt tests\" for the Xcode tests"; TSIM=$(xcrun simctl create "Tilt tests" "$TYPE")
 fi
+# Started and ready before the tests: left to xcodebuild on a new one, the UI test runner timed out on CI waiting for
+# it ("Timed out waiting for AX loaded notification"). A plain keyboard (no predictions, autocorrect or first-use
+# swipe-typing tip): the first keyboard on a new one hung testAScene's typing (#336).
+xcrun simctl bootstatus "$TSIM" -b >/dev/null
+for K in KeyboardPrediction KeyboardAutocorrection KeyboardCheckSpelling KeyboardShowPredictionBar; do
+  xcrun simctl spawn "$TSIM" defaults write com.apple.Preferences "$K" -bool NO
+done
+xcrun simctl spawn "$TSIM" defaults write com.apple.Preferences DidShowContinuousPathIntroduction -bool YES
 set +e
 xcodebuild test -project Tilt.xcodeproj -scheme Tilt -destination "id=$TSIM" -derivedDataPath "$OUT/xcode" \
   -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= ENABLE_DEBUG_DYLIB=NO >"$OUT/xcodebuild.log" 2>&1
