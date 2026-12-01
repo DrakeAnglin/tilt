@@ -3,14 +3,14 @@
 
   python3 tools/release_ci.py check-tag fw-v2.3.0      the tag must match the version in the code; prints kind, version, channel
   python3 tools/release_ci.py fetch                    the published firmware.json and earlier images into firmware/releases/
-  python3 tools/release_ci.py verify PUB.pem           check the signature on each file this run built
+  python3 tools/release_ci.py verify PUB.pem           check the signature on each file this run built (new, or changed since fetch)
   python3 tools/release_ci.py files                    every file the new firmware.json names (all go on the new release)
 
 Tags: fw-v<version> is a controller release (stable; a version with a dash, like 2.3.0-beta1, goes to beta),
 hub-v<version> a Tilt Hub release. The app reads only the newest release on DrakeAnglin/tilt
 (releases/latest/download/firmware.json), so each release carries every file its firmware.json names.
 """
-import json, os, re, sys, urllib.request
+import hashlib, json, os, re, sys, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'firmware', 'releases')
@@ -61,12 +61,20 @@ def signed_part(data):
 
 
 FETCHED = 1_000_000_000              # fetch() dates the controller images it downloads in 2001, oldest first
-FETCHED_LIST = '.fetched'           # and lists every file it downloaded here: verify() checks only the others
+FETCHED_LIST = '.fetched'           # and lists every file it downloaded here, with its SHA-256: verify() checks the others
+
+
+def _sha256(path):
+    return hashlib.sha256(open(path, 'rb').read()).hexdigest()
 
 
 def verify(pub, out=OUT):
+    """Checks the signature on every file this run built: each one that was not fetched, or whose bytes changed since
+    (a rebuild of a version already published has the same name as the fetched file)."""
     import subprocess, tempfile
-    built = [f for f in sorted(os.listdir(out)) if f.endswith(('.bin', '.patch')) and f not in fetched_names(out)]
+    fetched = fetched_hashes(out)
+    built = [f for f in sorted(os.listdir(out)) if f.endswith(('.bin', '.patch'))
+             and fetched.get(f) != _sha256(os.path.join(out, f))]
     if not built: sys.exit('nothing was built')
     for f in built:
         body, sig = signed_part(open(os.path.join(out, f), 'rb').read())
@@ -77,9 +85,15 @@ def verify(pub, out=OUT):
         print('signature ok: ' + f)
 
 
-def fetched_names(out=OUT):
+def fetched_hashes(out=OUT):
+    """{name: SHA-256} of every file fetch() downloaded."""
     p = os.path.join(out, FETCHED_LIST)
-    return open(p).read().split() if os.path.exists(p) else []
+    if not os.path.exists(p): return {}
+    return dict(line.split()[:2] for line in open(p) if line.strip())
+
+
+def fetched_names(out=OUT):
+    return list(fetched_hashes(out))
 
 
 def _get(url):
@@ -115,7 +129,7 @@ def fetch(out=OUT):
             t = images.index(name) + FETCHED
             os.utime(p, (t, t))
     json.dump(listing, open(os.path.join(out, 'firmware.json'), 'w'), indent=2)
-    open(os.path.join(out, FETCHED_LIST), 'w').write('\n'.join(want) + '\n')
+    open(os.path.join(out, FETCHED_LIST), 'w').write(''.join('%s %s\n' % (n, _sha256(os.path.join(out, n))) for n in want))
     print('fetched: ' + ', '.join(want))
 
 

@@ -59,18 +59,20 @@ struct Ctrl {
   char otaErr[64];
   uint16_t rloc;                                 // its Thread short address, while known
   uint32_t pushN;                                // the count on its last proven push (this boot)
+  uint32_t uploadUntil;                          // an Owner allowed one firmware upload for it until then (sealed /api/upload; 0 none)
+  uint32_t topicAskAt;                           // when its alert topic was last asked (ms | 1; 0 never): hub_alerts.h
   SemaphoreHandle_t mx;                          // one request to this controller at a time
 };
 static Ctrl ctrls[MAX_CTRL];
 // What a controller's place holds before the controller is heard: "not said" for what its pushes tell, nothing shown
-// in Home yet. At a start (hub.cpp) and for a new controller in a place (hub_ctrl.h).
+// in Home yet. At a start (hub.cpp) and for a clean place (cleanPlace).
 static void notHeardYet(Ctrl &k) {
   k.pct = -1; k.chg = -1; k.src = -1; k.sep = -1; k.own = -1;
   for (auto &b : k.b) b.tilt = b.tgt = INT32_MIN;
   for (int t = 0; t < PORTS; t++) { k.tileLift[t] = k.tileOp[t] = -1; k.tileLabel[t][0] = 0; }
 }
-// The link to each controller (its boot id, the hub's counter): apart from ctrls[] so a new controller in a place gets
-// a clean Ctrl while its link keeps its locks.
+// The link to each controller (its boot id, the hub's counter): apart from ctrls[] because it holds locks; cleanPlace
+// resets it. It and proofs[] are the only per-place state outside Ctrl: keep any other in Ctrl, so Ctrl{} clears it.
 static CtrlLink links[MAX_CTRL];
 // Per controller (flash "proof"): it has sent a proven push (from then on only proven ones count), and the boot count
 // of the newest one (an older boot's push is never taken again).
@@ -104,3 +106,32 @@ static void loadCtrls() {
   for (int i = 0; i < MAX_CTRL; i++) if (all[i].id[0]) { ctrls[i].used = true; ctrls[i].s = all[i]; strlcpy(ctrls[i].name, "Blinds", sizeof ctrls[i].name); }
 }
 static int findCtrl(const char *id) { for (int i = 0; i < MAX_CTRL; i++) if (ctrls[i].used && !strcmp(ctrls[i].s.id, id)) return i; return -1; }
+// Place c as no controller left it: a clean Ctrl (its request lock kept), its link reset, its push proofs gone (in
+// flash too). It neither sets `used` nor saves ctrls. Under stateMx.
+static void cleanPlace(int c) {
+  Ctrl f{};
+  f.mx = ctrls[c].mx;                            // set before the copy: ask() reads it without stateMx
+  notHeardYet(f);
+  ctrls[c] = f;
+  links[c].reset();
+  if (proofs[c].on || proofs[c].bn) { proofs[c] = {}; proofsSave(); }
+}
+// The one way a new controller gets a place (a hello answer, its first push): the first free one; when the hub is full,
+// the place of one that never let the hub in, has no tiles, is not announced and has been quiet for 10 minutes (so
+// made-up ids cannot fill the hub for good). Never the place being updated. Clean, with its id, saved. -1: none.
+// Under stateMx.
+static int newPlace(const char *id) {
+  int c = -1;
+  for (int i = 0; i < MAX_CTRL && c < 0; i++) if (!ctrls[i].used) c = i;   // (never otaFor: a replace waits for the update)
+  for (int i = 0; i < MAX_CTRL && c < 0; i++) {
+    bool tiles = false;
+    for (int p = 0; p < PORTS; p++) tiles = tiles || ctrls[i].s.ep[p];
+    if (otaFor != i && ctrls[i].s.keyState == KEY_NONE && !tiles && !ctrls[i].announced && ms() - ctrls[i].seen > 600000) c = i;
+  }
+  if (c < 0) return -1;
+  cleanPlace(c);
+  strlcpy(ctrls[c].s.id, id, sizeof ctrls[c].s.id);
+  ctrls[c].used = true;
+  saveCtrls();
+  return c;
+}

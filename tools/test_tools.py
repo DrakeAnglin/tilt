@@ -24,6 +24,7 @@ import check_docs  # noqa: E402
 import coverage_gate  # noqa: E402
 import firmware_size  # noqa: E402
 import host_cjson  # noqa: E402
+import host_mbedtls  # noqa: E402
 import inventory  # noqa: E402
 import netlist  # noqa: E402
 import orient  # noqa: E402
@@ -481,6 +482,41 @@ class ReleaseCI(unittest.TestCase):
                 with self.assertRaises(SystemExit): release_ci.verify(pub, d)
         finally:
             release_ci._get = get
+
+    def test_verify_checks_a_rebuild_of_a_version_already_published(self):
+        """A pull request that raises no version rebuilds files with the names already published: verify() checks
+        them (their bytes changed), skips the fetched files left as they were, and files lists them all."""
+        import json, subprocess
+        from unittest import mock
+        site = {'firmware.json': json.dumps({'beta': {'version': '2.2.0', 'file': 'tilt-2.2.0.bin', 'patches': [{'file': 'tilt-2.2.0-from-2.1.0.patch'}]},
+                                             'hub': {'version': '0.3.3', 'file': 'tilt-hub-0.3.3.bin'}}).encode(),
+                'tilt-2.1.0.bin': b'old', 'tilt-2.2.0.bin': b'new', 'tilt-2.2.0-from-2.1.0.patch': b'p', 'tilt-hub-0.3.3.bin': b'h'}
+        releases = [{'draft': False, 'prerelease': False, 'published_at': '2026-11-01', 'assets': [{'name': n, 'browser_download_url': 'u:' + n} for n in site]}]
+        get = lambda url: json.dumps(releases).encode() if url.startswith('https://api') else site[url[2:]]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(release_ci, '_get', get), mock.patch.object(release_ci, 'OUT', d):
+            release_ci.fetch(d)
+            key, pub = os.path.join(d, 'k.pem'), os.path.join(d, 'p.pem')
+            subprocess.run(['openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', key], check=True)
+            subprocess.run(['openssl', 'ec', '-in', key, '-pubout', '-out', pub], check=True, capture_output=True)
+            with mock.patch.object(release_firmware, 'KEY', key):
+                for name, tail in [('tilt-2.2.0.bin', b'TILTSIG1'), ('tilt-2.2.0-from-2.1.0.patch', b'TILTDLT1'), ('tilt-hub-0.3.3.bin', b'TILTSIG1')]:
+                    body = name.encode() * 20
+                    open(os.path.join(d, name), 'wb').write(body + release_firmware.sign(body) + tail)
+            import contextlib, io
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                release_ci.verify(pub, d)
+            self.assertEqual(said.getvalue().split('\n')[:-1], ['signature ok: ' + n for n in
+                             ('tilt-2.2.0-from-2.1.0.patch', 'tilt-2.2.0.bin', 'tilt-hub-0.3.3.bin')])
+            self.assertEqual(len(self.run_main('files').split()), 4)
+            open(os.path.join(d, 'tilt-hub-0.3.3.bin'), 'r+b').write(b'X')
+            with self.assertRaises(SystemExit) as e:
+                release_ci.verify(pub, d)
+            self.assertEqual(e.exception.code, 'bad signature: tilt-hub-0.3.3.bin')
+            for name in ('tilt-2.2.0.bin', 'tilt-2.2.0-from-2.1.0.patch', 'tilt-hub-0.3.3.bin'):
+                open(os.path.join(d, name), 'wb').write(site[name])          # nothing rebuilt: as before
+            with self.assertRaises(SystemExit) as e:
+                release_ci.verify(pub, d)
+            self.assertEqual(e.exception.code, 'nothing was built')
 
     def test_listed_files_names_every_image_and_patch_once(self):
         listing = {'stable': {'file': 'tilt-2.3.0.bin', 'patches': [{'file': 'tilt-2.3.0-from-2.2.0.patch'}]},
@@ -1249,6 +1285,33 @@ class BlindsClientTalks(unittest.TestCase):
         self.assertEqual(self.c.paths, ['/x/pair'])
         self.assertEqual(self.c.bodies[0]['name'], 'Mac')
 
+    def test_hex_is_read_lower_case_only(self):
+        # as the firmware reads it (tilt_hex.h unhex, #349): an id has one spelling
+        self.assertEqual(blinds_client.unhex('0123456789abcdef', 'id'), bytes.fromhex('0123456789abcdef'))
+        for bad in ('0123456789ABCDEF', '0123456789abcdeF', '01 23', ' 0123', '+f', '0g', '012'):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit) as e:
+                blinds_client.unhex(bad, 'the saved id')
+            self.assertIn('the saved id is not lower-case hex', str(e.exception))
+
+    def test_a_saved_id_in_upper_case_is_refused_before_anything_is_sent(self):
+        self.quietly(blinds_client.pair, 'Mac')
+        d = blinds_client.load()
+        d['mac']['cid'] = d['mac']['cid'].upper().replace('0', 'A')
+        blinds_client.save(d)
+        self.c.paths.clear()
+        with self.assertRaises(SystemExit) as e:
+            blinds_client.call('/api/s')
+        self.assertIn('the saved id is not lower-case hex', str(e.exception))
+        self.assertEqual(self.c.paths, [])
+
+    def test_a_boot_id_in_upper_case_is_refused(self):
+        self.quietly(blinds_client.pair, 'Mac')
+        real = self.c.http
+        with mock.patch.object(blinds_client, 'http', lambda p, data=None: (200, b'{"boot":"A1B2C3D4"}') if p == '/x/hello' else real(p, data)):
+            with self.assertRaises(SystemExit) as e:
+                blinds_client.call('/api/s')
+        self.assertIn("the controller's boot id is not lower-case hex", str(e.exception))
+
     def test_a_wrong_check_is_not_trusted_and_nothing_is_saved(self):
         self.c.wrong_check = True
         with self.assertRaises(SystemExit) as e:
@@ -1791,6 +1854,198 @@ class HostCJSON(unittest.TestCase):
             script = f.read()
         self.assertIn('python3 ../../../tools/host_cjson.py "$OUT"', script)
         self.assertIn('@"$OUT/cjson.args"', script)
+
+
+class HostMbedTLS(unittest.TestCase):
+    """The mbedtls for the firmware's Mac tests (tools/host_mbedtls.py): ESP-IDF's copy, else a system mbedtls 3,
+    else stop. The firmware runs ESP-IDF's mbedtls 3.6; an older system one does not build its calls."""
+
+    def args_file(self, out):
+        with open(os.path.join(out, 'mbedtls.args')) as f:
+            return f.read().split('\n')[:-1]
+
+    def fake_idf(self, idf):
+        """An ESP-IDF tree whose mbedtls sources are tiny C files, so they compile in a moment."""
+        lib = os.path.join(idf, 'components', 'mbedtls', 'mbedtls', 'library')
+        os.makedirs(lib)
+        os.makedirs(os.path.join(idf, 'components', 'mbedtls', 'mbedtls', 'include'))
+        for name in host_mbedtls.SOURCES:
+            with open(os.path.join(lib, name + '.c'), 'w') as f:
+                f.write('int mbed_marker_%s(void) { return 1; }\n' % name)
+        return os.path.join(idf, 'components', 'mbedtls', 'mbedtls')
+
+    def fake_system(self, prefix, major):
+        inc = os.path.join(prefix, 'include', 'mbedtls')
+        os.makedirs(inc)
+        if major >= 3:
+            with open(os.path.join(inc, 'build_info.h'), 'w') as f:
+                f.write('#define MBEDTLS_VERSION_MAJOR  %d\n#define MBEDTLS_VERSION_STRING "%d.6.2"\n' % (major, major))
+        else:
+            with open(os.path.join(inc, 'version.h'), 'w') as f:
+                f.write('#define MBEDTLS_VERSION_MAJOR  2\n#define MBEDTLS_VERSION_STRING         "2.28.8"\n')
+
+    def run_main(self, argv, **kw):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = host_mbedtls.main(argv, **kw)
+        return code, err.getvalue()
+
+    def test_esp_idf_copy_comes_before_a_system_mbedtls_3(self):
+        with tempfile.TemporaryDirectory() as idf, tempfile.TemporaryDirectory() as prefix, \
+                tempfile.TemporaryDirectory() as out:
+            mbed = self.fake_idf(idf)
+            self.fake_system(prefix, 3)
+            self.assertEqual(self.run_main([out], env={'IDF_PATH': idf}, prefixes=[prefix])[0], 0)
+            args = self.args_file(out)
+            self.assertIn('"-I%s"' % os.path.join(mbed, 'include'), args)
+            self.assertIn('"-DMBEDTLS_USER_CONFIG_FILE=\\"mbedtls_host.h\\""', args)
+            self.assertIn('"-I%s"' % host_mbedtls.HOST_HEADER_DIR, args)
+            self.assertTrue(os.path.isfile(os.path.join(host_mbedtls.HOST_HEADER_DIR, 'mbedtls_host.h')))
+            for name in ('ecdsa', 'gcm', 'cipher_wrap', 'hkdf', 'base64', 'aesce', 'aesni'):  # aesni: an x86 host links it
+                obj = os.path.join(out, 'mbed_%s.o' % name)
+                self.assertIn('"%s"' % obj, args)
+                self.assertTrue(os.path.isfile(obj), obj)
+            self.assertNotIn('"-lmbedcrypto"', args)
+            self.assertFalse(any(prefix in a for a in args))
+
+    def test_esp_idf_in_the_home_folder_when_no_idf_path(self):
+        with tempfile.TemporaryDirectory() as home:
+            mbed = self.fake_idf(os.path.join(home, 'esp', 'esp-idf'))
+            self.assertEqual(host_mbedtls.idf_mbedtls({}, home), mbed)
+
+    def test_system_mbedtls_3_without_esp_idf(self):
+        with tempfile.TemporaryDirectory() as empty, tempfile.TemporaryDirectory() as prefix, \
+                tempfile.TemporaryDirectory() as out:
+            self.fake_system(prefix, 3)
+            self.assertEqual(self.run_main([out], env={'IDF_PATH': empty}, home=empty, prefixes=[empty, prefix])[0], 0)
+            self.assertEqual(self.args_file(out), ['"-I%s"' % os.path.join(prefix, 'include'),
+                                                   '"-L%s"' % os.path.join(prefix, 'lib'), '"-lmbedcrypto"'])
+
+    def test_system_mbedtls_in_usr_needs_no_folders(self):
+        self.assertEqual(host_mbedtls.prefix_args('/usr'), ['-lmbedcrypto'])
+        self.assertEqual(host_mbedtls.system_prefixes()[-3:], ['/opt/homebrew', '/usr/local', '/usr'])
+
+    def test_system_mbedtls_2_is_refused(self):
+        with tempfile.TemporaryDirectory() as empty, tempfile.TemporaryDirectory() as prefix:
+            self.fake_system(prefix, 2)
+            code, err = self.run_main([empty], env={'IDF_PATH': empty}, home=empty, prefixes=[prefix])
+            self.assertEqual(code, 1)
+            self.assertIn('mbedtls 2.28.8', err)
+            self.assertIn(prefix, err)
+            self.assertIn('needs mbedtls 3', err)
+            self.assertEqual(len(err.strip().splitlines()), 1)
+            self.assertFalse(os.path.exists(os.path.join(empty, 'mbedtls.args')))
+
+    def test_a_later_mbedtls_3_wins_over_an_earlier_mbedtls_2(self):
+        with tempfile.TemporaryDirectory() as empty, tempfile.TemporaryDirectory() as old, \
+                tempfile.TemporaryDirectory() as new:
+            self.fake_system(old, 2)
+            self.fake_system(new, 3)
+            self.assertEqual(self.run_main([empty], env={'IDF_PATH': empty}, home=empty, prefixes=[old, new])[0], 0)
+            self.assertIn('"-I%s"' % os.path.join(new, 'include'), self.args_file(empty))
+
+    def test_none_stops_with_the_install_line(self):
+        with tempfile.TemporaryDirectory() as empty:
+            code, err = self.run_main([empty], env={'IDF_PATH': empty}, home=empty, prefixes=[empty])
+            self.assertEqual(code, 1)
+            self.assertIn('brew install mbedtls', err)
+            self.assertIn('apt-get install libmbedtls-dev', err)
+            self.assertFalse(os.path.exists(os.path.join(empty, 'mbedtls.args')))
+
+    def test_usage(self):
+        self.assertEqual(self.run_main([])[0], 2)
+
+    def test_the_firmware_tests_read_their_arguments(self):
+        with open(os.path.join(HERE, 'firmware_tests.sh')) as f:
+            script = f.read()
+        self.assertIn('python3 ../../../tools/host_mbedtls.py "$OUT"', script)
+        self.assertEqual(script.count('@"$OUT/mbedtls.args"'), 4)
+        self.assertNotIn('-lmbedcrypto', script)
+        self.assertNotIn('brew --prefix', script)
+        self.assertNotIn('$MBED', script)
+
+
+class ReleaseDryRun(unittest.TestCase):
+    """When .github/workflows/release.yml runs as a dry run on a pull request, and its concurrency groups."""
+
+    def workflow(self):
+        with open(os.path.join(HERE, '..', '.github', 'workflows', 'release.yml')) as f:
+            return f.read()
+
+    def paths(self):
+        import re
+        block = re.search(r'^  pull_request:\n    paths:\n((?:      - .*\n)+)', self.workflow(), re.M).group(1)
+        return [l.strip()[2:].strip().strip("'\"") for l in block.splitlines()]
+
+    @staticmethod
+    def glob(pattern):
+        """GitHub's path filter: ** crosses folders, * does not."""
+        import re
+        out, i = '', 0
+        while i < len(pattern):
+            if pattern.startswith('**/', i):
+                out, i = out + '(?:.*/)?', i + 3
+            elif pattern.startswith('**', i):
+                out, i = out + '.*', i + 2
+            elif pattern[i] == '*':
+                out, i = out + '[^/]*', i + 1
+            else:
+                out, i = out + re.escape(pattern[i]), i + 1
+        return re.compile(out + r'\Z')
+
+    def starts(self, path):
+        """Whether a pull request that changes only this file starts a dry run (the last matching pattern wins)."""
+        hit = False
+        for p in self.paths():
+            if p.startswith('!'):
+                hit = hit and not self.glob(p[1:]).match(path)
+            elif self.glob(p).match(path):
+                hit = True
+        return hit
+
+    def test_dry_run_starts_for_what_the_release_build_reads(self):
+        for path in ('firmware/tilt_hub/test/hub_board_test.cpp', 'firmware/tilt_hub/main/cloud.h',
+                     'firmware/blinds_matter/main/web.h', 'tools/firmware_tests.sh', 'tools/host_mbedtls.py',
+                     'tools/host_cjson.py', 'tools/release_build.sh', '.github/workflows/release.yml'):
+            self.assertTrue(self.starts(path), path)
+        for path in ('app/x.swift', 'docs/x.md', 'firmware/README.md', 'tools/orient.py'):
+            self.assertFalse(self.starts(path), path)
+
+    def test_every_tool_the_release_build_runs_starts_a_dry_run(self):
+        import re
+        named = set()
+        for script in ('release_build.sh', 'firmware_tests.sh'):
+            with open(os.path.join(HERE, script)) as f:
+                named |= set(re.findall(r'\btools/[\w./-]+\.(?:py|sh)\b', f.read()))
+        self.assertIn('tools/host_mbedtls.py', named)
+        for path in sorted(named):
+            self.assertTrue(self.starts(path), path)
+
+    def concurrency(self, event, ref):
+        """The workflow's concurrency group and cancel-in-progress for one run, with its two expressions worked out."""
+        import re
+        block = re.search(r'^concurrency:\n((?:  .*\n)+)', self.workflow(), re.M).group(1)
+        values = dict(re.findall(r'^  (group|cancel-in-progress): (.*)$', block, re.M))
+
+        def work_out(text):
+            def expr(m):
+                e = m.group(1).replace("github.event_name == 'pull_request'", repr(event == 'pull_request'))
+                e = e.replace('github.event_name', repr(event)).replace('github.ref', repr(ref)).replace('&&', ' and ').replace('||', ' or ')
+                self.assertRegex(e, r"^[\s\w'/.-]*$")
+                v = eval(e)  # noqa: S307 (only the workflow's own words, checked above)
+                return str(v).lower() if isinstance(v, bool) else str(v)
+            return re.sub(r'\$\{\{(.*?)\}\}', expr, text)
+        return work_out(values['group']), work_out(values['cancel-in-progress'])
+
+    def test_each_pull_request_has_its_own_dry_run_group(self):
+        a = self.concurrency('pull_request', 'refs/pull/7/merge')
+        b = self.concurrency('pull_request', 'refs/pull/8/merge')
+        self.assertEqual(a, ('firmware-release-refs/pull/7/merge', 'true'))
+        self.assertEqual(b, ('firmware-release-refs/pull/8/merge', 'true'))
+
+    def test_tag_releases_share_one_group_and_are_never_cancelled(self):
+        self.assertEqual(self.concurrency('push', 'refs/tags/fw-v2.3.0'), ('firmware-release-push', 'false'))
+        self.assertEqual(self.concurrency('push', 'refs/tags/hub-v0.3.4'), ('firmware-release-push', 'false'))
 
 
 class HubPeopleLock(unittest.TestCase):
@@ -2514,6 +2769,14 @@ class CoverageGate(unittest.TestCase):
         r = self.G.measure('tools', src, cov, None, floor=59)
         self.assertIn('floor can go up to 61', ' '.join(r['notes']))
 
+    def test_the_floor_note_can_be_left_out(self):
+        # Measured on this Mac (check.sh): another compiler or simulator than CI's, so no "floor can go up" (#351).
+        src = {self.F: 'x = 1\n' * 1000}
+        cov = self.G.parse_lcov(lcov(self.F, {n: (1 if n <= 614 else 0) for n in range(1, 1001)}))
+        r = self.G.measure('tools', src, cov, None, floor=59, raise_note=False)
+        self.assertTrue(r['ok'], r)
+        self.assertNotIn('floor can go up', ' '.join(r['notes']))
+
     def test_a_tracked_file_missing_from_the_lcov_counts_as_uncovered(self):
         src = {self.F: 'x = 1\n' * 4, 'tools/other.py': 'a = 1\nb = 2\n# no\n\nc = 3\nd = 4\n'}
         cov = self.G.parse_lcov(lcov(self.F, {1: 1, 2: 1, 3: 1, 4: 1}))
@@ -3192,6 +3455,11 @@ class LeftOverBranches(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn('usage', r.stderr)
 
+    def test_host_mbedtls_as_a_script(self):
+        r = run_script('host_mbedtls.py')
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('usage', r.stderr)
+
     def test_release_firmware_as_a_script(self):
         r = run_script('release_firmware.py', '--help')
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -3233,7 +3501,7 @@ class CoverageGateEdges(unittest.TestCase):
             _, excluded, errors = self.G.area_inputs('tools', ['tools/bench_json.py'])
         self.assertEqual((excluded, errors), (set(), ['tools/no-such-list.txt is missing']))
 
-    def check(self, *extra, floors=None, changed=None):
+    def check(self, *extra, floors=None, changed=None, one_file=False):
         import contextlib, io
         from unittest import mock
         with tempfile.TemporaryDirectory() as tmp:
@@ -3243,12 +3511,41 @@ class CoverageGateEdges(unittest.TestCase):
             patches = [mock.patch.object(self.G, 'changed_since', lambda base: changed or {})]
             if floors is not None:
                 patches.append(mock.patch.object(self.G, 'read_floors', lambda text: floors))
+            if one_file:  # the area is bench_json.py alone: 1 of its 3 code lines covered, 33%
+                patches.append(mock.patch.object(self.G, 'area_inputs', lambda area: (
+                    {'tools/bench_json.py': self.G.read('tools/bench_json.py')}, set(), [])))
             with contextlib.ExitStack() as stack:
                 for p in patches:
                     stack.enter_context(p)
                 said = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 code = self.G.main(['check', '--area', 'tools', '--lcov', path, '--base', 'x', *extra])
         return code, said.getvalue()
+
+    def test_check_local_never_says_a_floor_can_go_up(self):
+        code, said = self.check('--local', floors={'tools': 1}, one_file=True)
+        self.assertEqual(code, 0, said)
+        self.assertNotIn('floor can go up', said)
+
+    def test_check_in_ci_still_says_a_floor_can_go_up(self):
+        code, said = self.check(floors={'tools': 1}, one_file=True)
+        self.assertEqual(code, 0, said)
+        self.assertIn('floor can go up to', said)
+
+    def test_check_local_still_fails_under_the_floor(self):
+        code, said = self.check('--local', floors={'tools': 100}, one_file=True)
+        self.assertEqual(code, 1)
+        self.assertIn('under the floor of', said)
+
+    def test_only_the_local_gate_passes_local(self):
+        sh = self.G.read('tools/agent/check.sh')
+        self.assertRegex(sh, r'coverage_gate\.py check [^\n]*--local')
+        self.assertNotIn('--local', self.G.read('.github/workflows/ci.yml'))
+
+    def test_the_docs_say_only_ci_raises_a_floor(self):
+        flow = self.G.read('docs/agents/workflow.md')
+        self.assertNotIn('measures what CI measures', flow)
+        self.assertIn("CI's coverage comment", flow)
+        self.assertIn("CI's coverage comment", self.G.read(self.G.FLOORS))
 
     def test_no_floor_for_the_area_is_an_error(self):
         code, said = self.check(floors={})

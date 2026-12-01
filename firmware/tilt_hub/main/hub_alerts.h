@@ -17,8 +17,6 @@ struct Memo {                                    // per controller, by id (flash
   AlertMemo r;
 };
 static Memo memos[MAX_CTRL];
-struct TopicAsk { uint32_t at[MAX_CTRL]; };      // per controller: when its topic was last asked (ms | 1; 0 never)
-static TopicAsk topicAsk;
 static void memosSave() { nvs_set_blob(nv, "amemo2", memos, sizeof memos); nvs_commit(nv); }
 static void memosLoad() { size_t n = sizeof memos; if (nvs_get_blob(nv, "amemo2", memos, &n) != ESP_OK || n != sizeof memos) memset(memos, 0, sizeof memos); }
 static Memo &memoOf(int c) {
@@ -63,8 +61,8 @@ static void alertsCare() {
     }
     bool ask = !topicKnown(m) && ctrls[c].seen && ms() - ctrls[c].seen < 60000;
     xSemaphoreGive(stateMx);
-    if (!ask || (topicAsk.at[c] && ms() - topicAsk.at[c] < 600000)) continue;
-    topicAsk.at[c] = ms() | 1;
+    if (!ask || (ctrls[c].topicAskAt && ms() - ctrls[c].topicAskAt < 600000)) continue;
+    ctrls[c].topicAskAt = ms() | 1;
     std::string r = ctrlCommand(c, "/api/s");
     cJSON *j = cJSON_Parse(r.c_str());
     const char *t = j ? cJSON_GetStringValue(cJSON_GetObjectItem(j, "topic")) : nullptr;

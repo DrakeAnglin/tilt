@@ -27,6 +27,13 @@ def load():
         return json.load(f)
 
 
+def unhex(s, what):
+    """Bytes from lower-case hex only, as the firmware reads it (tilt_hex.h): an id has one spelling."""
+    if len(s) % 2 or any(c not in '0123456789abcdef' for c in s):
+        raise SystemExit('%s is not lower-case hex: %r' % (what, s))
+    return bytes.fromhex(s)
+
+
 def save(d):
     # 0600 from the start: the file holds the keys
     with os.fdopen(os.open(STORE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
@@ -80,9 +87,9 @@ def call(cmd, raw_out=False, replay=None):
     """Send one command. Returns the answer, or 'refused: ...'; with raw_out, (packet sent, that text)."""
     d = load()
     if WHO not in d: raise SystemExit('no saved identity "%s": pair first' % WHO)
-    me = d[WHO]; cid = bytes.fromhex(me['cid']); key = bytes.fromhex(me['key'])
+    me = d[WHO]; cid = unhex(me['cid'], 'the saved id'); key = unhex(me['key'], 'the saved key')
     for attempt in range(2):                   # a 409 means a stale boot id or counter: try once more
-        boot = bytes.fromhex(json.loads(http('/x/hello')[1])['boot'])
+        boot = unhex(json.loads(http('/x/hello')[1])['boot'], "the controller's boot id")
         me['ctr'] = max(me['ctr'] + 1, int(time.time() * 1000)); save(d)
         pkt = replay or seal(key, cid, boot, me['ctr'], cmd)
         st, raw = http('/x', pkt)

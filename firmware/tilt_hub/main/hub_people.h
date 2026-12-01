@@ -11,6 +11,7 @@
 // and lets it in there with the hub's own key (docs/adr/0008-the-tilt-hub-lets-people-in.md). The hub notes the
 // phone's id on that controller and the role it set (a grant), so a later change (remove, leave, reset, Make Owner,
 // Make Guest, a room unticked) reaches every controller: each becomes a job, kept until the controller confirms it.
+// A controller that replaces another (/api/replace) takes its place in each person's Hub access (ctrlReplaced).
 //
 // The first owner (a new hub, or after its people were reset) must know the setup code on the hub's label: it is
 // mixed into the key, so a phone with the wrong code makes a key the hub does not share, and its first command fails.
@@ -20,6 +21,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "tilt_hex.h"                            // hexOf, unhex: the one hex writer and reader (blinds_matter/main)
 #include "deadline.h"                            // Deadline: the setup code lock (blinds_matter/main)
 #include "wire.h"                                // keptName, keyJson, queryValue, jq: a phone's name as typed (blinds_matter/main)
 
@@ -174,7 +176,7 @@ struct HubPeople {
       const HubKey &k = keys[i];
       if (!k.used) continue;
       std::string name(k.name, strnlen(k.name, sizeof k.name));
-      std::string row = keyJson(hexOf8(k.id), name, k.role ? 1 : 0, i == me ? 1 : 0, k.used == HK_ASKED ? 1 : 0,
+      std::string row = keyJson(hexOf(k.id, 8), name, k.role ? 1 : 0, i == me ? 1 : 0, k.used == HK_ASKED ? 1 : 0,
                                 k.used == HK_ASKED && owner ? codeOf(k.key) : std::string());
       if (k.used == HK_IN && (owner || i == me)) { row.pop_back(); row += roomsJson(i) + "}"; }   // Hub access: to Owners; a Guest sees its own
       j += (first ? "" : ",") + row;
@@ -248,7 +250,7 @@ struct HubPeople {
       Job j;
       j.g = g; j.pend = x.pend; j.role = x.role;
       memcpy(j.ctrl, x.ctrl, 13); memcpy(j.cid, x.cid, 8);
-      j.cmd = x.pend == GP_REVOKE ? "/api/revoke?cid=" + hexOf8(x.cid) : "/api/makeowner?cid=" + hexOf8(x.cid) + "&on=" + (x.role ? "1" : "0");
+      j.cmd = x.pend == GP_REVOKE ? "/api/revoke?cid=" + hexOf(x.cid, 8) : "/api/makeowner?cid=" + hexOf(x.cid, 8) + "&on=" + (x.role ? "1" : "0");
       out.push_back(j);
     }
     return out;
@@ -277,14 +279,6 @@ struct HubPeople {
     saved();
     return nullptr;
   }
-  // tilt_crypto.h hexOf for an id, here without its mbedtls (this file runs on the Mac without it)
-  static std::string hexOf8(const uint8_t id[8]) {
-    static const char *d = "0123456789abcdef";
-    std::string h;
-    for (int i = 0; i < 8; i++) { h += d[id[i] >> 4]; h += d[id[i] & 15]; }
-    return h;
-  }
-
   // A people command from the phone in `slot` (one that is in). cid: the phone it is about (approve, deny, revoke,
   // makeowner, access). rooms: its Hub access (approve, access). A change that would leave the hub with no owner is
   // put back. What must reach the controllers becomes jobs (jobs()), run by the caller after this.
@@ -337,6 +331,27 @@ struct HubPeople {
     }
     return r;
   }
+  // A new controller replaced an old one (/api/replace): it is the same room, so it takes the old one's place in each
+  // Guest's chosen rooms (D once, if it was ticked already). That Guest's key on the old one becomes a removal job, as
+  // for a room unticked, kept until the old one confirms it. All rooms, Owners and waiting phones: nothing changes.
+  // No grant is dropped. Saves once, only if something changed.
+  void ctrlReplaced(const char *old, const char *neu) {
+    bool changed = false;
+    for (int i = 0; i < HUB_KEYS; i++) {
+      if (role(i) == HUB_WAITING || allRooms(i)) continue;
+      HubAccess &a = access.acc[i];
+      bool had = false, hasNew = false;
+      for (auto &id : a.ids) { had = had || (id[0] && !strncmp(id, old, 12)); hasNew = hasNew || (id[0] && !strncmp(id, neu, 12)); }
+      if (!had) continue;
+      for (auto &id : a.ids) if (id[0] && !strncmp(id, old, 12)) {
+        memset(id, 0, sizeof id);
+        if (!hasNew) { strncpy(id, neu, 12); hasNew = true; }
+      }
+      for (auto &x : access.grants) if (x.used && !memcmp(x.phone, keys[i].id, 8) && !mayUse(i, x.ctrl)) x.pend = GP_REVOKE;
+      changed = true;
+    }
+    if (changed) saved();
+  }
   void grantDrop(int g) { memset(&access.grants[g], 0, sizeof access.grants[g]); saved(); }
 };
 
@@ -360,16 +375,6 @@ inline std::string flatStr(const std::string &j, const char *key) {
   at += k.size();
   size_t end = j.find('"', at);
   return end == std::string::npos ? "" : j.substr(at, end - at);
-}
-inline bool hexId(const std::string &h, uint8_t out[8]) {
-  if (h.size() != 16) return false;
-  for (int i = 0; i < 16; i++) {
-    char c = h[i];
-    int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
-    if (v < 0) return false;
-    if (i % 2) out[i / 2] |= v; else out[i / 2] = (uint8_t)(v << 4);
-  }
-  return true;
 }
 // The jobs for one controller (or all, ctrl nullptr), sent now. Only to controllers heard from lately: a sleeping one
 // gets them when it next checks in (hub_care.h), so a person's change never waits on it.
@@ -407,7 +412,7 @@ inline std::string hubJoin(HubPeople &p, PeopleSeam &s, int slot, const std::str
   if (r == CR_NOT_IN) return joinRefused("the Tilt Hub is not let in there yet", "asleep");
   if (g < 0 && !room) return joinRefused("the Tilt Hub cannot keep another key", "full");
   if (g >= 0) {                                  // a second join there: its old key goes first
-    if (s.command(ctrl, "/api/revoke?cid=" + HubPeople::hexOf8(old)).empty()) return joinRefused("no answer", "asleep");
+    if (s.command(ctrl, "/api/revoke?cid=" + hexOf(old, 8)).empty()) return joinRefused("no answer", "asleep");
     s.lock();
     if (p.access.grants[g].used && !memcmp(p.access.grants[g].cid, old, 8)) p.grantDrop(g);
     s.unlock();
@@ -421,7 +426,7 @@ inline std::string hubJoin(HubPeople &p, PeopleSeam &s, int slot, const std::str
   }
   uint8_t cid[8];
   std::string cidHex = flatStr(ans, "cid");
-  if (!hexId(cidHex, cid)) return joinRefused("a bad answer", "asleep");
+  if (!unhex(cidHex, cid, 8)) return joinRefused("a bad answer", "asleep");
   std::string ok = s.command(ctrl, "/api/approve?cid=" + cidHex + "&ok=1" + (owner ? "&owner=1" : ""));
   bool in = ok.find("\"ok\":1") != std::string::npos, old_fw = ok.find("only the owner") != std::string::npos;
   s.lock();
@@ -463,13 +468,13 @@ inline PeopleAnswer peopleCommand(HubPeople &p, PeopleSeam &s, int slot, const s
   else if (path == "/api/resetpeople") res = p.apply(PO_RESET, slot);   // forget every phone (its controllers, their Home tiles and Apple Home stay)
   else if (path == "/api/have") {
     uint8_t cid[8];
-    res.err = hexId(queryValue(q, "cid"), cid) ? p.have(slot, queryValue(q, "id").c_str(), cid) : "bad id";
+    res.err = unhex(queryValue(q, "cid"), cid, 8) ? p.have(slot, queryValue(q, "id").c_str(), cid) : "bad id";
   } else if (path == "/api/approve" || path == "/api/revoke" || path == "/api/makeowner" || path == "/api/access") {
     uint8_t id[8];
     PeopleOp op = path == "/api/approve" ? (queryValue(q, "ok") == "1" ? PO_APPROVE : PO_DENY)
                 : path == "/api/makeowner" ? (queryValue(q, "on") == "1" ? PO_MAKEOWNER : PO_UNOWNER)
                 : path == "/api/access" ? PO_ACCESS : PO_REVOKE;
-    res = hexId(queryValue(q, "cid"), id) ? p.apply(op, slot, id, queryValue(q, "owner") == "1", roomsOf(q)) : PeopleResult{"bad id", ""};
+    res = unhex(queryValue(q, "cid"), id, 8) ? p.apply(op, slot, id, queryValue(q, "owner") == "1", roomsOf(q)) : PeopleResult{"bad id", ""};
     if (!res.err && op == PO_APPROVE) s.told("let into the hub", res.name);
   } else { s.unlock(); a.handled = false; return a; }
   s.unlock();

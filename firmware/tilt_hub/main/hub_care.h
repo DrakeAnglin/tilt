@@ -3,7 +3,6 @@
 // OpenThread and the Bluetooth scan are behind two small seams (ThreadChip, BleChip): the chip's calls are in
 // hub_chip_thread.h and hub_chip_ble.h, the tests' fakes in test/hub_board_test.cpp. Every decision is here.
 #pragma once
-#include <cctype>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -20,7 +19,6 @@
 #include <esp_app_desc.h>
 #include <esp_wifi.h>
 #include <lwip/sockets.h>
-#include <mdns.h>
 #include <nvs.h>
 #include <cJSON.h>
 #include "trial.h"                               // keep new firmware or go back: the same rule as the controller's
@@ -32,6 +30,7 @@
 #include "hub_ctrl.h"                            // ctrlCommand, askToJoin, sock
 static std::string hubIp();                      // hub_api.h
 static void announce(int c);                     // hub_api.h
+static void unannounce(int c);                   // hub_api.h
 
 // ---- the chip's side of Thread: calls only, no decisions (hub_chip_thread.h)
 struct ThreadChild { uint16_t rloc16; uint8_t ext[8]; uint32_t age, timeout; bool rxOn, restoring; int8_t avgRssi; uint8_t lqiIn; };
@@ -174,10 +173,7 @@ static uint32_t carePass() {
     if (!ctrls[c].used || !ctrls[c].addrOk) continue;
     if (!ctrls[c].announced && ctrls[c].seen && ms() - ctrls[c].seen < 1200000) announce(c);
     if (ctrls[c].announced && ms() - ctrls[c].seen > 1500000) {   // quiet for 25 minutes (on Wi-Fi again?): stop pointing the app here
-      std::string inst = ctrls[c].s.id;
-      for (auto &ch : inst) ch = toupper(ch);
-      mdns_service_remove_for_host((inst + " via Tilt Hub").c_str(), "_tilt", "_tcp", nullptr);
-      ctrls[c].announced = false;
+      unannounce(c);
       ESP_LOGI(TAG, "%s quiet: no longer announced", ctrls[c].s.id);
     }
     if (ctrls[c].s.keyState == KEY_IN && ctrls[c].cv && ctrls[c].cv != backupCv(ctrls[c].s.id)) takeBackup(c);

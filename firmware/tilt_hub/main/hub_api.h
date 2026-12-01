@@ -31,7 +31,7 @@
 #include "hub_matter.h"                          // matterChip, homesJson, homeShow, homeCodeJson, shareCodeJson
 #include "hub_ctrl.h"                            // ask
 #include "hub_care.h"                            // threadChip, newOnes, backupSlot, BackupMeta
-#include "hub_update.h"                          // hUpload, hHubUpdate, uploadUntil, hubUpdUntil
+#include "hub_update.h"                          // hUpload, hHubUpdate, hubUpdUntil
 #include "hub_status.h"                          // lightTestUntil, rgbSet
 // ---- the app: http://<hub>/c/<id>/x...  (the same requests as to a controller on Wi-Fi)
 static std::string hubIp() {
@@ -55,6 +55,13 @@ static void announce(int c) {
   if (e != ESP_OK) e = mdns_service_add_for_host(inst.c_str(), "_tilt", "_tcp", nullptr, 80, txt, 5);
   k.announced = e == ESP_OK;
   ESP_LOGI(TAG, "announced %s as %s: %s", inst.c_str(), host.c_str(), esp_err_to_name(e));
+}
+// Stop pointing the app at controller c through the hub: its "<ID> via Tilt Hub" record goes.
+static void unannounce(int c) {
+  std::string inst = ctrls[c].s.id;
+  for (auto &ch : inst) ch = toupper(ch);
+  mdns_service_remove_for_host((inst + " via Tilt Hub").c_str(), "_tilt", "_tcp", nullptr);
+  ctrls[c].announced = false;
 }
 static const char *reason(int st) { return statusLine(st); }   // tilt_link.h: one table for the link and the app
 static esp_err_t hRelay(httpd_req_t *r) {
@@ -183,21 +190,28 @@ static std::string backupJson(const char *id) {
   return "{\"ok\":1,\"d\":\"" + hexOf(blob, n) + "\"}";
 }
 // A new controller takes the place of an old one: its Apple Home tiles move over (Home keeps the same blinds, rooms
-// and automations). Only for a controller the hub met in the last 15 minutes.
-// Matter's lock first, then stateMx: the order the Matter thread takes them in (applyStatus).
+// and automations), and so does its place in each person's Hub access (hub_people.h ctrlReplaced: a Guest that had
+// the old one ticked has the new one). Only for a controller the hub met in the last 15 minutes, and not while the
+// hub updates either one (the update task would go on in an emptied place). The old one's place is emptied: nothing
+// of it is left. Matter's lock first, then stateMx, then keyMx: the order the Matter thread takes the first two in
+// (applyStatus), and keyMx inside stateMx as infoJson takes it.
 static std::string replaceJson(const char *o, const char *n2) {
   if (matterUp) matterChip().lock();             // the new controller's own tiles go (Matter not running: none made)
   xSemaphoreTake(stateMx, portMAX_DELAY);
   int a = findCtrl(o), b = findCtrl(n2);
-  const char *why = a < 0 || b < 0 || a == b ? "unknown controller" : !ctrls[b].firstSeen || ms() - ctrls[b].firstSeen > 900000 ? "only just after setup" : nullptr;
+  const char *why = a < 0 || b < 0 || a == b ? "unknown controller" : !ctrls[b].firstSeen || ms() - ctrls[b].firstSeen > 900000 ? "only just after setup"
+                    : otaFor == a || otaFor == b ? "the hub is updating a controller" : nullptr;
   if (!why) {
     for (int p = 0; p < PORTS; p++) {
       if (ctrls[b].s.ep[p] && matterUp) matterChip().tileDrop(ctrls[b].s.ep[p]);
       ctrls[b].s.ep[p] = ctrls[a].s.ep[p]; ctrls[b].tileLift[p] = ctrls[b].tileOp[p] = -1; ctrls[b].tileLabel[p][0] = 0;
     }
     ctrls[b].s.sep = ctrls[a].s.sep;
-    memset(&ctrls[a].s, 0, sizeof ctrls[a].s);
-    ctrls[a].used = false; ctrls[a].addrOk = false;
+    unannounce(a);
+    xSemaphoreTake(keyMx, portMAX_DELAY);        // under stateMx: no /api/info sees the old place gone and access not moved
+    people.ctrlReplaced(o, n2);
+    xSemaphoreGive(keyMx);
+    cleanPlace(a);
     saveCtrls();
     ESP_LOGI(TAG, "%s replaces %s (Home tiles moved)", n2, o);
   }
@@ -260,7 +274,7 @@ static std::string hubCommand(int slot, const std::string &cmd) {
   if (path == "/api/upload") {                   // allow one firmware upload for this controller, for 5 minutes
     xSemaphoreTake(stateMx, portMAX_DELAY);
     int c = findCtrl(qv(q, "id").c_str());
-    if (c >= 0) uploadUntil[c] = (ms() + 300000) | 1;
+    if (c >= 0) ctrls[c].uploadUntil = (ms() + 300000) | 1;
     xSemaphoreGive(stateMx);
     return c >= 0 ? "{\"ok\":1}" : "{\"ok\":0,\"err\":\"no such controller\"}";
   }

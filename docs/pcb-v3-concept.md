@@ -76,11 +76,15 @@ board, as on v2.2.
   - **Above 8.3 V at the jack:** off. Nothing reaches the chip.
   A TL431 watches the chip's side (5.9 V), a second TL431 the jack's side (8.3 V); either one turns the transistor
   off through a 2N3906. The transistor's gate moves slowly (a 1 µF capacitor), so it starts off and comes on over
-  about a tenth of a second, and the 5.9 V is steady. v3 has no zener clamp and no series diodes.
-- **A wrong charger does no harm.** 9, 12 or 24 V: the transistor stays off, with under 0.1 W of heat. A plug wired
+  about a tenth of a second. A 220 µF capacitor at the chip's input keeps the 5.9 V steady when the chip takes
+  almost nothing (cell full, panel in the sun); without it the simulation shows the input swinging between 3 and
+  6 V in that state. v3 has no zener clamp and no series diodes.
+- **A wrong charger does no harm.** 9, 12 or 24 V: the transistor stays off. At 24 V one resistor (R7, 2.2 kΩ) takes 0.21 W, so it is a 0.6 W part,
+  not a ¼ W one. A plug wired
   backwards (center negative) is blocked by the AO4805's other transistor: no current at 5, 12 or 24 V.
   **One gap:** a charger of 6.5 to 8.3 V does charge, and the transistor then takes the difference as heat: 0.3 W
-  at 6.5 V, 0.8 W at 7.5 V, 1.1 W at 8 V. That is inside its rating, but warm. The cut-off cannot be lower: a cold
+  at 6.5 V, 0.8 W at 7.5 V, 1.1 W at 8 V. In a closed box that is at the edge of what the part stands for hours
+  (its 2 W figure is for ten seconds), so the rule is: **do not use a 6 to 9 V adapter.** The cut-off cannot be lower: a cold
   panel with no load reaches 7.9 V and must not be shut out.
 - **The amps on a charger's label do not matter.** The board takes about 0.55 A. A weaker charger charges slower:
   the chip backs off when its input sags to 4.3 V.
@@ -89,7 +93,8 @@ board, as on v2.2.
 - **Simulated, not yet built.** `hardware/pcb/sim_v3_input.py` runs this circuit in the ngspice that ships with
   KiCad: 20 cases (a 5 V charger at 4.75, 5.00 and 5.25 V; one to six panels, warm and cold; weak and dim light;
   6.5, 7.5, 8, 9, 12 and 24 V; a backwards plug at 5, 12 and 24 V), each at three corners of the parts'
-  tolerances. **All 60 runs meet their requirement**, and in every one the chip's input is steady (no swing).
+  tolerances. **All 60 runs meet their requirement**, and so do 14 more cases with the chip idle or tapering (168 runs): in
+  every one the chip's input is steady (no swing).
   The first version of this circuit (a switch across three diodes) failed two of them, which is why it changed:
   a 9 V charger charged with 1.5 W of heat, and six panels gave less than four.
   The chips are modeled from their datasheet numbers, not from makers' SPICE models, so this proves the circuit's
@@ -161,13 +166,14 @@ lies on v2.2, between a fixed contact (+) and a spring contact (−) soldered to
   terminal and holds them on; with a backwards cell it lets go and they are off. Because the cell's side decides,
   a charger plugged in at the same time cannot turn them on.
   Simulated (`hardware/pcb/sim_v3_rest.py`), at the transistors' tolerance corners:
-  - backwards cell: the battery line moves to −0.18 V with 0.9 mA flowing (the chips are rated −0.3 V);
-  - backwards cell with a charger in, or pushed in while a charger is in: the line stays at 0 V, 1.8 mA;
+  - backwards cell: the battery line moves to −0.04 V with 0.1 mA flowing (the chips are rated −0.3 V);
+  - backwards cell with a charger in, or pushed in while a charger is in: the line stays at 0 V, 0.2 mA;
   - right way round: the guard costs 0.03 to 0.08 V at 2 to 3 A, down to a 3.0 V cell;
-  - a cell whose own protection has opened: a 4.7 kΩ resistor past the transistors lets the charger wake it, and
+  - a cell whose own protection has opened: a 47 kΩ resistor past the transistors lets the charger wake it, and
     the guard then comes on and it charges at 540 mA.
-  The guard adds 7 µA to the idle drain. A 1N5819 across the battery line catches the 1 mA that the wake resistor
-  passes from a backwards cell. The first design (a diode across the line, leaning on the cell's own protection)
+  The guard adds 7 µA to the idle drain. A small BAT43 diode across the battery line catches the 0.1 mA that the wake
+  resistor passes from a backwards cell. (It was a 1N5819 with 4.7 kΩ: that diode leaks about 10 µA from the cell
+  all the time, and several times more in a hot window.) The first design (a diode across the line, leaning on the cell's own protection)
   let the line go to −1.3 V at 29 A in the same simulation, which is why it changed
   ([#327](https://github.com/DrakeAnglin/tilt/issues/327)).
 - A thin printed gate in front of the + contact, which a button top passes and a flat end does not, may still be
@@ -205,6 +211,12 @@ joined to the board by a 19 mm neck with a printed **cut line**.
   The copper stays 0.5 mm back from the cut line.
 - **For two blinds:** keep the section, fit one port's parts. Same box as three.
 - **A factory-built board** can be ordered in either outline: with the section, or without it.
+- **The board can tell whether the section is there.** The enable pins of ports 2 and 3 (GPIO5 and GPIO1) each run
+  across the neck to a 100 kΩ pull-up on the section. With the pin's own pull-down switched on, the pin reads about
+  1 V if its port is there and 0 V if the section is sawn off (or that port's parts are left out). So the firmware
+  knows how many ports the board has, port by port, and the hub and the app need never offer more blinds than
+  that. It is a hard-wired marker with no added part and no extra pin. The one spare pin (GPIO15) is not used for
+  it: it also drives a light on the ESP board, which would blur the reading. Not built or tested yet.
 ### 8. No power monitor chip; three sense lines instead
 | Signal | Pin | Tells the firmware |
 |---|---|---|
@@ -233,7 +245,7 @@ The panels are what keeps a blind running, and most windows do not put them in d
 
 | Light at the panels | One panel gives | Into the cell per day: 1 panel | 2 | 4 | 6 |
 |---|---|---|---|---|---|
-| Direct sun through the glass, 2 hours | 13 to 100 mA | 24 to 198 mAh | 50 to 398 | 100 to 798 | 155 to 1080 |
+| Direct sun through the glass, 2 hours | 13 to 100 mA | 24 to 198 mAh | 50 to 398 | 100 to 798 | 155 to about 600 (the chip slows itself when it is hot) |
 | Bright window, no direct sun, 8 hours | 6 to 13 mA | 38 to 94 | 86 to 198 | 182 to 406 | 278 to 614 |
 | North window, clear day, 8 hours | 0.3 to 5 mA | 0 to 30 | 0 to 70 | 0 to 150 | 5 to 230 |
 | Overcast, at the window, 8 hours | 1 to 2 mA at most | 0 to 6 | 6 to 22 | 22 to 54 | 38 to 86 |
@@ -248,7 +260,7 @@ a panel's current is taken as following the light. Six panels in direct sun are 
   1.2 mA off the total for all panels, multiply by the hours of that light, and compare with the 15 to 22 mAh.
 - **The panel must also hold 4.4 V.** A 6 V panel (12 cells) does down to roughly 1 to 2 % of full sun. Below
   that it gives nothing, whatever its current. This is an estimate from published cell data, not measured.
-- **What the board does to keep the power coming:** it takes only 0.2 mA for itself; a 100 kΩ resistor lets the
+- **What the board does to keep the power coming:** it takes only 0.2 mA for itself, and its charge light 0.06 mA; a 100 kΩ resistor lets the
   chip's input fall to zero in the dark, which resets the chip's safety timer every night (in weak light the timer
   runs for 20 hours); in weak light the cell is held near 4.1 V, not 4.2 V, because the chip calls the charge done
   under 54 mA.
@@ -259,6 +271,55 @@ a panel's current is taken as following the light. Six panels in direct sun are 
 ### 10. No capacitor for the tilter on this board
 A capacitor only helps a motor driver if it sits next to the driver, and the driver is at the other end of the cord.
 The controller carries the reservoir for motor starts: the 470 µF on battery +.
+
+### 11. Test holes, spare holes, one light
+- **Five test holes in a row:** ground, the battery line, 3.3 V, the charger chip's input, the jack. They are
+  reached from the floor side with the tray off. A meter's probes fit them, and so do the spring pins of a test
+  jig, if boards are ever made in numbers.
+- **Both rows of holes are the same kind as the ESP's:** 2.54 mm apart, 1.0 mm holes, left empty. Each has the
+  room on the board and under the roof for whatever is wanted later: a socket strip like the ESP's, a pin header,
+  a JST XH header (4-pin or 5-pin, its plug included), or just a wire soldered through. The ports are tested through their own jacks.
+  To measure what the board draws from the cell, put the meter in the lead of a cell with a plug.
+- **Four spare holes:** 3.3 V, ground and the ESP's two unused pins (GPIO15 and GPIO9). Two pins are enough for
+  an I2C part (a light or temperature sensor, say). GPIO9 is the ESP's BOOT pin: whatever is added must leave it
+  high at start-up, which I2C's pull-ups do. GPIO15 also drives a light on the ESP board.
+- **No surge diode at the jack.** One was drawn (P6KE27CA) and taken out again. The outside review showed it
+  would not hold a real surge under the input transistor's 30 V, and the only free place for it was far from the
+  jack, where it does little. Surges from the mains are the charger's job: it is an isolated supply. The input
+  stands 24 V either way round as simulated. The port lines have a capacitor and a resistor each against static.
+- **The ESP reads the charge line through its own 1 MΩ pull-up** (R54). With the light alone, the pin would sit
+  at about 1.9 V when the chip is not charging, which the ESP does not read as high.
+- **One light, the charge light,** on while the chip is charging. Its resistor is 22 kΩ (60 µA), not 1 kΩ: at
+  1.3 mA it would have used up a weak panel's whole charge. A second light for "power is there" is left out for
+  the same reason: with one panel in a dim window it would take most of what the panel gives. The app shows the
+  battery level and whether it is charging.
+- **No clock crystal.** A 32 kHz crystal needs the two ESP pins that the jack's sense line and port 3 use, and the
+  SuperMini has no place for one. The time for schedules comes from the hub. A clock chip would need two pins and
+  only the two spare ones are left. To look at again if a later board carries the bare ESP chip.
+
+### 12. Outside review, 2026-11-30
+The charge light's 1 kΩ resistor had passed every check, because no check looked at it. So an outside reviewer
+went through the whole parts list against the datasheets and the simulations. What it found, and what was done:
+
+| Found | Done |
+|---|---|
+| The 5.9 V hold swings when the chip takes almost nothing (cell full, panel in sun). Never simulated | 220 µF at the chip's input; 14 idle cases added to the simulation, all steady |
+| The ESP cannot read the charge line: 1.9 V is not a high | 1 MΩ pull-up R54 |
+| R7 takes 0.21 W at 24 V, on a ¼ W part; the simulation's heat sum used an old value | 0.6 W part; sum corrected |
+| The 1N5819 across the battery line leaks 10 µA and more, all the time | BAT43 and a 47 kΩ wake resistor; simulated again |
+| A 6.5 to 8.3 V adapter heats the input transistor to the edge of its rating | the rule is now: do not use one |
+| The surge diode does not clamp under 30 V in a real surge, and has no place by the jack | taken out |
+| Flashing by USB with no cell feeds back through the regulator | flash the ESP off its sockets |
+
+Still open, and written into the bench tests: the charger chip throttles itself when hot, so five or six panels
+in sun, or a 5 V charger on an empty cell, charge slower than 540 mA (about 280 mA at worst); a cold panel with
+no load can reach the 8.3 V cut-off and stay shut out until the light falls; the TL431's leg order must be
+checked with a meter on a real part before soldering (turn it round if it is the other way); the simulations'
+transistor models are built from datasheet numbers.
+
+**So that this cannot happen quietly again:** `hardware/pcb/proof_v3.py` names, for every part on the board,
+how it was checked. A test fails when a part is added without a check, when a simulation's value differs from
+the parts list, or when the idle currents (added up from the parts list) pass their limits.
 
 ## The circuit
 
@@ -280,9 +341,13 @@ RJ12 (unchanged): 1 battery +, 2 IN1, 3 GND, 4 angle, 5 EN, 6 IN2
 - **Everything runs straight from the cell**, as today: motors through their fuses, the ESP through the regulator.
 - **Reset button:** it holds the 3.3 V regulator off. Hold it for 2 seconds. It sits behind the end wall and is
   pressed with a pin or a paper clip through a small hole, so it cannot be pressed by accident.
-- **Idle cost of the board itself:** about 15 to 50 µA (charger 1, regulator 2, cell divider 2, the 470 µF's
-  leakage, and each plugged-in tilter's sleeping driver at about 2 µA). The SuperMini comes on top.
-- **The board has no USB of its own.** Flashing by cable still means the ESP's own USB, with the floor tray off and the board out of the housing.
+- **Idle cost of the board itself:** about 15 µA, added up part by part from the parts list by
+  `hardware/pcb/proof_v3.py` (cell guard 7, 470 µF's leakage 3, regulator 2, cell divider 2, charger 1), plus
+  about 2 µA for each plugged-in tilter's sleeping driver. A test fails if it passes 20 µA. The SuperMini comes
+  on top.
+- **The board has no USB of its own.** Flashing by cable means the ESP's own USB. **Pull the ESP off its sockets
+  to flash it**, or have a cell connected: USB power on a board with no cell would feed back through the 3.3 V
+  regulator, which its datasheet does not allow.
 
 ### Pins
 The port pins do not move.
@@ -309,7 +374,9 @@ Numbers are from the datasheet named, read 2026-11-27. "Stock" parts are already
 | Cell contact − | Keystone **590** (leaf) | same pages | leaf reaches 4.1 mm; spacing = cell + 2.3 mm; middle leg clipped. Force and resistance are not published: measured on samples |
 | Cell fuse | Bourns **MF-RG400** (radial) | [mfrg.pdf](https://www.bourns.com/docs/Product-Datasheets/mfrg.pdf) | holds 4 A (2.8 A at 60 °C), 16 V; 21 to 60 mΩ (60 after a trip; the aim was 50); 9.9 × 3.0 × 12.8 mm. The 3 A one (MF-RG300) is up to 98 mΩ, which would cost the 3.3 V line too much at a low cell |
 | Cell guard ×3 | Alpha & Omega **AO3401A** (SOT-23), with a **2N3904** | [AO3401A](https://www.aosmd.com/pdfs/datasheet/AO3401A.pdf) | 85 mΩ at 2.5 V drive each; threshold 0.5 to 1.3 V, so fully on down to a 3.0 V cell |
-| Battery line clamp | **1N5819** | stock | carries 1 mA at most here |
+| Battery line clamp | **BAT43** (DO-35) | to buy | carries 0.1 mA at most here; chosen for its low leak (under 1 µA at room temperature) |
+| Charger input capacitor | **220 µF, 16 V**, 6.3 mm across or less | kit | keeps the 5.9 V hold steady with the chip idle |
+| Drive resistor R7 | **2.2 kΩ, 0.6 W** (Vishay MRS25 or like it) | to buy | same size as a ¼ W part; 0.21 W with 24 V in the jack |
 | Input switches | Alpha & Omega **AO4805** (SOIC-8, two P-channel FETs) | [AO4805](https://www.aosmd.com/res/data_sheets/AO4805.pdf) | 30 V; gate ±25 V; 29 mΩ at 4.5 V drive (the sheet does not say whether that is typical or the most) |
 | Input regulator and cut-off ×2 | TI **TL431BILP** (TO-92, 0.5 %) | [tl431.pdf](https://www.ti.com/lit/ds/symlink/tl431.pdf) | one holds 5.91 V with 41.2 k / 30.1 k (1 %), one cuts off at 8.28 V with 69.8 k / 30.1 k |
 | Its transistor | **2N3906** (TO-92) | [onsemi](https://www.onsemi.com/pdf/datasheet/2n3906-d.pdf) | any small PNP |
@@ -322,7 +389,7 @@ Numbers are from the datasheet named, read 2026-11-27. "Stock" parts are already
 | RJ12 jack | Amphenol **87180-066LF** | stock | as v2.2 |
 | Port fuse ×3 | Bourns **MF-R110** (radial) | [mfr.pdf](https://www.bourns.com/docs/Product-Datasheets/mfr.pdf) | holds 1.1 A (0.75 A at 60 °C), 30 V; 0.27 Ω at most after a trip; 8.9 × 3.0 × 14.0 mm |
 | 6.8 Ω resistor ×3 | Vishay **PR02** 2 W, copper leads | [pr010203.pdf](https://www.vishay.com/docs/28729/pr010203.pdf) | body 3.9 × 10 mm; 2 W only with copper leads |
-| Diodes, 470 µF, JST-XH header, sockets | 1N5819 and the rest | stock | as v2.2 |
+| 470 µF, JST-XH header, sockets | | stock | as v2.2 |
 | Resistors, capacitors, lights | from the kits | | |
 
 To buy new for v3: the charger, regulator, three transistors, the input's AO4805, two TL431s and 2N3906, three more AO3401A and a 2N3904 for the cell guard, cell contacts, the two
@@ -438,7 +505,7 @@ It is not a print file yet.
 | Check, both lengths | Result |
 |---|---|
 | Box | 137.8 mm (3 ports) or 104.1 mm (1 port) × 51.8 × 23.0 mm, on 2 mm pads. v2.2 is 157.4 mm long |
-| Every part has a place | 89 small parts (61 for one port) plus the connectors: none off the board, none overlapping, none too tall for the room above it |
+| Every part has a place | 93 small parts and places (65 for one port) plus the connectors: none off the board, none overlapping, none too tall for the room above it |
 | Parts against each other, the floor tray and the housing | no collisions (129 bodies; 97 for one port) |
 | Nothing outside the box's outside shape | none |
 | Rod groove | the square rod's corners clear it by 1.8 mm with the box on its pads |
@@ -470,7 +537,8 @@ rev 5's study; this box has not had one yet.
 4. A printed box and a printed dummy board, tried in a real headrail.
 5. An outside review of the schematic, the board and the fit, as was done for this design (three rounds, by a
    reviewer with no part in writing it, until both sides agreed). Changes agreed there go in.
-6. Firmware: EN low = on, the new sense pins, a v3 line in the pin table.
+6. Firmware: EN low = on, the new sense pins, a v3 line in the pin table, and the port count read from the
+   section's markers at start-up (reported to the hub and the app).
 7. Then the order.
 
 ## First-board checks

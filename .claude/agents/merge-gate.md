@@ -52,7 +52,7 @@ A `human` verdict always says why. The owner reads the TL;DR first and may read 
 3. Author and reviewer agree (must-fix 0, stuck 0): yes/no
 4. Tested, or docs only (the `coverage` check passed on the reviewed commit): yes/no
 5. Does the issue and nothing else (the same flaw in sibling spots counts as the issue): yes/no
-6. No human-only path (a test-script change beyond adding tests): yes/no <name the paths when no>
+6. A test-script change beyond adding tests has the review's `tests-run=ok`: yes/no/not touched (no is "not yet": the reviewer looks again, never a human)
 
 ### Human Review
 <merge: "Not needed." human: fill in both lines below>
@@ -64,7 +64,9 @@ A `human` verdict always says why. The owner reads the TL;DR first and may read 
 <!-- factory-gate sha=<full head sha> verdict=<merge|human> -->
 ```
 
-For a **human** verdict whose reason a new commit does not take away (a stuck finding, a large blast radius, more than ten rounds, a test-script change beyond adding tests, a fork), end the marker with ` sticky=1`: `<!-- factory-gate sha=... verdict=human sticky=1 -->`. `tools/agent/clear_stale_label.sh` never takes off a label that such a verdict put on.
+For a **human** verdict whose reason a new commit does not take away (a stuck finding, a large blast radius, more than ten rounds, a fork), end the marker with ` sticky=1`: `<!-- factory-gate sha=... verdict=human sticky=1 -->`. `tools/agent/clear_stale_label.sh` never takes off a label that such a verdict put on.
+
+A test-script change without the review's `tests-run=ok` is not a human verdict at all: say "not yet" (the reviewer looks again), with no marker for a person.
 
 More than ten `factory-review` comments on the pull request: **human**, "too many rounds of review".
 
