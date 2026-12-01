@@ -47,12 +47,13 @@ extension XCUIApplication {
         }
         e.tap()
     }
-    /// Tap it until `next` shows: a lost tap is tried again while it is still on screen, 3 tries.
-    func tap(_ e: XCUIElement, _ what: String, shows next: XCUIElement, timeout: TimeInterval = 10) {
+    /// Tap it until `next` shows: a lost tap is tried again while it is still on screen, 3 tries. 30 s a try: a tap
+    /// that is only slow must show before a second one goes (a back button tapped twice goes back two pages).
+    func tap(_ e: XCUIElement, _ what: String, shows next: XCUIElement, timeout: TimeInterval = 30) {
         tap(e, what, until: { next.exists }, timeout: timeout, else: "nothing new after: \(what)")
     }
     /// Tap it until `gone` is gone. A second tap only while `e` is still on screen, so it never does a thing twice.
-    func tap(_ e: XCUIElement, _ what: String, closes gone: XCUIElement, timeout: TimeInterval = 10) {
+    func tap(_ e: XCUIElement, _ what: String, closes gone: XCUIElement, timeout: TimeInterval = 30) {
         tap(e, what, until: { !gone.exists }, timeout: timeout, else: "still open after: \(what)")
     }
     private func tap(_ e: XCUIElement, _ what: String, until took: @escaping () -> Bool, timeout: TimeInterval, else failure: String) {
@@ -82,22 +83,28 @@ extension XCUIApplication {
 
     /// Flip a switch (its own knob: a tap on the row's label does not flip it), and once more if the tap was lost.
     /// It looks before every tap: on a slow CI runner a tap can show after the wait, and a second tap would flip the
-    /// switch back (#339). Then it checks that the switch stays flipped for a second, so a late tap fails here, by name.
+    /// switch back (#339). Then it checks that the switch stays flipped for a second; one that went back (a late tap on
+    /// a slow runner, seen on CI in #336's pull request) is looked at and flipped again, 3 tries in all.
     func flip(_ name: String) {
         let knob = switches[name].firstMatch.switches.firstMatch
         wait(knob, "the \(name) switch")
         let before = knob.value as? String
-        let flipped = NSPredicate { _, _ in (knob.value as? String) != before }
-        for _ in 0..<3 where (knob.value as? String) == before {
-            tap(knob, "the \(name) switch")
-            // 10 s a try: 5 s was short on a runner three times slower than a Mac.
-            if XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: flipped, object: nil)], timeout: 10) == .completed { break }
+        var wentBack = false
+        for n in 0..<3 {
+            if (knob.value as? String) == before {
+                if n > 0 { again("the \(name) switch") }
+                tap(knob, "the \(name) switch")
+                // 30 s a try: a tap that is only slow must show before the next one goes, or the two undo each
+                // other (10 s was short on CI: "does not stay flipped" in #336's pull request).
+                if !soon(30, { (knob.value as? String) != before }) { continue }
+            }
+            // Stays flipped: it does not go back within a second (a look every 0.2 s).
+            let end = Date().addingTimeInterval(1)
+            while Date() < end && (knob.value as? String) != before { Thread.sleep(forTimeInterval: 0.2) }
+            if (knob.value as? String) != before { return }
+            wentBack = true
         }
-        let end = Date().addingTimeInterval(1)
-        repeat {
-            if (knob.value as? String) == before { return XCTFail("the \(name) switch does not stay flipped: it reads \(knob.value ?? "nothing")") }
-            Thread.sleep(forTimeInterval: 0.2)
-        } while Date() < end
+        XCTFail("the \(name) switch \(wentBack ? "does not stay flipped" : "never flipped"): it reads \(knob.value ?? "nothing")")
     }
     /// Pick a choice in a menu, then wait for the menu to close: a tap on a closing menu is lost (#339). A wait, not a
     /// sleep: a sleep is too long on a Mac and too short on some runner.
