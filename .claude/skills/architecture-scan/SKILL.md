@@ -61,3 +61,7 @@ Not filed: <candidate>: <why, one line> (scout or skeptic)
 Read the last ten log comments by `DrakeAnglin` (`gh issue view 133 --comments`) at the start of step 1 and pass them to the scout: a candidate rejected before comes back only with new evidence.
 
 No push notification. Say in one line what was filed, or "Nothing filed".
+
+## Hands-off
+
+Nobody answers questions during a run. Never ask the owner anything, in chat or in the end-of-turn box; the last message is a short report. A model limit (rate limit, overload) on `fable`: run the same agent on `opus`, then `sonnet`, and say so in the log comment.

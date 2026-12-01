@@ -51,8 +51,8 @@ NO=""      # not allowed: a human decides
 WAIT=""    # not yet: try again later
 no() { NO="$NO
 - $1"; }
-# A reason that a new commit does not take away (a stuck finding, a large blast radius, ten rounds, a test-script
-# change, a fork). Its comment says sticky=1, and tools/agent/clear_stale_label.sh never takes such a label off.
+# A reason that a new commit does not take away (a stuck finding, a large blast radius, ten rounds,
+# a fork). Its comment says sticky=1, and tools/agent/clear_stale_label.sh never takes such a label off.
 STICKY=""
 sticky() { STICKY=1; no "$1"; }
 wait_for() { WAIT="$WAIT
@@ -81,15 +81,15 @@ FILES=$(printf '%s\n' "$FILE_JSON" | jq -r '.f, (select(.p != "") | .p)')
 [ -n "$FILES" ] || no "could not list the changed files"
 # Who may merge is the review's call, not a list of files: a tested change that the author and an
 # independent reviewer agree on, with a small or medium blast radius, merges, whatever it touches.
-# That includes these rules themselves. Only a change to how the tests run goes to the owner,
-# because it could hide a failure.
-# The test scripts: adding a test to the run is fine; changing how the tests run is not.
-# only_adds_tests.awk says which: removed lines are only comments, and no added line can hide a failure.
+# That includes these rules themselves.
+# The test scripts: adding a test to the run merges like anything else. A change to how the tests run
+# merges once the review says tests-run=ok: the reviewer read it and nothing was dropped or weakened.
+# only_adds_tests.awk says which kind a change is.
 AWK="$(dirname "$0")/only_adds_tests.awk"
+RUNNER_CHANGED=""
 for F in $(printf '%s\n' "$FILES" | grep -E '^tools/(firmware_tests|app_tests)\.sh$' | sort -u || true); do
   PATCH=$(gh api "repos/{owner}/{repo}/pulls/$PR/files" --paginate --jq ".[] | select(.filename == \"$F\" and .status == \"modified\") | .patch // \"\"")
-  printf '%s\n' "$PATCH" | awk -f "$AWK" ||
-    sticky "How the tests run changed, not only which tests run. Confirm: no test was dropped or weakened. Files: $F"
+  printf '%s\n' "$PATCH" | awk -f "$AWK" || RUNNER_CHANGED="$RUNNER_CHANGED $F"
 done
 
 # CI: the 'ci' and 'coverage' checks must have passed, and nothing may be failing or still running.
@@ -136,6 +136,9 @@ else
     *) sticky "The author and the reviewer cannot agree on $(field "$REVIEW" stuck) finding(s). Confirm: read both sides in the last review and the author's answer, and say which way to go." ;;
   esac
   [ "$(field "$REVIEW" must-fix)" = 0 ] || wait_for "the review has must-fix findings: fix them, or answer them on the pull request"
+  # How the tests run changed: the reviewer read it and found nothing dropped or weakened (tests-run=ok).
+  [ -z "$RUNNER_CHANGED" ] || [ "$(field "$REVIEW" tests-run)" = ok ] ||
+    wait_for "how the tests run changed ($RUNNER_CHANGED ): the review must check that no test was dropped or weakened and say tests-run=ok (run pr-reviewer again)"
 fi
 if [ -z "$GATE" ]; then wait_for "no gate verdict yet (run the merge-gate agent)"
 elif [ "$(field "$GATE" sha)" != "$SHA" ]; then wait_for "the gate verdict is for an older commit (run merge-gate again)"
