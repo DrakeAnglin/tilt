@@ -31,8 +31,8 @@
 #include "hub_matter.h"                          // matterChip, homesJson, homeShow, homeCodeJson, shareCodeJson
 #include "hub_ctrl.h"                            // ask
 #include "hub_care.h"                            // threadChip, newOnes, backupSlot, BackupMeta
-#include "hub_update.h"                          // hUpload, hHubUpdate, hubUpdUntil
-#include "hub_status.h"                          // lightTestUntil, rgbSet
+#include "hub_update.h"                          // hUpload, hHubUpdate, hubUpdate
+#include "hub_status.h"                          // lightTest, rgbSet
 // ---- the app: http://<hub>/c/<id>/x...  (the same requests as to a controller on Wi-Fi)
 static std::string hubIp() {
   esp_netif_ip_info_t info = {};
@@ -199,7 +199,7 @@ static std::string replaceJson(const char *o, const char *n2) {
   if (matterUp) matterChip().lock();             // the new controller's own tiles go (Matter not running: none made)
   xSemaphoreTake(stateMx, portMAX_DELAY);
   int a = findCtrl(o), b = findCtrl(n2);
-  const char *why = a < 0 || b < 0 || a == b ? "unknown controller" : !ctrls[b].firstSeen || ms() - ctrls[b].firstSeen > 900000 ? "only just after setup"
+  const char *why = a < 0 || b < 0 || a == b ? "unknown controller" : !ctrls[b].justMet.open(uptimeMs()) ? "only just after setup"
                     : otaFor == a || otaFor == b ? "the hub is updating a controller" : nullptr;
   if (!why) {
     for (int p = 0; p < PORTS; p++) {
@@ -247,7 +247,7 @@ static std::string hubCommand(int slot, const std::string &cmd) {
     }
   }
   if (path == "/api/light") {                    // test: which light is which on this board (lights.h). For a minute.
-    lightTestUntil = (ms() + 60000) | 1;
+    lightTest.openFor(uptimeMs(), 60000);
     std::string l = qv(q, "l");
     if (l == "15") { gpio_set_level(GPIO_NUM_15, qv(q, "v") == "1" ? 1 : 0); return "{\"ok\":1}"; }
     if (l == "8") { rgbSet(atoi(qv(q, "r").c_str()), atoi(qv(q, "g").c_str()), atoi(qv(q, "b").c_str())); return "{\"ok\":1}"; }
@@ -270,11 +270,11 @@ static std::string hubCommand(int slot, const std::string &cmd) {
     return j + "}}";
   }
   if (path == "/api/testalert") { alertRaise(htopic, "test", 9, "Tilt Hub"); return "{\"ok\":1}"; }   // a push to the hub's owners, to try the path
-  if (path == "/api/hubupdate") { hubUpdUntil = (ms() + 300000) | 1; return "{\"ok\":1}"; }   // one hub update, 5 minutes
+  if (path == "/api/hubupdate") { hubUpdate.openFor(uptimeMs(), 300000); return "{\"ok\":1}"; }   // one hub update, 5 minutes
   if (path == "/api/upload") {                   // allow one firmware upload for this controller, for 5 minutes
     xSemaphoreTake(stateMx, portMAX_DELAY);
     int c = findCtrl(qv(q, "id").c_str());
-    if (c >= 0) ctrls[c].uploadUntil = (ms() + 300000) | 1;
+    if (c >= 0) ctrls[c].upload.openFor(uptimeMs(), 300000);
     xSemaphoreGive(stateMx);
     return c >= 0 ? "{\"ok\":1}" : "{\"ok\":0,\"err\":\"no such controller\"}";
   }

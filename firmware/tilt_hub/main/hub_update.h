@@ -24,6 +24,7 @@
 #include "hub_pair.h"                            // cleanName
 #include "hub_alerts.h"                          // alertUpdateFailed
 #include "hub_ctrl.h"                            // ask, ctrlCommand, linkOf, links, sock
+#include "deadline.h"                            // Deadline: the allowances (blinds_matter/main)
 // ---- a controller's firmware through the hub: the app uploads the signed file here (fast, Wi-Fi), the hub keeps it
 // in its staging area and feeds it to the controller over Thread (protocol: blinds_matter/main/hub_link.h).
 // The hub's spare firmware slot: a controller's file is kept here while it is sent, and the hub's own next firmware
@@ -105,19 +106,20 @@ static const char *stageCheck(const Ctrl &k) {
 // /api/hubupdate). The signed file goes into the spare slot; the hub checks the signature and that it is not older,
 // then starts it on trial. Kept once Wi-Fi and Apple Home have worked for a minute; otherwise it goes back by itself.
 // With no firmware to go back to, it stays on the new one, still on trial.
-static uint32_t hubUpdUntil = 0;
+static Deadline hubUpdate;                       // an owner allowed the hub's own update (sealed /api/hubupdate)
 static bool cloudBusy() {                        // a firmware file is coming in or going out: no TLS meanwhile (memory)
-  if (otaFor >= 0 || (hubUpdUntil && (int32_t)(hubUpdUntil - ms()) > 0)) return true;
-  for (auto &k : ctrls) if (k.uploadUntil && (int32_t)(k.uploadUntil - ms()) > 0) return true;
+  uint64_t now = uptimeMs();
+  if (otaFor >= 0 || hubUpdate.open(now)) return true;
+  for (auto &k : ctrls) if (k.upload.open(now)) return true;
   return false;
 }
 static esp_err_t hHubUpdate(httpd_req_t *r) {
   auto no = [&](const char *st, const char *why) { httpd_resp_set_status(r, st); return httpd_resp_sendstr(r, (std::string("{\"ok\":0,\"err\":\"") + why + "\"}").c_str()); };
-  if (!hubUpdUntil || (int32_t)(ms() - hubUpdUntil) > 0) return no("403 Forbidden", "the Tilt Hub's owner has to allow this update first");
+  if (!hubUpdate.open(uptimeMs())) return no("403 Forbidden", "the Tilt Hub's owner has to allow this update first");
   if (hubTrial) return no("409 Conflict", "the hub is still trying the last update");
   if (otaFor >= 0) return no("409 Conflict", "the hub is updating a controller");
   if (!stage || r->content_len < 100000 || r->content_len > stage->size) return no("400 Bad Request", "that is not a hub firmware file");
-  hubUpdUntil = 0;
+  hubUpdate.close();                             // one update per allowance
   otaFor = MAX_CTRL;                             // nothing else writes the spare slot meanwhile
   esp_partition_erase_range(stage, 0, (r->content_len + 4095) & ~4095u);
   static char buf[4096];
@@ -146,7 +148,7 @@ static esp_err_t hHubUpdate(httpd_req_t *r) {
 // progress is in /hub ("ota").
 static esp_err_t hUpload(httpd_req_t *r, int c) {
   if (hubTrial) { httpd_resp_set_status(r, "409 Conflict"); return httpd_resp_sendstr(r, "{\"ok\":0,\"err\":\"the Tilt Hub is trying its own new firmware: try again in a few minutes\"}"); }
-  if (!ctrls[c].uploadUntil || (int32_t)(ms() - ctrls[c].uploadUntil) > 0) { httpd_resp_set_status(r, "403 Forbidden"); return httpd_resp_sendstr(r, "{\"ok\":0,\"err\":\"the Tilt Hub's owner has to allow this update first\"}"); }
+  if (!ctrls[c].upload.open(uptimeMs())) { httpd_resp_set_status(r, "403 Forbidden"); return httpd_resp_sendstr(r, "{\"ok\":0,\"err\":\"the Tilt Hub's owner has to allow this update first\"}"); }
   if (!stage) { httpd_resp_set_status(r, "500 Internal Server Error"); return httpd_resp_sendstr(r, "{\"ok\":0,\"err\":\"the hub has no room for firmware\"}"); }
   if (otaFor >= 0) { httpd_resp_set_status(r, "409 Conflict"); return httpd_resp_sendstr(r, "{\"ok\":0,\"err\":\"the hub is updating another controller\"}"); }
   if (r->content_len < 1000 || r->content_len > stage->size) { httpd_resp_set_status(r, "400 Bad Request"); return httpd_resp_sendstr(r, "{\"ok\":0,\"err\":\"that is not a firmware file\"}"); }
@@ -157,7 +159,7 @@ static esp_err_t hUpload(httpd_req_t *r, int c) {
     if (httpd_query_key_value(q, "win", v, sizeof v) == ESP_OK) piecesInFlight = constrain_u(atoi(v), 1, 16);
   }
   otaFor = c;
-  ctrls[c].uploadUntil = 0;                        // one upload per allowance
+  ctrls[c].upload.close();                         // one upload per allowance
   esp_partition_erase_range(stage, 0, (r->content_len + 4095) & ~4095u);
   static char buf[4096];
   uint32_t got = 0;

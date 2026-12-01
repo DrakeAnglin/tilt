@@ -307,7 +307,7 @@ static std::string udpTake(char *buf, int n, const sockaddr_in6 &from) {
   if (cJSON_IsNumber(ownj) && ownj->valueint != k.own) { k.own = ownj->valueint; k.announced = false; k.hello.clear(); }   // its hello says "owned": ask it again
   cJSON *cvj = cJSON_GetObjectItem(j, "cv");
   if (cJSON_IsNumber(cvj)) k.cv = (uint32_t)cvj->valuedouble;
-  if (!k.firstSeen) k.firstSeen = ms() ? ms() : 1;
+  if (!k.met) { k.met = true; k.justMet.openFor(uptimeMs(), 900000); }
   const char *fwv = cJSON_GetStringValue(cJSON_GetObjectItem(j, "fw"));
   if (fwv) cleanName(k.fw, sizeof k.fw, fwv);
   k.closeUp = cJSON_GetNumberValue(cJSON_GetObjectItem(j, "closeUp"));

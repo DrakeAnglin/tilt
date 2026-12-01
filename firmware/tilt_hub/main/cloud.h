@@ -35,6 +35,7 @@
 #include <time.h>
 #include "hub_store.h"                           // nv, ms, rng
 #include "tilt_crypto.h"                         // hexOf, unhex
+#include "deadline.h"                            // Deadline: back-off waits, the read timeout (blinds_matter/main)
 #if __has_include("cloud_key.h") && !defined(TILT_RELEASE)
 #include "cloud_key.h"                           // CLOUD_KEY_ID, CLOUD_KEY_ID_PROD, CLOUD_KEY_HEX
 #endif
@@ -166,10 +167,11 @@ static int ckPost(const char *env, const char *op, const std::string &body, std:
       if (w > 0) off += w;
     }
     char buf[512];
-    uint32_t until = ms() + 20000;                 // a quiet or half-open connection: give up (no answer: looked up before sending again)
+    Deadline quiet;                                // a quiet or half-open connection: give up (no answer: looked up before sending again)
+    quiet.openFor(uptimeMs(), 20000);
     for (;;) {
       ssize_t n = esp_tls_conn_read(tls, buf, sizeof buf);
-      if (n == ESP_TLS_ERR_SSL_WANT_READ) { if ((int32_t)(ms() - until) > 0) { all.clear(); break; } continue; }
+      if (n == ESP_TLS_ERR_SSL_WANT_READ) { if (!quiet.open(uptimeMs())) { all.clear(); break; } continue; }
       if (n <= 0 || all.size() > 6000) break;
       all.append(buf, n);
     }

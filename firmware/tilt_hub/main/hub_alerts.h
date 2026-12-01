@@ -9,6 +9,7 @@
 #include "hub_store.h"                           // ctrls, findCtrl, stateMx, otaFor
 #include "cloud.h"                               // alertRaise: push alerts through iCloud
 #include "alert_rules.h"                         // when to send them
+#include "deadline.h"                            // Deadline: the topic ask wait (blinds_matter/main)
 static std::string ctrlCommand(int c, const std::string &cmd);   // hub_ctrl.h
 struct Memo {                                    // per controller, by id (flash "amemo2"): what was already told
   char id[13];
@@ -61,8 +62,8 @@ static void alertsCare() {
     }
     bool ask = !topicKnown(m) && ctrls[c].seen && ms() - ctrls[c].seen < 60000;
     xSemaphoreGive(stateMx);
-    if (!ask || (ctrls[c].topicAskAt && ms() - ctrls[c].topicAskAt < 600000)) continue;
-    ctrls[c].topicAskAt = ms() | 1;
+    if (!ask || ctrls[c].topicAsk.open(uptimeMs())) continue;
+    ctrls[c].topicAsk.openFor(uptimeMs(), 600000);
     std::string r = ctrlCommand(c, "/api/s");
     cJSON *j = cJSON_Parse(r.c_str());
     const char *t = j ? cJSON_GetStringValue(cJSON_GetObjectItem(j, "topic")) : nullptr;

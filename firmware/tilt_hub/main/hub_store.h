@@ -14,6 +14,7 @@
 #include <lwip/sockets.h>
 #include "logic.h"                               // PORTS (the controller's own rules)
 #include "ctrl_link.h"                           // CtrlLink, KeyState
+#include "deadline.h"                            // Deadline: a new controller's 15 minutes (blinds_matter/main)
 const uint16_t HUB_PORT = 49100;
 const int MAX_CTRL = 4;                          // PORTS: logic.h
 static uint32_t ms() { return (uint32_t)(esp_timer_get_time() / 1000); }   // plain ages; wraps every 49.7 days
@@ -53,14 +54,15 @@ struct Ctrl {
   bool announced;
   uint32_t cv;                                   // checksum of its settings (from its pushes)
   int own;                                       // it has an owner (from its pushes; -1 not known yet)
-  uint32_t firstSeen;                            // ms when the hub first heard from it since this start
+  bool met;                                      // the hub has heard from it since this start
+  Deadline justMet;                              // open 15 minutes from then: it may take an old one's place (/api/replace)
   int otaSt;                                     // OtaState: firmware through the hub
   int otaPct;
   char otaErr[64];
   uint16_t rloc;                                 // its Thread short address, while known
   uint32_t pushN;                                // the count on its last proven push (this boot)
-  uint32_t uploadUntil;                          // an Owner allowed one firmware upload for it until then (sealed /api/upload; 0 none)
-  uint32_t topicAskAt;                           // when its alert topic was last asked (ms | 1; 0 never): hub_alerts.h
+  Deadline upload;                               // an Owner allowed one firmware upload for it while open (sealed /api/upload)
+  Deadline topicAsk;                             // its alert topic not asked again while open (10 minutes): hub_alerts.h
   SemaphoreHandle_t mx;                          // one request to this controller at a time
 };
 static Ctrl ctrls[MAX_CTRL];
