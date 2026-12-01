@@ -10,6 +10,12 @@ final class DemoFlowsUITests: XCTestCase {
         app = XCUIApplication()
         app.launchArguments = ["-testrun"]
     }
+    /// Close the app this test started: left to the next test's launch (a new XCUIApplication), it once could not be
+    /// closed on CI, and the next test failed before it began (#346).
+    override func tearDown() {
+        if app.state != .notRunning { app.terminate() }
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 60), "the app is closed before the next test")
+    }
     private func launch(_ more: String...) {
         app.launchArguments += more
         app.launch()
@@ -88,6 +94,9 @@ final class DemoFlowsUITests: XCTestCase {
     private func retype(_ field: XCUIElement, _ text: String, _ what: String) {
         wait(field, what)
         field.tap()
+        // The first keyboard on a new simulator can take a minute on a slow CI runner: a look at the field before it
+        // is up timed out (#336).
+        if !app.keyboards.firstMatch.waitForExistence(timeout: 90) { XCTFail("no keyboard for \(what)") }
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()        // the cursor at the end
         for _ in 0..<2 {
             let old = (field.value as? String) ?? ""

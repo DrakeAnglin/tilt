@@ -138,8 +138,9 @@ final class ScreensTests: XCTestCase {
         let ask = JoinAsk(controller: c, phone: Fixture.person("00000000000000b2", "Sam", wait: true, code: "4321"))
         var closed = 0
         await show(JoinSheet(ask: ask) { closed += 1 }, model([c]))
-        JoinSheet(ask: ask) { closed += 1 }.answer(false)
-        await eventually("the sheet closes once answered") { closed == 1 }
+        // Wait for the answer itself, not for a clock: a slow CI runner took over 5 s (#347).
+        await JoinSheet(ask: ask) { closed += 1 }.answer(false).value
+        XCTAssertEqual(closed, 1, "the sheet closes once answered")
         let sent = await t.sent("/api/approve")
         XCTAssertEqual(sent.count, 1, "declined through the controller")
         await show(WelcomeSheet {}, model([]))
