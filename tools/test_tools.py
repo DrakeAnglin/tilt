@@ -1812,7 +1812,11 @@ case "$1 $2" in
   "simctl shutdown") [ "$FAKE_SHUTDOWN_FAILS" = 1 ] && { echo "Unable to shutdown device in current state: Shutdown" >&2; exit 149; }; exit 0 ;;
   "simctl spawn")
     # A second run finds the daemon already gone: launchctl says so and exits 113.
-    case "$*" in *"launchctl bootout"*) echo "Boot-out failed: 113: Could not find specified service" >&2; exit 113 ;; esac ;;
+    case "$*" in
+      *"launchctl bootout"*) echo "Boot-out failed: 113: Could not find specified service" >&2; exit 113 ;;
+      *"launchctl disable"*) [ "$FAKE_DISABLE_FAILS" = 1 ] && { echo "Could not disable service" >&2; exit 1; } ;;
+      *"launchctl print-disabled"*) printf '\t\t"com.apple.nanonewscd" => enabled\n\t\t"com.apple.intelligencetasksd" => disabled\n' ;;
+    esac ;;
   "simctl launch")
     echo x >>"$FAKE_DIR/launches"
     case "$FAKE_LAUNCH" in
@@ -1843,7 +1847,7 @@ exit 0
 '''
 
     def run_script(self, tmp, booted=False, launch='ok', xcode_rc=None, results=None, start_seconds=None,
-                   shutdown_fails=False):
+                   shutdown_fails=False, disable_fails=False):
         """-> (the run, [each stand-in call, in order])."""
         fake = os.path.join(tmp, 'bin')
         os.makedirs(fake)
@@ -1853,7 +1857,8 @@ exit 0
             os.chmod(os.path.join(fake, name), 0o755)
         env = {k: v for k, v in os.environ.items() if not k.startswith(('TILT_', 'FAKE_'))}
         env.update(PATH=fake + os.pathsep + os.environ['PATH'], FAKE_DIR=tmp, FAKE_LAUNCH=launch,
-                   FAKE_BOOTED='1' if booted else '0', FAKE_SHUTDOWN_FAILS='1' if shutdown_fails else '0')
+                   FAKE_BOOTED='1' if booted else '0', FAKE_SHUTDOWN_FAILS='1' if shutdown_fails else '0',
+                   FAKE_DISABLE_FAILS='1' if disable_fails else '0')
         if xcode_rc is not None:
             env['FAKE_XCODE_RC'] = str(xcode_rc)
         if results is not None:
@@ -1889,12 +1894,24 @@ exit 0
         with tempfile.TemporaryDirectory() as tmp:
             r, calls = self.run_script(tmp)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        daemon = 'system/com.apple.intelligencetasksd'
+        # The domain launchctl itself names: "system/" only worked through a "Please switch to user/foreground/..."
+        # warning. Its state goes in the log, so a dry run shows the turn-off took.
+        daemon = 'user/foreground/com.apple.intelligencetasksd'
         order = [self.index(calls, 'bootstatus', self.TSIM),
                  self.index(calls, 'spawn', self.TSIM, 'launchctl', 'disable', daemon),
                  self.index(calls, 'spawn', self.TSIM, 'launchctl', 'bootout', daemon),
+                 self.index(calls, 'spawn', self.TSIM, 'launchctl', 'print-disabled', 'user/foreground'),
                  self.index(calls, 'install', self.TSIM)]
         self.assertTrue(0 <= order[0] and order == sorted(order), (order, calls))
+        self.assertIn('"com.apple.intelligencetasksd" => disabled', r.stdout)
+        self.assertNotIn('nanonewscd', r.stdout)
+
+    def test_a_daemon_that_cannot_be_turned_off_does_not_stop_the_tests(self):
+        # The turn-off is not a test: a runtime where launchctl refuses it still runs every test.
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = self.run_script(tmp, disable_fails=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertGreaterEqual(self.index(calls, 'xcodebuild', 'test-without-building'), 0, calls)
 
     def test_a_simulator_already_running_is_left_alone(self):
         with tempfile.TemporaryDirectory() as tmp:

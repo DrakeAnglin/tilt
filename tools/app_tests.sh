@@ -51,10 +51,14 @@ done
 xcrun simctl spawn "$TSIM" defaults write com.apple.Preferences DidShowContinuousPathIntroduction -bool YES
 # Apple Intelligence's intelligencetasksd traps on every start on the simulator (an XPC entitlement check), and launchd
 # keeps starting it again: in a failed dry run it crashed 17 times while the first UI test waited 60 s for Tilt's
-# process ID, which came 2.5 minutes late (#365). Tilt does not use it, so it is turned off for good on "Tilt tests"
-# (disable lasts through a restart) and stopped now; a second run finds it already gone.
-xcrun simctl spawn "$TSIM" launchctl disable system/com.apple.intelligencetasksd
-xcrun simctl spawn "$TSIM" launchctl bootout system/com.apple.intelligencetasksd 2>/dev/null || true
+# process ID, which came 2.5 minutes late (#365). Tilt does not use it, so the script tries to turn it off on
+# "Tilt tests" (disable lasts through a restart) and stop it now; a second run finds it already gone. user/foreground
+# is the domain launchctl names on the simulator. The state goes in the log, so a run shows whether it took. Not a
+# test: a runtime that refuses it still runs every test (#367 watches whether it helps).
+D=user/foreground/com.apple.intelligencetasksd
+xcrun simctl spawn "$TSIM" launchctl disable "$D" || true
+xcrun simctl spawn "$TSIM" launchctl bootout "$D" 2>/dev/null || true
+xcrun simctl spawn "$TSIM" launchctl print-disabled user/foreground | grep intelligencetasksd || true
 LOG="${RES:-$OUT}/xcodebuild.log"
 : >"$LOG"
 # One xcodebuild call, with the flags every call takes, its output added to the log.
