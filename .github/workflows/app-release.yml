@@ -94,7 +94,22 @@ jobs:
           sudo xcode-select -s "$XCODE"
           xcodebuild -version
       - name: App tests          # on a pull request too: they must pass on this runner, or nothing ever ships
+        # A good run takes 26 to 60 minutes; 90 ends a hang as a normal failure with its log, inside the job's 120 (#365).
+        timeout-minutes: 90
+        env:
+          TILT_APP_TEST_RESULTS: ${{ runner.temp }}/app-tests
         run: tools/app_tests.sh
+      - name: Keep the failed test run
+        # The log and the result bundle, to read why it failed (Artifacts, 7 days). Never changes the job's result.
+        if: failure()
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          name: app-test-results
+          path: ${{ runner.temp }}/app-tests
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Build, sign and upload
         env:
           ASC_KEY_ID: ${{ github.event_name != 'pull_request' && secrets.ASC_KEY_ID || '' }}
