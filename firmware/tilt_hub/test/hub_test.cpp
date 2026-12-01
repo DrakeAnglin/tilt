@@ -550,6 +550,66 @@ static void accessTests() {
     CHECK(cmdOf(p, h, 0, "/api/leave").find("you are the hub's only owner") != std::string::npos, "the only owner may not leave others behind"); }
 }
 
+// ---- a new controller replaces an old one (#353): it takes the old one's place in each Guest's chosen rooms
+static void replaceTests() {
+  // A Guest with rooms A and B: D in A's place, the save hook once.
+  { HubPeople p = fresh(); FakeHub h; addIn(p, 1, true);
+    int s = letIn(p, h, 2, false, "ids=" + std::string(A) + "," + B);
+    saves = 0;
+    p.ctrlReplaced(A, D);
+    CHECK(cmdOf(p, h, 0, "/api/keys").find("\"all\":0,\"ids\":[\"dddddddddddd\",\"bbbbbbbbbbbb\"]") != std::string::npos, "its row lists D and B");
+    CHECK(p.mayUse(s, D) && !p.mayUse(s, A) && p.mayUse(s, B), "it may use D, not A");
+    CHECK(saves == 1, "saved once"); }
+  // A Guest that has D ticked already: D once, A gone.
+  { HubPeople p = fresh(); FakeHub h; addIn(p, 1, true);
+    int s = letIn(p, h, 2, false, "ids=" + std::string(A) + "," + D);
+    p.ctrlReplaced(A, D);
+    CHECK(p.roomsJson(s) == ",\"all\":0,\"ids\":[\"dddddddddddd\"]" && !p.mayUse(s, A), "D once, not A"); }
+  // A Guest with a grant on A and on B: the one on A becomes a removal job, B's stays; A comes back and it is settled.
+  { HubPeople p = fresh(); FakeHub h; addIn(p, 1, true);
+    int s = letIn(p, h, 2, false, "ids=" + std::string(A) + "," + B);
+    for (const char *c : {A, B}) CHECK(joined(cmdOf(p, h, s, "/api/join?id=" + std::string(c) + "&pub=KEY")), "joins A and B");
+    std::string onA = h.find(A)->in[0];
+    h.find(A)->answers = false;                  // the old one is away
+    p.ctrlReplaced(A, D);
+    std::vector<Job> js = p.jobs(A);
+    CHECK(js.size() == 1 && js[0].cmd == "/api/revoke?cid=" + onA, "its grant on A: a removal job with its cid");
+    CHECK(p.jobs(B).empty() && grantsOf(p, 2, GP_NONE) == 1, "its grant on B as before");
+    runJobs(p, h);
+    CHECK(p.jobs(A).size() == 1, "A not answering: the job is kept");
+    h.find(A)->answers = true;                   // the old controller comes back
+    runJobs(p, h, A);
+    CHECK(h.find(A)->in.empty() && p.jobs().empty() && grantsOf(p, 2) == 1, "A back: the revoke sent and settled"); }
+  // A Guest with all rooms, an Owner (each with a grant on A) and a waiting phone: nothing changes, no save.
+  { HubPeople p = fresh(); FakeHub h; int o = addIn(p, 1, true);
+    int s = letIn(p, h, 2, false, "all=1");
+    CHECK(joined(cmdOf(p, h, s, "/api/join?id=" + std::string(A) + "&pub=KEY")), "the Guest with all joins A");
+    p.grantAdd(p.keys[o].id, A, p.keys[o].id, 1, GP_NONE);
+    addAsked(p, 3);
+    HubAccessFile before = p.access;
+    saves = 0;
+    p.ctrlReplaced(A, D);
+    CHECK(!memcmp(&before, &p.access, sizeof before) && saves == 0, "rooms and grants as they were, no save");
+    CHECK(p.mayUse(s, A) && p.mayUse(s, D) && p.mayUse(o, A), "all rooms: A and D both"); }
+  // A removal job already waiting for A (a person removed earlier): still there.
+  { HubPeople p = fresh(); FakeHub h; addIn(p, 1, true);
+    int s = letIn(p, h, 2, false, "ids=" + std::string(A));
+    letIn(p, h, 3, false, "ids=" + std::string(A));
+    uint8_t gone[8], cid[8]; idOf(9, gone); idOf(0x50, cid);
+    p.grantAdd(gone, A, cid, 0, GP_REVOKE);
+    p.ctrlReplaced(A, D);
+    std::vector<Job> js = p.jobs(A);
+    CHECK(js.size() == 1 && js[0].cmd == "/api/revoke?cid=" + hexOf(cid, 8), "the earlier removal still waits for A");
+    CHECK(p.mayUse(s, D) && !p.mayUse(s, A), "and the Guest moved"); }
+  // An id nobody has: nothing changes, no save.
+  { HubPeople p = fresh(); FakeHub h; addIn(p, 1, true);
+    letIn(p, h, 2, false, "ids=" + std::string(A));
+    HubAccessFile before = p.access;
+    saves = 0;
+    p.ctrlReplaced(C, D);
+    CHECK(!memcmp(&before, &p.access, sizeof before) && saves == 0, "nobody had C: nothing changes"); }
+}
+
 // ---- an id has one spelling (#349): lower-case hex, as hexOf writes it; any other spelling is "bad id"
 static void strictIdTests() {
   { HubPeople p = fresh(); FakeHub h; int o = addIn(p, 1, true); addIn(p, 0xab, false); addAsked(p, 0xac);
@@ -693,6 +753,7 @@ int main() {
   waitingTests();
   peopleOpTests();
   accessTests();
+  replaceTests();
   strictIdTests();
   fileTests();
   hubTrialTests();

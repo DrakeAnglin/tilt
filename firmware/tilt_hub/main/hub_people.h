@@ -11,6 +11,7 @@
 // and lets it in there with the hub's own key (docs/adr/0008-the-tilt-hub-lets-people-in.md). The hub notes the
 // phone's id on that controller and the role it set (a grant), so a later change (remove, leave, reset, Make Owner,
 // Make Guest, a room unticked) reaches every controller: each becomes a job, kept until the controller confirms it.
+// A controller that replaces another (/api/replace) takes its place in each person's Hub access (ctrlReplaced).
 //
 // The first owner (a new hub, or after its people were reset) must know the setup code on the hub's label: it is
 // mixed into the key, so a phone with the wrong code makes a key the hub does not share, and its first command fails.
@@ -329,6 +330,27 @@ struct HubPeople {
       break;
     }
     return r;
+  }
+  // A new controller replaced an old one (/api/replace): it is the same room, so it takes the old one's place in each
+  // Guest's chosen rooms (D once, if it was ticked already). That Guest's key on the old one becomes a removal job, as
+  // for a room unticked, kept until the old one confirms it. All rooms, Owners and waiting phones: nothing changes.
+  // No grant is dropped. Saves once, only if something changed.
+  void ctrlReplaced(const char *old, const char *neu) {
+    bool changed = false;
+    for (int i = 0; i < HUB_KEYS; i++) {
+      if (role(i) == HUB_WAITING || allRooms(i)) continue;
+      HubAccess &a = access.acc[i];
+      bool had = false, hasNew = false;
+      for (auto &id : a.ids) { had = had || (id[0] && !strncmp(id, old, 12)); hasNew = hasNew || (id[0] && !strncmp(id, neu, 12)); }
+      if (!had) continue;
+      for (auto &id : a.ids) if (id[0] && !strncmp(id, old, 12)) {
+        memset(id, 0, sizeof id);
+        if (!hasNew) { strncpy(id, neu, 12); hasNew = true; }
+      }
+      for (auto &x : access.grants) if (x.used && !memcmp(x.phone, keys[i].id, 8) && !mayUse(i, x.ctrl)) x.pend = GP_REVOKE;
+      changed = true;
+    }
+    if (changed) saved();
   }
   void grantDrop(int g) { memset(&access.grants[g], 0, sizeof access.grants[g]); saved(); }
 };

@@ -3785,6 +3785,80 @@ static void testReplaceEmpties() {
   CHECK(ctrls[1].s.ep[0] == 7 && ctrls[1].used, "the new one has its tile");
 }
 
+// A Guest the Owner let in (cmdOf, as the app does it), with the rooms in `rooms` ("ids=..." or "all=1").
+static void guestIn(SimPhone &o, SimPhone &g, const std::string &rooms) {
+  std::string out;
+  host::advanceMs(11000);                        // a new ask waits 10 s after the last
+  CHECK(pair(g.body("Guest"), out, true, "pairDo (a Guest asks): the lock is free") == 200 && g.finish(out, ""), "a phone asks to join");
+  CHECK(cmdOf(o, "/api/approve?cid=" + hexOf(g.cid, 8) + "&ok=1&" + rooms) == "{\"ok\":1}", "the Owner lets it in");
+}
+// The rooms the person in `slot` has in the "hacc" blob in flash (what a restart reads).
+static std::string roomsInFlash(int slot) {
+  HubAccessFile f = {};
+  std::vector<uint8_t> b = host::flashBlob("hub", "hacc");
+  if (b.size() == sizeof f) memcpy(&f, b.data(), sizeof f);
+  std::string s;
+  for (auto &id : f.acc[slot].ids) if (id[0]) s += std::string(s.empty() ? "" : ",") + id;
+  return s;
+}
+// A new controller replaces an old one: a Guest that had the old one ticked has the new one instead (#353).
+static void testReplaceAccess() {
+  firstStart();
+  SimPhone o, g, h;
+  std::string resp;
+  CHECK(claim(o, "24681357", resp) == 200, "an Owner is in");
+  const char *OLD = "a0b1c2d3e4f5", *NEW = "0011223344ff", *OTHER = "0a0b0c0d0e0f";
+  plugIn(0, OLD, 0, 1);
+  plugIn(1, NEW, 0, 1);
+  plugIn(2, OTHER, 0, 1);
+  guestIn(o, g, std::string("ids=") + OLD);
+  guestIn(o, h, std::string("ids=") + OTHER);
+  for (int c = 0; c < 3; c++) ctrls[c].seen = ms();
+  CHECK(field(cmdOf(g, std::string("/api/join?id=") + NEW + "&pub=P"), "err") == "you cannot use that room", "before: the new one is not its room");
+  std::string other = cmdOf(h, "/api/info");
+  CHECK(field(cmdOf(o, std::string("/api/replace?old=") + OLD + "&new=" + NEW), "err") == "only just after setup", "a refused replace");
+  CHECK(roomsInFlash(slotOf(g)) == OLD && people.mayUse(slotOf(g), OLD), "refused: its access still names the old one");
+  ctrls[1].firstSeen = ms();
+  CHECK(cmdOf(o, std::string("/api/replace?old=") + OLD + "&new=" + NEW) == "{\"ok\":1}" && !host::held(keyMx), "replaced; keyMx given back");
+  std::string info = cmdOf(g, "/api/info");
+  CHECK(info.find(NEW) != std::string::npos && info.find(OLD) == std::string::npos, "the Guest's /api/info: the new one, not the old one");
+  CHECK(cmdOf(o, "/api/keys").find(std::string("\"ids\":[\"") + NEW + "\"]") != std::string::npos, "the Owner's /api/keys: the new id for that Guest");
+  CHECK(roomsInFlash(slotOf(g)) == NEW, "saved in hacc: it survives a restart");
+  std::string after = cmdOf(h, "/api/info");
+  CHECK(after.find(NEW) == std::string::npos && after.find(OTHER) != std::string::npos && after.size() == other.size(), "the other Guest: unchanged, not given the new one");
+  askAnswer = "{\"pub\":\"P\",\"cid\":\"00000000000000aa\",\"check\":\"0011\",\"owner\":0,\"wait\":1}";
+  ctrlAnswer = "{\"ok\":1}";
+  ctrls[1].seen = ms();
+  std::string join = cmdOf(g, std::string("/api/join?id=") + NEW + "&pub=P");
+  CHECK(field(join, "cid") == "00000000000000aa" && field(join, "err").empty() && askSlot == 1 && ctrlGot == "/api/approve?cid=00000000000000aa&ok=1",
+        "the Guest joins the new one: let in");
+}
+
+// A full hub, a new controller takes a quiet one's place (newPlace): the people's rooms, grants and jobs as they were.
+static void testFullHubKeepsAccess() {
+  firstStart();
+  SimPhone o, g;
+  std::string resp;
+  CHECK(claim(o, "24681357", resp) == 200, "an Owner is in");
+  hubhost::setIp("0.0.0.0");
+  host::advanceMs(1000);
+  const char *ids[MAX_CTRL] = {"000000000001", "000000000002", "000000000003", "000000000004"};
+  for (int i = 0; i < MAX_CTRL; i++) take(addrAt(0x10 + i), pushOf(ids[i], "0a0b0c0d"));
+  guestIn(o, g, std::string("ids=") + ids[3] + "," + ids[0]);
+  uint8_t cid[8] = {0x51}, gone[8] = {9};
+  xSemaphoreTake(keyMx, portMAX_DELAY);
+  people.grantAdd(g.cid, ids[3], cid, 0, GP_NONE);
+  people.grantAdd(gone, ids[3], cid, 0, GP_REVOKE);
+  xSemaphoreGive(keyMx);
+  std::vector<uint8_t> before = host::flashBlob("hub", "hacc");
+  for (int i = 0; i < 3; i++) ctrls[i].s.keyState = KEY_IN;
+  host::advanceMs(600001);
+  take(addrAt(0x20), dgEncode('h', 0, "200{\"id\":\"aaaaaaaaaaaa\"}"));
+  CHECK(findCtrl("aaaaaaaaaaaa") == 3, "the new one took the quiet place");
+  CHECK(!before.empty() && host::flashBlob("hub", "hacc") == before && people.mayUse(slotOf(g), ids[3]) && people.jobs(ids[3]).size() == 1,
+        "hacc byte for byte as before: rooms, grants, the waiting removal");
+}
+
 // A proven push from a new controller in a place whose proofs said boot count 42: taken.
 static void testProvenInReusedPlace() {
   firstStart();
@@ -4163,6 +4237,8 @@ int main(int argc, char **argv) {
   testReplace();
   testHelloPlace();
   testReplaceEmpties();
+  testReplaceAccess();
+  testFullHubKeepsAccess();
   testProvenInReusedPlace();
   testAllowanceNotCarried();
   testTopicAskNotCarried();
