@@ -4,7 +4,7 @@
 # A label goes stale when the gate said human for an older commit, CI was red or never ran, an old copy of the
 # merge script added it, or a repo move carried it over. The label stays (exit 1) when:
 #   - a verdict gave a reason a new commit does not take away (a stuck finding, a large blast radius, ten rounds,
-#     a test-script change, a fork): its marker says sticky=1;
+#     a fork): its marker says sticky=1;
 #   - the owner wrote a comment starting with /hold;
 #   - the merge rules on main, asked with the label ignored, still need a person;
 #   - anything cannot be checked (GitHub, main's copy of the rules): it fails closed.

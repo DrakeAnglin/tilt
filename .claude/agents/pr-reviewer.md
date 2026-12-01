@@ -91,7 +91,7 @@ One comment, `gh pr comment <pr> --body-file <file>`. Every section is filled in
 <!-- factory-review sha=<full head sha> door=<two-way|one-way> blast=<small|medium|large> must-fix=<count> stuck=<count> -->
 ```
 
-When the change touches `tools/firmware_tests.sh` or `tools/app_tests.sh` beyond adding a test, read how the tests run: no test dropped, skipped, made optional or allowed to fail, no failure hidden (an `|| true`, a lost exit code, a filter that runs fewer tests). Nothing weakened: add ` tests-run=ok` to the marker line, before ` -->`. Anything weakened is must-fix, and no `tests-run=ok`.
+When the change touches `tools/firmware_tests.sh` or `tools/app_tests.sh` beyond adding a test, read how the tests run: no test dropped, skipped, made optional or allowed to fail, no failure hidden (an `|| true`, a lost exit code, a filter that runs fewer tests). Nothing weakened: add ` tests-run=ok` to the marker line, before ` -->`. Anything weakened is must-fix, and no `tests-run=ok`. A `round=merge` look again writes it again while the change still touches those files.
 
 The last line must be exact: the merge script reads it. `must-fix` counts every finding you still hold, stuck ones too; `stuck` counts only the stuck ones. `sha` is `headRefOid`, the commit you reviewed.
 

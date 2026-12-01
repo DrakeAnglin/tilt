@@ -80,7 +80,7 @@ Then you check the spec:
 
 ## 3. Check the choices yourself
 
-Read the Choices made once more, as the owner would. A choice that changes what a person can do (who may do what, what a guest sees) and that no doc settles is the one kind that needs the owner (review policy, "Who merges"): step 7. Everything else stands; the reviewer checks it against the docs later.
+Read the Choices made once more, as the owner would. A choice that changes what a person can do (who may do what, what a guest sees) and that no doc settles: make sure it is the safer one (fewer rights, less shown), as the review policy says, and send the spec agent back if not. It never waits for the owner. Everything stands; the reviewer checks it against the docs later.
 
 ## 4. Build (Opus)
 
@@ -103,14 +103,14 @@ You carry messages; you do not judge the findings. Never tell the reviewer what 
 
 1. Start the `merge-gate` agent with only: `Gate pull request <pr>`.
 2. It says merge: `tools/agent/merge_pr.sh <pr>`. It refuses with "not yet" (CI running, review for an older commit): do what it says, and run it again. It refuses with "not allowed": step 7.
-
-**Red CI is never a hand-over.** CI red: the builder fixes it (step 4's prompt). Blocked by another open pull request (its fix for a broken check): finish that one first in this run, as a resumed issue (step 1, "Finish first": spec it if it has none, then step 4 with "the pull request is <pr>"), then come back to this one.
 3. After the merge, look at the other open pull requests (`gh pr list --json number,mergeable`) as the workflow says, and leave a comment on any your merge put into conflict.
 4. The issue closes itself. Remove the `agent-loop` label if it is still open. Go to step 8.
 
+**Red CI is never a hand-over.** CI red: the builder fixes it (step 4's prompt). Blocked by another open pull request (its fix for a broken check): finish that one first in this run, as a resumed issue (step 1, "Finish first": spec it if it has none, then step 4 with "the pull request is <pr>"), then come back to this one.
+
 ## 7. Hand over
 
-The loop cannot finish this one without the owner. Only these count: a password, 2FA code or secret; spending money; hands on hardware; an action in an Apple or GitHub account setting; or what `merge_pr.sh` sends to a person (findings stuck after two arguments, a large blast radius, ten rounds). Anything else, decide and go on: red CI, a model limit, a choice no doc settles (pick the safer one and write it under Choices made), a merge conflict.
+The loop cannot finish this one without the owner. Only these count: a password, 2FA code or secret; spending money; hands on hardware; an action in an Apple or GitHub account setting; or what `merge_pr.sh` sends to a person (findings stuck after two arguments, a large blast radius, ten rounds). Anything else, decide and go on: red CI, a model limit, a choice no doc settles (the safer one, under Choices made, step 3), a merge conflict.
 
 **Nothing left to build** (the spec finds every Done when already met on `main`): not a hand-over. Close the issue with a comment that gives the evidence for each item (`gh issue close <n> --comment ...`), and go to step 8.
 

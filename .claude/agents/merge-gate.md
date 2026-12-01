@@ -64,7 +64,7 @@ A `human` verdict always says why. The owner reads the TL;DR first and may read 
 <!-- factory-gate sha=<full head sha> verdict=<merge|human> -->
 ```
 
-For a **human** verdict whose reason a new commit does not take away (a stuck finding, a large blast radius, more than ten rounds, a test-script change beyond adding tests, a fork), end the marker with ` sticky=1`: `<!-- factory-gate sha=... verdict=human sticky=1 -->`. `tools/agent/clear_stale_label.sh` never takes off a label that such a verdict put on.
+For a **human** verdict whose reason a new commit does not take away (a stuck finding, a large blast radius, more than ten rounds, a fork). A test-script change without `tests-run=ok` is "not yet", not a human verdict, end the marker with ` sticky=1`: `<!-- factory-gate sha=... verdict=human sticky=1 -->`. `tools/agent/clear_stale_label.sh` never takes off a label that such a verdict put on.
 
 More than ten `factory-review` comments on the pull request: **human**, "too many rounds of review".
 
