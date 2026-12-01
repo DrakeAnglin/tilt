@@ -190,9 +190,11 @@ static std::string backupJson(const char *id) {
   return "{\"ok\":1,\"d\":\"" + hexOf(blob, n) + "\"}";
 }
 // A new controller takes the place of an old one: its Apple Home tiles move over (Home keeps the same blinds, rooms
-// and automations). Only for a controller the hub met in the last 15 minutes, and not while the hub updates either one
-// (the update task would go on in an emptied place). The old one's place is emptied: nothing of it is left.
-// Matter's lock first, then stateMx: the order the Matter thread takes them in (applyStatus).
+// and automations), and so does its place in each person's Hub access (hub_people.h ctrlReplaced: a Guest that had
+// the old one ticked has the new one). Only for a controller the hub met in the last 15 minutes, and not while the
+// hub updates either one (the update task would go on in an emptied place). The old one's place is emptied: nothing
+// of it is left. Matter's lock first, then stateMx, then keyMx: the order the Matter thread takes the first two in
+// (applyStatus), and keyMx inside stateMx as infoJson takes it.
 static std::string replaceJson(const char *o, const char *n2) {
   if (matterUp) matterChip().lock();             // the new controller's own tiles go (Matter not running: none made)
   xSemaphoreTake(stateMx, portMAX_DELAY);
@@ -206,6 +208,9 @@ static std::string replaceJson(const char *o, const char *n2) {
     }
     ctrls[b].s.sep = ctrls[a].s.sep;
     unannounce(a);
+    xSemaphoreTake(keyMx, portMAX_DELAY);        // under stateMx: no /api/info sees the old place gone and access not moved
+    people.ctrlReplaced(o, n2);
+    xSemaphoreGive(keyMx);
     cleanPlace(a);
     saveCtrls();
     ESP_LOGI(TAG, "%s replaces %s (Home tiles moved)", n2, o);

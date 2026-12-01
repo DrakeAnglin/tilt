@@ -134,7 +134,8 @@ A reversed cord would put battery + on IN2, so the continuity check matters.
 - **People:** an Owner lets a person into the Tilt Hub as an Owner or a Guest (a Guest with all rooms or chosen ones:
   Hub access). The person's phone then joins each controller it may use through the hub (`/api/join`): the hub passes
   its Join request on and lets it in there with the hub's own key, and later removals and role changes on the hub
-  reach every controller the same way ([ADR 0008](adr/0008-the-tilt-hub-lets-people-in.md)).
+  reach every controller the same way ([ADR 0008](adr/0008-the-tilt-hub-lets-people-in.md)). A controller that
+  replaces another takes its place in each person's Hub access.
 - **Push alerts** (owners only, at home or away): the hub watches for problems (a blind stalled, a controller not
   responding, battery low / almost empty / empty, an update failed) and writes an Alert record to the app's iCloud
   (CloudKit public database) with a server-to-server key. Each owner's iPhone has a subscription on that controller's
