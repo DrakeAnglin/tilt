@@ -91,6 +91,8 @@ One comment, `gh pr comment <pr> --body-file <file>`. Every section is filled in
 <!-- factory-review sha=<full head sha> door=<two-way|one-way> blast=<small|medium|large> must-fix=<count> stuck=<count> -->
 ```
 
+When the change touches `tools/firmware_tests.sh` or `tools/app_tests.sh` beyond adding a test, read how the tests run: no test dropped, skipped, made optional or allowed to fail, no failure hidden (an `|| true`, a lost exit code, a filter that runs fewer tests). Nothing weakened: add ` tests-run=ok` to the marker line, before ` -->`. Anything weakened is must-fix, and no `tests-run=ok`.
+
 The last line must be exact: the merge script reads it. `must-fix` counts every finding you still hold, stuck ones too; `stuck` counts only the stuck ones. `sha` is `headRefOid`, the commit you reviewed.
 
 Then the labels. `gh pr edit <pr> --add-label bench-check` when the bench-check list applies. The door label: exactly one, always. Two-way: `gh pr edit <pr> --add-label two-way-door --remove-label one-way-door`. One-way: `gh pr edit <pr> --add-label one-way-door --remove-label two-way-door`. Check after: `gh pr view <pr> --json labels` shows one door label.

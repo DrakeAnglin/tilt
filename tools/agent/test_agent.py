@@ -557,10 +557,22 @@ class MergeScriptTest(unittest.TestCase):
         self.assertNotIn('A human decides', out)
         self.assertIn('answer them on the pull request', out)
 
-    def test_a_test_script_change_still_goes_to_a_human(self):
+    def test_a_test_script_change_waits_for_the_reviewers_tests_run_check(self):
         code, out = self.run_check('must-fix=0 stuck=0', files=('tools/firmware_tests.sh',))
         self.assertEqual(code, 1, out)
-        self.assertIn('How the tests run changed', out)
+        self.assertIn('how the tests run changed', out)
+        self.assertIn('tests-run=ok', out)
+        self.assertNotIn('A human decides', out)
+
+    def test_a_test_script_change_the_reviewer_checked_merges(self):
+        code, out = self.run_check('must-fix=0 stuck=0 tests-run=ok', files=('tools/firmware_tests.sh',))
+        self.assertEqual(code, 0, out)
+        self.assertIn('passes every rule', out)
+
+    def test_tests_run_ok_does_not_pass_must_fix(self):
+        code, out = self.run_check('must-fix=1 stuck=0 tests-run=ok', files=('tools/app_tests.sh',))
+        self.assertEqual(code, 1, out)
+        self.assertIn('must-fix', out)
 
     def test_the_label_still_stops_a_merge(self):
         code, out = self.run_check('must-fix=0 stuck=0', labels=('needs-human',))

@@ -138,6 +138,7 @@ Say what was seen, where (file and line), and how to see it again. Do not fix it
 | `bench-check` | On the staging list: check it on real hardware when the next release is staged. Never blocks a merge |
 | `auto-merge-ok` | The gate says the agent may merge |
 | `needs-human` | The owner reviews and merges this one |
+| `test` | A check that needs hands on real hardware or devices. A failing or flaky automated test (CI, the simulator, the host tests) is a `bug`, never `test`: the loop skips `test` |
 
 The review rules are in [review-policy.md](review-policy.md).
 
