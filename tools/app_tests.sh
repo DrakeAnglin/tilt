@@ -28,7 +28,8 @@ SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
 SDKROOT="$SDK" swiftc -target "$(uname -m)-apple-ios$IOS-simulator" -sdk "$SDK" -o "$OUT/tilt-iphone-tests" Tilt/HomeSetup.swift Tests/iPhone/main.swift 2>"$OUT/errors" || { cat "$OUT/errors"; exit 1; }
 RC=0
 xcrun simctl spawn "$SIM" "$OUT/tilt-iphone-tests" || RC=$?
-[ -z "$STARTED" ] || xcrun simctl shutdown "$SIM"
+# One that is already down is fine: it was only started for the checks.
+[ -z "$STARTED" ] || xcrun simctl shutdown "$SIM" || true
 [ "$RC" = 0 ] || exit "$RC"
 
 # The Xcode tests, on their own simulator: a test run replaces the app there and clears its saved settings, so never
@@ -48,6 +49,12 @@ for K in KeyboardPrediction KeyboardAutocorrection KeyboardCheckSpelling Keyboar
   xcrun simctl spawn "$TSIM" defaults write com.apple.Preferences "$K" -bool NO
 done
 xcrun simctl spawn "$TSIM" defaults write com.apple.Preferences DidShowContinuousPathIntroduction -bool YES
+# Apple Intelligence's intelligencetasksd traps on every start on the simulator (an XPC entitlement check), and launchd
+# keeps starting it again: in a failed dry run it crashed 17 times while the first UI test waited 60 s for Tilt's
+# process ID, which came 2.5 minutes late (#365). Tilt does not use it, so it is turned off for good on "Tilt tests"
+# (disable lasts through a restart) and stopped now; a second run finds it already gone.
+xcrun simctl spawn "$TSIM" launchctl disable system/com.apple.intelligencetasksd
+xcrun simctl spawn "$TSIM" launchctl bootout system/com.apple.intelligencetasksd 2>/dev/null || true
 LOG="${RES:-$OUT}/xcodebuild.log"
 : >"$LOG"
 # One xcodebuild call, with the flags every call takes, its output added to the log.

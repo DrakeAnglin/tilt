@@ -1809,6 +1809,10 @@ case "$1 $2" in
       "devices booted") [ "$FAKE_BOOTED" = 1 ] && echo "    iPhone 17 (%(BOOTED)s) (Booted)"; exit 0 ;;
       "devices available") echo "    iPhone 17 (%(IPHONE)s) (Shutdown)"; echo "    Tilt tests (%(TSIM)s) (Shutdown)"; exit 0 ;;
     esac ;;
+  "simctl shutdown") [ "$FAKE_SHUTDOWN_FAILS" = 1 ] && { echo "Unable to shutdown device in current state: Shutdown" >&2; exit 149; }; exit 0 ;;
+  "simctl spawn")
+    # A second run finds the daemon already gone: launchctl says so and exits 113.
+    case "$*" in *"launchctl bootout"*) echo "Boot-out failed: 113: Could not find specified service" >&2; exit 113 ;; esac ;;
   "simctl launch")
     echo x >>"$FAKE_DIR/launches"
     case "$FAKE_LAUNCH" in
@@ -1838,7 +1842,8 @@ esac
 exit 0
 '''
 
-    def run_script(self, tmp, booted=False, launch='ok', xcode_rc=None, results=None, start_seconds=None):
+    def run_script(self, tmp, booted=False, launch='ok', xcode_rc=None, results=None, start_seconds=None,
+                   shutdown_fails=False):
         """-> (the run, [each stand-in call, in order])."""
         fake = os.path.join(tmp, 'bin')
         os.makedirs(fake)
@@ -1848,7 +1853,7 @@ exit 0
             os.chmod(os.path.join(fake, name), 0o755)
         env = {k: v for k, v in os.environ.items() if not k.startswith(('TILT_', 'FAKE_'))}
         env.update(PATH=fake + os.pathsep + os.environ['PATH'], FAKE_DIR=tmp, FAKE_LAUNCH=launch,
-                   FAKE_BOOTED='1' if booted else '0')
+                   FAKE_BOOTED='1' if booted else '0', FAKE_SHUTDOWN_FAILS='1' if shutdown_fails else '0')
         if xcode_rc is not None:
             env['FAKE_XCODE_RC'] = str(xcode_rc)
         if results is not None:
@@ -1871,6 +1876,25 @@ exit 0
         down = self.index(calls, 'shutdown', self.IPHONE)
         first_xcode = self.index(calls, 'xcodebuild')
         self.assertTrue(0 <= checks < down < first_xcode, calls)
+
+    def test_a_simulator_that_is_already_down_does_not_stop_the_tests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = self.run_script(tmp, shutdown_fails=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertGreaterEqual(self.index(calls, 'xcodebuild', 'test-without-building'), 0, calls)
+
+    def test_the_crash_looping_intelligence_daemon_is_off_before_the_app_starts(self):
+        # On the iOS 27.2 simulator intelligencetasksd traps on every start (an XPC entitlement check); in the failed
+        # dry run (46679705997, attempt 3) it crashed 17 times while the first UI test waited for the app's process ID.
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = self.run_script(tmp)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        daemon = 'system/com.apple.intelligencetasksd'
+        order = [self.index(calls, 'bootstatus', self.TSIM),
+                 self.index(calls, 'spawn', self.TSIM, 'launchctl', 'disable', daemon),
+                 self.index(calls, 'spawn', self.TSIM, 'launchctl', 'bootout', daemon),
+                 self.index(calls, 'install', self.TSIM)]
+        self.assertTrue(0 <= order[0] and order == sorted(order), (order, calls))
 
     def test_a_simulator_already_running_is_left_alone(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -13,6 +13,7 @@ Bluetooth.
   simulator), then the Xcode tests on an iPhone simulator of their own, `Tilt tests` (made the first time).
 - The Xcode tests build first, then start the app once on `Tilt tests` (its first start on a new simulator is slow),
   then run, each with a 15-minute limit. `TILT_APP_TEST_RESULTS=<folder>` keeps the log and `Tilt.xcresult` there.
+  On `Tilt tests` the script turns off `intelligencetasksd`, which crashes over and over on the simulator.
 - The Xcode tests: unit tests in `Tilt/Tests/Unit` (the `TiltTests` target) and UI tests in `Tilt/Tests/UI`
   (`TiltUITests`). A new file in either folder is picked up with no project or script edit. In Xcode: pick a
   simulator and choose Product, Test.
