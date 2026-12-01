@@ -25,42 +25,19 @@ c++ -std=c++17 -Wall -Wextra -O1 -I host_mbedtls -o "$OUT/link_test" link_test.c
 c++ -std=c++17 -Wall -Wextra -O1 -pthread -I host_mbedtls -I ../main -o "$OUT/ctrl_link_test" ../../tilt_hub/test/ctrl_link_test.cpp
 "$OUT/ctrl_link_test"
 
-# The hub test checks real signatures, with mbedtls (the library the firmware uses): the system's if it has one
-# (CI: apt-get install libmbedtls-dev; a Mac: brew install mbedtls), else built here from ESP-IDF's copy.
+# The hub test checks real signatures, with mbedtls (the library the firmware uses): ESP-IDF's copy first, built
+# here (the exact code on the chip), else a system mbedtls 3 (CI: apt-get install libmbedtls-dev). tools/host_mbedtls.py.
 cd "$ROOT/firmware/tilt_hub/test"
 HUB_INC="-I../main -I../../blinds_matter/main"
-BREW=$(brew --prefix mbedtls 2>/dev/null || true)
-IDF_MBED="${IDF_PATH:-$HOME/esp/esp-idf}/components/mbedtls/mbedtls"
-if [ -n "$BREW" ] && [ -f "$BREW/include/mbedtls/ecdsa.h" ]; then
-  MBED="-I$BREW/include -L$BREW/lib -lmbedcrypto"
-elif printf '#include <mbedtls/ecdsa.h>\n' | c++ -x c++ -fsyntax-only - 2>/dev/null; then
-  MBED="-lmbedcrypto"
-elif [ -f "$IDF_MBED/library/ecdsa.c" ]; then
-  for f in sha256 ecdsa ecp ecp_curves bignum bignum_core constant_time platform_util platform asn1parse asn1write md hmac_drbg sha1 sha512 sha3 md5 ripemd160; do
-    cc -O1 -I"$IDF_MBED/include" -DMBEDTLS_USER_CONFIG_FILE='"mbedtls_host.h"' -I. -c "$IDF_MBED/library/$f.c" -o "$OUT/mbed_$f.o"
-  done
-cc -O1 -I"$IDF_MBED/include" -DMBEDTLS_USER_CONFIG_FILE='"mbedtls_host.h"' -I. -c "$IDF_MBED/library/ecdh.c" -o "$OUT/mbed_ecdh.o"
-cc -O1 -I"$IDF_MBED/include" -DMBEDTLS_USER_CONFIG_FILE='"mbedtls_host.h"' -I. -c "$IDF_MBED/library/hkdf.c" -o "$OUT/mbed_hkdf.o"
-cc -O1 -I"$IDF_MBED/include" -DMBEDTLS_USER_CONFIG_FILE='"mbedtls_host.h"' -I. -c "$IDF_MBED/library/base64.c" -o "$OUT/mbed_base64.o"
-cc -O1 -I"$IDF_MBED/include" -DMBEDTLS_USER_CONFIG_FILE='"mbedtls_host.h"' -I. -c "$IDF_MBED/library/gcm.c" -o "$OUT/mbed_gcm.o"
-cc -O1 -I"$IDF_MBED/include" -DMBEDTLS_USER_CONFIG_FILE='"mbedtls_host.h"' -I. -c "$IDF_MBED/library/aes.c" -o "$OUT/mbed_aes.o"
-cc -O1 -I"$IDF_MBED/include" -DMBEDTLS_USER_CONFIG_FILE='"mbedtls_host.h"' -I. -c "$IDF_MBED/library/aesce.c" -o "$OUT/mbed_aesce.o"
-cc -O1 -I"$IDF_MBED/include" -DMBEDTLS_USER_CONFIG_FILE='"mbedtls_host.h"' -I. -c "$IDF_MBED/library/cipher.c" -o "$OUT/mbed_cipher.o"
-cc -O1 -I"$IDF_MBED/include" -DMBEDTLS_USER_CONFIG_FILE='"mbedtls_host.h"' -I. -c "$IDF_MBED/library/cipher_wrap.c" -o "$OUT/mbed_cipher_wrap.o"
-  MBED="-I$IDF_MBED/include -DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_host.h\" -I. $OUT/mbed_*.o"
-else
-  echo "hub test: no mbedtls. Install it (Mac: brew install mbedtls; Linux: apt-get install libmbedtls-dev) or ESP-IDF." >&2
-  exit 1
-fi
+python3 ../../../tools/host_mbedtls.py "$OUT"
 # shellcheck disable=SC2086
-c++ -std=c++17 -Wall -Wextra -O1 $HUB_INC -o "$OUT/hub_test" hub_test.cpp $MBED
+c++ -std=c++17 -Wall -Wextra -O1 $HUB_INC -o "$OUT/hub_test" hub_test.cpp @"$OUT/mbedtls.args"
 "$OUT/hub_test"
-c++ -std=c++17 -Wall -Wextra -O1 $HUB_INC -o "$OUT/pair_test" ../../blinds_matter/test/pair_test.cpp $MBED
+c++ -std=c++17 -Wall -Wextra -O1 $HUB_INC -o "$OUT/pair_test" ../../blinds_matter/test/pair_test.cpp @"$OUT/mbedtls.args"
 "$OUT/pair_test" ../../blinds_matter/test/wire/link.json
-# shellcheck disable=SC2086
-c++ -std=c++17 -Wall -Wextra -O1 -pthread -DTILT_DEVLOG=1 -I ../../blinds_matter/test/host_esp -I ../../blinds_matter/main -I ../main -o "$OUT/controller_test" ../../blinds_matter/test/controller_test.cpp $MBED
+c++ -std=c++17 -Wall -Wextra -O1 -pthread -DTILT_DEVLOG=1 -I ../../blinds_matter/test/host_esp -I ../../blinds_matter/main -I ../main -o "$OUT/controller_test" ../../blinds_matter/test/controller_test.cpp @"$OUT/mbedtls.args"
 "$OUT/controller_test"
 python3 ../../../tools/host_cjson.py "$OUT"
 # shellcheck disable=SC2086
-c++ -std=c++17 -Wall -Wextra -O1 -pthread -I host_esp -I ../../blinds_matter/test/host_esp $HUB_INC -o "$OUT/hub_board_test" hub_board_test.cpp @"$OUT/cjson.args" $MBED
+c++ -std=c++17 -Wall -Wextra -O1 -pthread -I host_esp -I ../../blinds_matter/test/host_esp $HUB_INC -o "$OUT/hub_board_test" hub_board_test.cpp @"$OUT/cjson.args" @"$OUT/mbedtls.args"
 "$OUT/hub_board_test" ../../blinds_matter/test/wire/link.json
