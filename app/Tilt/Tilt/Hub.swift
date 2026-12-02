@@ -130,6 +130,10 @@ final class HubWatch {
                                       appleNodes: appleNodes())
             newNearby = i.new.count
             if var r = record, r.request != nil { r.request = nil; save(r) }                  // the owner let this iPhone in
+            if let r = record, NameOwed.ids.contains(r.id) {                                // a new display name it missed
+                let c = try client(), name = AppModel.myName
+                await NameOwed.tell(r.id) { try await c.rename(to: name) }
+            }
             if isOwner, var r = record {                                                     // the hub's push alerts: watched on every check, so a
                 if let t = i.topic, !t.isEmpty, t != r.topic { r.topic = t; save(r) }      // phone that joined before them gets them too
                 if let t = r.topic { Task { await Cloud.watch(topic: t) } }

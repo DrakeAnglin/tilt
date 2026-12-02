@@ -148,7 +148,7 @@ struct ControllerSettingsView: View {
     }
 
     private func remove(reset: Bool) {
-        Task { await page.remove(reset: reset, from: model); dismiss() }     // the Blinds tab goes back to the rooms by itself
+        Task { if await page.remove(reset: reset, from: model) { dismiss() } }     // the Blinds tab goes back to the rooms by itself
     }
     private func change(_ what: @escaping @Sendable (ControllerClient) async throws -> Void) { Task { await page.change(what) } }
     /// Apple's add screen with the code filled in; the code itself only if that can't open (or `showCode`).
@@ -242,10 +242,18 @@ final class ControllerSettingsModel {
             await load()
         } catch { problem = error.localizedDescription }
     }
-    /// Off this iPhone; `reset` (owners) also makes the controller forget every iPhone.
-    func remove(reset: Bool, from model: AppModel) async {
-        if reset, owner { try? await controller.client.revokeAll() }
+    /// Off this iPhone; `reset` (owners) also makes the controller forget every iPhone. A reset that did not happen
+    /// keeps the controller here (its key is the only way to try again) and says why. Returns whether it was removed.
+    func remove(reset: Bool, from model: AppModel) async -> Bool {
+        if reset, owner {
+            do { try await controller.client.revokeAll() } catch {
+                let why = error.localizedDescription
+                problem = "The controller was not reset (\(why.hasSuffix(".") ? String(why.dropLast()) : why)). It is still on this iPhone."
+                return false
+            }
+        }
         model.remove(controller)
+        return true
     }
     /// Apple's add screen with the code filled in (`start`: HomeSetup.start). Returns the code to show: when that
     /// screen could not open, or when `showCode` asks for it.

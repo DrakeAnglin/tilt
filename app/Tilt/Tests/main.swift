@@ -717,6 +717,89 @@ check(await bhub.admitHub(on: sctrl, controllerId: "new1") == HubAdmission(hubCi
 let nhub = HubClient(transport: ScriptedDevice(name: "hub", log: blog, address: "10.0.0.2/hub") { _ in hubInfoJSON("new1", hubCid: nil) })
 check(await nhub.admitHub(on: bctrl, controllerId: "new1") == HubAdmission(hubCid: nil, done: false), "the hub has not asked yet: nothing is let in")
 
+// Taking the old controller's place (/api/replace, issue #362): tried again, checked on the hub, and a failure is told
+/// A hub or controller whose answer can be lost on the way: nil throws, as a dropped link does.
+struct LossyDevice: ControllerTransport {
+    let name: String, log: Recorder, address: String
+    let answer: @Sendable (String) -> String?
+    var host: String { address }
+    func move(to host: String) async {}
+    func call(_ c: String) async throws -> Data {
+        log.add("\(name) \(c)")
+        guard let a = answer(c) else { throw TiltError("The Tilt Hub did not answer.") }
+        return Data(a.utf8)
+    }
+}
+/// /api/info listing these controllers (each with the hub's key on it, so the hub is let in on the new one).
+func hubListing(_ ids: [String]) -> String {
+    let members = ids.map { id in
+        #"{"id":"\#(id)","name":"Den","fw":"2.2.1","key":2,"seenS":1,"pct":80,"low":0,"rssi":-60,"lqi":3,"ota":0,"otaPct":0,"hubCid":"\#(hubCidOnNew)","own":1}"#
+    }
+    return #"{"ok":1,"fw":"0.3.5","up":9,"ip":"10.0.0.2","wifi":-50,"ch":15,"c":[\#(members.joined(separator: ","))],"new":[]}"#
+}
+/// A hub whose /api/replace answers in turn from `replies` (nil: the answer is lost; the last one repeats) and whose
+/// /api/info lists `listed`.
+func replaceHub(_ log: Recorder, replies: [String?], listed: [String]) -> HubClient {
+    let left = Cell(replies)
+    return HubClient(transport: LossyDevice(name: "hub", log: log, address: "10.0.0.2/hub") { c in
+        switch cmdPath(c) {
+        case HubApi.network: return #"{"ok":1,"ds":"0e08"}"#
+        case "/api/backup": return #"{"ok":1,"d":"\#(backupHex)"}"#
+        case HubApi.info: return hubListing(listed)
+        case "/api/replace":
+            var r = left.value; let first = r.count > 1 ? r.removeFirst() : r[0]; left.value = r
+            return first
+        default: return #"{"ok":1}"#
+        }
+    })
+}
+/// A Thread controller set up with a backup, that reaches the hub at once.
+func replaceOnboarding(_ log: Recorder) -> ControllerOnboarding {
+    ControllerOnboarding(transport: ScriptedDevice(name: "ble", log: log, address: "bluetooth") { _ in #"{"ok":1}"# },
+                         store: TestStore(log: log, client: controllerOnHub(log, hubWaiting: Cell(true), hkey: Cell(0))),
+                         hello: fakeHello("new1", boot: "0a0b0c0d", net: "thread"), paired: Paired(cid: fcid, key: fkey, owner: true),
+                         look: { _ in fakeHello("new1", boot: "11223344", net: "thread") }, sleep: { _ in })
+}
+let busy = #"{"ok":0,"err":"the hub is updating a controller"}"#
+// The hub refuses every time, and still lists the old one: five tries, then the Owner is told why
+let xlog = Recorder(), xonb = replaceOnboarding(xlog)
+let xrun = await collect(xonb.run(restore: "old1", hub: replaceHub(xlog, replies: [busy], listed: ["new1", "old1"]), hubHost: "10.0.0.2"))
+let xwhy = xrun.error?.localizedDescription ?? ""
+check(xwhy.contains("did not take the old controller's place") && xwhy.contains("The hub is updating a controller") && !xrun.steps.contains(.done),
+      "a replace the hub keeps refusing fails the setup with the hub's reason (\(xwhy), \(xrun.steps))")
+check(xlog.count("hub /api/replace") == 5, "the replace is tried 5 times (got \(xlog.count("hub /api/replace")))")
+// The hub refuses once, then takes it
+let ylog = Recorder()
+let yrun = await collect(replaceOnboarding(ylog).run(restore: "old1", hub: replaceHub(ylog, replies: [busy, #"{"ok":1}"#], listed: ["new1", "old1"]), hubHost: "10.0.0.2"))
+check(yrun.error == nil && yrun.steps.last == .done && ylog.count("hub /api/replace") == 2, "refused once, taken the second time: done, sent twice (\(ylog.count("hub /api/replace")))")
+// The answer is lost, and the hub shows it took the place: done, not sent again
+let zlog = Recorder()
+let zrun = await collect(replaceOnboarding(zlog).run(restore: "old1", hub: replaceHub(zlog, replies: [nil, #"{"ok":1}"#], listed: ["new1"]), hubHost: "10.0.0.2"))
+check(zrun.error == nil && zrun.steps.last == .done && zlog.count("hub /api/replace") == 1, "a lost answer, and the hub lists only the new one: done, sent once (\(zlog.count("hub /api/replace")))")
+// A backup of a controller that held no place on the hub: "unknown controller" is not an error
+let nolog = Recorder()
+let norun = await collect(replaceOnboarding(nolog).run(restore: "old1", hub: replaceHub(nolog, replies: [#"{"ok":0,"err":"unknown controller"}"#], listed: ["new1"]), hubHost: "10.0.0.2"))
+check(norun.error == nil && norun.steps.last == .done, "no place to take: the restore alone is the job (\(norun.error?.localizedDescription ?? "-"))")
+// A lost answer every time, and the hub still lists the old one: the Owner is told the hub did not answer
+let wlog = Recorder()
+let wrun = await collect(replaceOnboarding(wlog).run(restore: "old1", hub: replaceHub(wlog, replies: [nil], listed: ["new1", "old1"]), hubHost: "10.0.0.2"))
+check(wrun.error?.localizedDescription.contains("(the Tilt Hub did not answer)") == true, "no answer at all: said so (\(wrun.error?.localizedDescription ?? "-"))")
+// A second try after a failed one, with the picker changed: it only waits, and takes the place of the backup it restored
+let xbefore = xlog.all.count
+let xagain = await collect(xonb.run(restore: nil, hub: replaceHub(xlog, replies: [#"{"ok":1}"#], listed: ["new1", "old1"]), hubHost: "10.0.0.2"))
+let xnew = Array(xlog.all.dropFirst(xbefore))
+check(xagain.error == nil && xagain.steps == [.waitingOnHub, .lettingHubIn, .done], "the second try only waits, then is done (\(xagain.steps))")
+check(xnew.contains("hub /api/replace?old=old1&new=new1") && !xnew.contains { $0.hasPrefix("hub /api/net") || $0.hasPrefix("hub /api/backup") || $0.hasPrefix("ble ") },
+      "the second try replaces the remembered backup, with no network, backup or Bluetooth command\n  got \(xnew.map { String($0.prefix(60)) })")
+// The hub client: a refused replace throws the hub's words; a backups list that cannot be read is not "none"
+let rc = HubClient(transport: ScriptedDevice(name: "hub", log: Recorder(), address: "10.0.0.2/hub") { _ in busy })
+do { try await rc.replace(old: "a", new: "b"); check(false, "a refused replace throws") }
+catch { check(error.localizedDescription == "The hub is updating a controller", "a refused replace: the hub's words (\(error.localizedDescription))") }
+let badBackups = HubClient(transport: ScriptedDevice(name: "hub", log: Recorder(), address: "10.0.0.2/hub") { _ in "not json" })
+do { _ = try await badBackups.backups(); check(false, "backups that cannot be read throw") } catch { check(true, "backups that cannot be read throw") }
+let noBackups = HubClient(transport: ScriptedDevice(name: "hub", log: Recorder(), address: "10.0.0.2/hub") { _ in #"{"ok":1,"b":[]}"# })
+check((try? await noBackups.backups())?.isEmpty == true, "no backups: an empty list")
+
 // ---- firmware (Shared/FirmwareInstaller.swift)
 final class FakeUploader: FirmwareUploader, @unchecked Sendable {
     let log: Recorder, answers: Cell<[String]>
@@ -1055,6 +1138,13 @@ do {
     let no = poll(.notPaired, asking)
     check(no.next == .denied && no.effects.isEmpty, "not paired while waiting: turned down")
     check(poll(.notPaired, hubbed).next == .removed, "not paired once in: removed")
+
+    // 13. a display name that did not reach it is sent on the first good poll
+    check(P.reconcile(.state(pollState()), record: hubbed, memory: P.Memory(), asked: 0, moving: false, boost: false, nameOwed: true).effects.contains(.tellName),
+          "a name owed and a good poll: tell it the name")
+    check(!poll(.state(pollState()), hubbed).effects.contains(.tellName), "no name owed: nothing to tell")
+    check(!P.reconcile(.failed, record: hubbed, memory: P.Memory(), asked: 0, moving: false, boost: false, nameOwed: true).effects.contains(.tellName),
+          "a missed poll: not now")
 }
 
 // ---- Pairing (Shared/Secure.swift), against a fake controller side: no network
@@ -1315,10 +1405,10 @@ let hc2 = HubClient(transport: ScriptedDevice(name: "hub", log: hlog2b, address:
 })
 try await hc2.makeOwner(cid: "bb", false); try await hc2.rename(to: "Sam"); try await hc2.leave(); await hc2.takeBackRequest(); try await hc2.resetPeople()
 check(hlog2b.all == ["hub /api/makeowner?cid=bb&on=0", "hub /api/keyname?name=Sam", "hub /api/leave", "hub /api/leave", "hub /api/resetpeople"], "hub people commands (\(hlog2b.all))")
-let hubBk = await hc2.backups()
+let hubBk = try await hc2.backups()
 check(hubBk.map(\.id) == ["a1"] && hubBk[0].name == "Den" && hlog2b.all.last == "hub /api/backups", "the hub's backups")
 hubBackups.value = #"{"ok":0,"err":"busy"}"#
-check(await hc2.backups().isEmpty, "the hub cannot say: no backups")
+check(await thrown { try await hc2.backups() } == "Busy", "the hub cannot say: that is not \"no backups\"")
 let withHome = try await hc2.homeCode()
 hubHome.value = #"{"ok":1,"code":"34970112332","qr":"MT:Y"}"#
 let noHome = try await hc2.homeCode()
@@ -1391,7 +1481,7 @@ check(await thrown { try await dh.rename(to: "") } == "A name is needed", "an em
 check(await thrown { try await dh.revoke(cid: "demo") } == "You cannot remove yourself", "you cannot remove yourself")
 try await dh.revoke(cid: "zz")
 check(try await dh.people().count == 1, "removing a phone that is not there removes nobody")
-let demoBackups = await dh.backups(), demoBackup = await thrown { try await dh.backup("a1") }
+let demoBackups = try await dh.backups(), demoBackup = await thrown { try await dh.backup("a1") }
 check(demoBackups.isEmpty && demoBackup == "No backup of that controller", "the demo hub has no backups")
 check(await thrown { try await dh.shareCode() } == "Apple Home is not available in the demo.", "no home code in the demo")
 let demoLeave = await thrown { try await dh.leave() }, demoReset = await thrown { try await dh.resetPeople() }

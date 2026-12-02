@@ -86,7 +86,7 @@ struct ControllerClient: Sendable {
     @discardableResult private func send(_ command: String) async throws -> CommandAnswer {
         let a: CommandAnswer = try await json(command)
         if a.ok != 1 && a.err == Api.scheduleChanged { throw ScheduleChanged() }
-        if a.ok != 1 { throw TiltError((a.err ?? "That did not work.").capitalizedFirst) }
+        if a.ok != 1 { throw TiltError((a.err ?? "That did not work.").capitalizedFirst, refused: true) }
         return a
     }
 

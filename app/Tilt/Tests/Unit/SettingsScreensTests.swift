@@ -112,15 +112,33 @@ final class ControllerSettingsTests: XCTestCase {
         let model = AppModel()
         let t = Recorder(), c = await Fixture.controller(t)
         model.controllers = [c]
-        await ControllerSettingsModel(controller: c).remove(reset: true, from: model)
+        let removed = await ControllerSettingsModel(controller: c).remove(reset: true, from: model)
+        XCTAssertTrue(removed)
         XCTAssertTrue(model.controllers.isEmpty)
         let reset = await t.sent(Api.revokeAll)
         XCTAssertEqual(reset.count, 1)
         let g = Recorder(), guest = await Fixture.controller(g, owner: false)
         model.controllers = [guest]
-        await ControllerSettingsModel(controller: guest).remove(reset: true, from: model)
+        let guestRemoved = await ControllerSettingsModel(controller: guest).remove(reset: true, from: model)
+        XCTAssertTrue(guestRemoved)
         let none = await g.sent(Api.revokeAll)
         XCTAssertEqual(none, [], "a Guest cannot reset the controller")
+    }
+    func testAResetThatFailedKeepsTheController() async {
+        let model = AppModel()
+        let t = Recorder(), c = await Fixture.controller(t)
+        await t.refuse(Api.revokeAll, "The controller did not answer.")
+        model.controllers = [c]
+        let page = ControllerSettingsModel(controller: c)
+        let removed = await page.remove(reset: true, from: model)
+        XCTAssertFalse(removed, "the screen stays open")
+        XCTAssertEqual(page.problem, "The controller was not reset (The controller did not answer). It is still on this iPhone.")
+        XCTAssertEqual(model.controllers.map(\.id), [c.id], "its key stays, so the reset can be tried again")
+        let onlyHere = await page.remove(reset: false, from: model)
+        XCTAssertTrue(onlyHere)
+        XCTAssertTrue(model.controllers.isEmpty)
+        let sent = await t.sent(Api.revokeAll)
+        XCTAssertEqual(sent.count, 1, "Remove from This iPhone Only never resets")
     }
     func testTheAppleHomeCode() async throws {
         let t = Recorder()

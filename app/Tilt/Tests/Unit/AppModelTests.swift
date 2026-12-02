@@ -238,6 +238,42 @@ final class AppModelTests: XCTestCase {
         m.rename(to: "   ")
         XCTAssertEqual(AppModel.savedName, "Pat Doe", "an empty name is not taken")
     }
+    func testANameThatDidNotArriveIsSentWhenItNextAnswers() async {
+        Keychain.save(HubWatch.recordKey, try! JSONEncoder().encode(HubRecord(id: "h1", host: "10.0.0.2", cid: "0102", owner: true)))
+        let hubSide = FakeTransport()
+        hubSide.on("/api/keyname", ["ok": 0, "err": "unknown command"])        // a hub too old to rename: answered
+        let hub = HubWatch(client: { _ in HubClient(transport: hubSide) }, appleNodes: { nil })
+        saved([rec("a"), rec("b")], keys: ["a", "b"])
+        side("a").fail("/api/keyname", URLError(.timedOut))
+        let m = model(hub: hub)
+        m.rename(to: "Pat")
+        await eventually("both asked") { self.side("a").sent.contains(Api.rename(cid: "me", to: "Pat")) && self.side("b").sent.contains(Api.rename(cid: "me", to: "Pat")) && hubSide.sent.contains(HubApi.rename(to: "Pat")) }
+        await eventually("a owes it") { NameOwed.ids == ["a"] }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(NameOwed.ids, ["a"], "only the one that did not answer; a refusal is an answer")
+        side("a").on("/api/keyname", ["ok": 1])
+        m.startAll()
+        await eventually("told on its next good poll") { NameOwed.ids.isEmpty }
+        m.stopAll()
+        XCTAssertEqual(side("a").sent.filter { $0 == Api.rename(cid: "me", to: "Pat") }.count, 2, "sent once more")
+        XCTAssertEqual(side("b").sent.filter { $0.hasPrefix("/api/keyname") }.count, 1, "b already has it")
+    }
+    func testTheHubIsSentANameItMissedOnItsNextAnswer() async {
+        Keychain.save(HubWatch.recordKey, try! JSONEncoder().encode(HubRecord(id: "h1", host: "10.0.0.2", cid: "0102", owner: true)))
+        let hubSide = FakeTransport()
+        hubSide.fail("/api/keyname", URLError(.timedOut))
+        hubSide.on(HubApi.info, hubInfoAnswer())
+        hubSide.on(HubApi.keys, ["ok": 1, "keys": [person("me", owner: 1, me: 1)]])
+        let hub = HubWatch(client: { _ in HubClient(transport: hubSide) }, appleNodes: { nil })
+        model(hub: hub).rename(to: "Sam")
+        await eventually("the hub owes it") { NameOwed.ids == ["h1"] }
+        hubSide.on("/api/keyname", ["ok": 1])
+        await hub.refresh()
+        XCTAssertEqual(NameOwed.ids, [])
+        XCTAssertEqual(hubSide.sent.filter { $0 == HubApi.rename(to: "Sam") }.count, 2)
+        await hub.refresh()
+        XCTAssertEqual(hubSide.sent.filter { $0 == HubApi.rename(to: "Sam") }.count, 2, "not sent again once it has it")
+    }
     func testADeviceNameIsNotAPersonsName() {
         UserDefaults.standard.set("iPhone", forKey: Prefs.myName)
         XCTAssertNil(AppModel.savedName)

@@ -269,6 +269,60 @@ final class BluetoothSetupFlowTests: XCTestCase {
         XCTAssertEqual(f.backups.map(\.id), ["ctrl1", "old"], "not one of a controller still on this phone")
         XCTAssertEqual(f.restoreFrom, "ctrl1", "its own backup is picked")
     }
+    func testBackupsThatCouldNotBeReadAreSaidAndAskedForAgain() async {
+        let t = Recorder(inner: DemoHub())
+        await t.refuse(HubApi.backups, "The Tilt Hub did not answer.")
+        let f = flow(wire(owned: false), hub: FakeHub(owner: true, transport: t))
+        await f.begin()
+        XCTAssertEqual(f.step, .choose)
+        XCTAssertTrue(f.backups.isEmpty)
+        XCTAssertEqual(f.backupsProblem, "Tilt could not ask your Tilt Hub for saved settings, so a restore is not offered.")
+        await t.allow(HubApi.backups)
+        await t.answer(HubApi.backups, #"{"ok":1,"b":[{"id":"old","name":"Den","when":3}]}"#)
+        await f.lookForHub()
+        XCTAssertNil(f.backupsProblem)
+        XCTAssertEqual(f.backups.map(\.id), ["old"])
+    }
+    func testAPlaceNotTakenGoesBackToTheChoiceAndASecondTryFinishes() async {
+        let why = "It is on your Tilt Hub, but it did not take the old controller's place in Apple Home (The hub is updating a controller). Tap Connect to the Tilt Hub to try again."
+        var runs = 0
+        let hub = FakeHub(owner: true)
+        let f = BluetoothSetupFlow(connect: { self.wire(owned: false) }, hub: hub, mine: { [] }, onboard: { _, _, _ in
+            { _, _, _ in
+                runs += 1
+                let fail = runs == 1
+                return AsyncThrowingStream { c in
+                    c.yield(.waitingOnHub); c.yield(.lettingHubIn)
+                    if fail { c.finish(throwing: TiltError(why)) } else { c.yield(.done); c.finish() }
+                }
+            }
+        }, phoneName: { "Test Phone" })
+        await f.begin()
+        await f.joinHub()
+        XCTAssertEqual(f.step, .choose)
+        XCTAssertEqual(f.problem, why)
+        XCTAssertEqual(hub.added, 0)
+        await f.joinHub()
+        XCTAssertEqual(f.step, .done)
+        XCTAssertNil(f.problem)
+        XCTAssertEqual(runs, 2)
+    }
+    func testTheChoiceScreenSaysTheBackupsCouldNotBeRead() async {
+        Keychain.save(HubWatch.recordKey, try! JSONEncoder().encode(HubRecord(id: "h1", host: "10.0.0.2", cid: "0102", owner: true)))
+        defer { Keychain.delete(HubWatch.recordKey) }
+        let owner = HubWatch(client: { _ in nil }, appleNodes: { nil })
+        XCTAssertTrue(owner.isOwner)
+        let t = Recorder(inner: DemoHub())
+        await t.refuse(HubApi.backups, "The Tilt Hub did not answer.")
+        let f = flow(wire(owned: false), hub: FakeHub(owner: true, transport: t))
+        await Fixture.render(NavigationStack { BluetoothSetupView(flow: f) {} }.environment(AppModel()).environment(owner), settle: 0.8)
+        XCTAssertEqual(f.step, .choose)
+        XCTAssertNotNil(f.backupsProblem, "shown on the choice screen, with Check Again")
+        var checked = 0
+        await Fixture.render(Form { BackupsProblem(why: "x") { checked += 1 } })
+        BackupsProblem(why: "x") { checked += 1 }.checkAgain()
+        XCTAssertEqual(checked, 1)
+    }
     func testAFailedJoinGoesBackToTheChoice() async {
         let f = flow(wire(owned: false), hub: FakeHub(owner: true), steps: [.gettingNetwork], fail: TiltError("The hub said no."))
         await f.begin()

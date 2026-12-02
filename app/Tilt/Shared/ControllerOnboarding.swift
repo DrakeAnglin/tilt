@@ -20,6 +20,8 @@ actor ControllerOnboarding {
     private let leftBluetooth: @Sendable () async -> Void
     /// It took the hub's network and left Bluetooth: a second try only waits for it on the hub again.
     private var moved = false
+    /// The backup it was restored from: a second try takes that one's place, whatever the picker says by then.
+    private var restored: String?
 
     /// `transport`: sealed commands to the new controller over Bluetooth.
     /// `look`: the controller's hello at an address (nil when it does not answer). `leftBluetooth`: it is off Bluetooth now.
@@ -61,7 +63,7 @@ actor ControllerOnboarding {
             // restart by itself when it joins (one on Wi-Fi firmware restarts anyway, in swapFirmware).
             if onThread && restore != nil { try? await controller.restart() }
             await leftBluetooth()
-            moved = true
+            moved = true; restored = restore
         }
         step(.waitingOnHub)
         let host = HubApi.controller(hello.id, hubHost: hubHost)
@@ -78,9 +80,25 @@ actor ControllerOnboarding {
             try await sleep(.seconds(2))
         }
         // The hub notes this first Owner's key (made over Bluetooth), so a later change of people on the hub reaches it.
+        // The hub sync sends it again until the hub takes it (HubRooms.sync).
         try? await hub.have(controller: hello.id, cid: paired.cid.hex)
-        if let restore, restore != hello.id { await hub.replace(old: restore, new: hello.id) }
+        if let old = restored, old != hello.id { try await takePlace(of: old, hub: hub) }
         step(.done)
+    }
+
+    /// The new controller takes the old one's place in Apple Home: up to 5 tries, 2 s apart. After a failed try the
+    /// hub's list says whether it is done anyway: the new one listed and the old one gone (the answer was lost, or the
+    /// old one held no place, so there is nothing to take).
+    private func takePlace(of old: String, hub: HubClient) async throws {
+        var why = ""
+        for attempt in 0..<5 {
+            if attempt > 0 { try await sleep(.seconds(2)) }
+            do { try await hub.replace(old: old, new: hello.id); return } catch {
+                why = (error as? TiltError).flatMap { $0.refused ? $0.message : nil } ?? "the Tilt Hub did not answer"
+            }
+            if let ids = try? await hub.info().c.map(\.id), ids.contains(hello.id), !ids.contains(old) { return }
+        }
+        throw TiltError("It is on your Tilt Hub, but it did not take the old controller's place in Apple Home (\(why)). Tap Connect to the Tilt Hub to try again.")
     }
 }
 
