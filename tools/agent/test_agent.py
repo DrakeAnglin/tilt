@@ -751,10 +751,11 @@ class LockTest(unittest.TestCase):
             cmd = 'echo start >>"$0"; sleep 2; echo end >>"$0"'
             env = dict(os.environ, TILT_LOCK_POLL='1')
             runs = [subprocess.Popen([os.path.join(here, 'lock.sh'), lock, 'sh', '-c', cmd, log], env=env,
-                                     stderr=subprocess.DEVNULL) for _ in range(2)]
-            self.assertEqual([p.wait(timeout=30) for p in runs], [0, 0])
+                                     stderr=subprocess.PIPE, text=True) for _ in range(2)]
+            said = [p.communicate(timeout=30)[1] for p in runs]   # what each run said: shown on a failure
+            self.assertEqual([p.returncode for p in runs], [0, 0], said)
             with open(log) as f:
-                self.assertEqual(f.read().split(), ['start', 'end', 'start', 'end'])
+                self.assertEqual(f.read().split(), ['start', 'end', 'start', 'end'], said)
             self.assertFalse(os.path.exists(lock))
 
     def test_term_reaches_the_command_and_the_lock_goes_after_it(self):

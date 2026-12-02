@@ -16,7 +16,10 @@ LOCK=$1; shift
 SAID=""
 until mkdir "$LOCK" 2>/dev/null; do
   HOLDER=$(cat "$LOCK/pid" 2>/dev/null || true)
-  if [ -n "$HOLDER" ] && ! kill -0 "$HOLDER" 2>/dev/null; then
+  # Gone only when it still is a moment later, under the same pid: a holder that just let go and a new one that just
+  # took the lock are not mistaken for a dead one.
+  if [ -n "$HOLDER" ] && ! kill -0 "$HOLDER" 2>/dev/null && sleep 1 && [ -d "$LOCK" ] &&
+     [ "$(cat "$LOCK/pid" 2>/dev/null || true)" = "$HOLDER" ] && ! kill -0 "$HOLDER" 2>/dev/null; then
     echo "$SAY: the holder ($(cat "$LOCK/owner" 2>/dev/null)) is gone; taking the lock." >&2
     mv "$LOCK" "$LOCK.stale.$$" 2>/dev/null && rm -rf "$LOCK.stale.$$"; SAID=""; continue
   fi
@@ -35,8 +38,10 @@ echo "$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)") pid $$" 
 trap '[ "$(cat "$LOCK/pid" 2>/dev/null)" = $$ ] && rm -rf "$LOCK"' EXIT
 # The command runs in the background so a signal reaches this script while it runs; a background command would
 # otherwise ignore INT and read /dev/null, so INT is set back to the default and stdin (when open) is passed on.
+# The EXIT trap goes too: a subshell that ran it would let go of the lock while the command runs ($$ there is still
+# this script's pid).
 if [ -e /dev/fd/0 ]; then exec 3<&0; else exec 3</dev/null; fi
-( trap - INT QUIT; exec "$@" 0<&3 3<&- ) &
+( trap - INT QUIT EXIT; exec "$@" 0<&3 3<&- ) &
 CHILD=$!
 trap 'kill -INT "$CHILD" 2>/dev/null' INT
 trap 'kill -TERM "$CHILD" 2>/dev/null' TERM
