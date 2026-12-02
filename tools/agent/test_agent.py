@@ -686,6 +686,102 @@ class ClearStaleLabelTest(unittest.TestCase):
         self.assertNotIn('remove-label', log)
 
 
+class LockTest(unittest.TestCase):
+    """tools/agent/lock.sh: one holder at a time on this Mac, waits for a live holder, takes over from a gone one."""
+
+    def run_lock(self, lock, *cmd, timeout=30, **kw):
+        import subprocess
+        here = os.path.dirname(os.path.abspath(__file__))
+        env = dict(os.environ, TILT_LOCK_POLL='1')
+        return subprocess.run([os.path.join(here, 'lock.sh'), lock, *cmd], env=env, capture_output=True, text=True,
+                              timeout=timeout, **kw)
+
+    def test_runs_the_command_with_its_owner_and_lets_go(self):
+        import subprocess, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            r = self.run_lock(lock, 'sh', '-c', 'cat "$0/owner"; exit 3', lock)
+            self.assertEqual(r.returncode, 3, r.stderr)
+            top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip()
+            checkout = os.path.basename(top or os.getcwd())
+            self.assertRegex(r.stdout.strip(), r'^%s pid [0-9]+$' % checkout)
+            self.assertFalse(os.path.exists(lock))
+
+    def test_takes_over_a_lock_whose_holder_is_gone(self):
+        import subprocess, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            dead = subprocess.Popen(['true'])
+            dead.wait()
+            os.makedirs(lock)
+            with open(os.path.join(lock, 'pid'), 'w') as f:
+                f.write(str(dead.pid))
+            r = self.run_lock(lock, 'true', timeout=20)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(os.path.exists(lock))
+
+    def test_waits_for_a_live_holder_and_says_so_once(self):
+        import subprocess, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            ran = os.path.join(tmp, 'ran')
+            os.makedirs(lock)
+            with open(os.path.join(lock, 'pid'), 'w') as f:
+                f.write(str(os.getpid()))
+            with open(os.path.join(lock, 'owner'), 'w') as f:
+                f.write('other-checkout pid %d\n' % os.getpid())
+            here = os.path.dirname(os.path.abspath(__file__))
+            p = subprocess.Popen([os.path.join(here, 'lock.sh'), lock, 'touch', ran], env=dict(os.environ, TILT_LOCK_POLL='1'),
+                                 stderr=subprocess.PIPE, text=True)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                p.wait(timeout=3)  # three polls and more
+            p.kill()
+            err = p.communicate()[1]
+            self.assertFalse(os.path.exists(ran))
+            self.assertTrue(os.path.exists(lock))
+            self.assertEqual(err.count('waiting for'), 1, err)
+            self.assertIn('other-checkout', err)
+
+    def test_two_runs_take_turns(self):
+        import subprocess, tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            log = os.path.join(tmp, 'log')
+            cmd = 'echo start >>"$0"; sleep 2; echo end >>"$0"'
+            env = dict(os.environ, TILT_LOCK_POLL='1')
+            runs = [subprocess.Popen([os.path.join(here, 'lock.sh'), lock, 'sh', '-c', cmd, log], env=env,
+                                     stderr=subprocess.DEVNULL) for _ in range(2)]
+            self.assertEqual([p.wait(timeout=30) for p in runs], [0, 0])
+            with open(log) as f:
+                self.assertEqual(f.read().split(), ['start', 'end', 'start', 'end'])
+            self.assertFalse(os.path.exists(lock))
+
+    def test_term_reaches_the_command_and_the_lock_goes_after_it(self):
+        import signal, subprocess, tempfile, time
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            done = os.path.join(tmp, 'done')
+            ready = os.path.join(tmp, 'ready')
+            # On TERM the command waits a moment, then says whether the lock was still there while it ended.
+            cmd = ('trap \'sleep 1; [ -d "$1" ] && echo held >"$2"; exit 7\' TERM; touch "$3"; '
+                   'while :; do sleep 0.1; done')
+            p = subprocess.Popen([os.path.join(here, 'lock.sh'), lock, 'sh', '-c', cmd, 'x', lock, done, ready],
+                                 env=dict(os.environ, TILT_LOCK_POLL='1'), stderr=subprocess.DEVNULL, start_new_session=True)
+            # A failed run leaves no command looping behind it.
+            self.addCleanup(lambda: p.poll() is not None or os.killpg(p.pid, signal.SIGKILL))
+            for _ in range(100):
+                if os.path.exists(ready):
+                    break
+                time.sleep(0.1)
+            p.send_signal(signal.SIGTERM)
+            self.assertEqual(p.wait(timeout=20), 7)
+            with open(done) as f:
+                self.assertEqual(f.read().strip(), 'held')
+            self.assertFalse(os.path.exists(lock))
+
+
 class BuildLockTest(unittest.TestCase):
     def test_runs_the_command_and_lets_go(self):
         import subprocess, tempfile
@@ -720,8 +816,9 @@ class BuildLockTest(unittest.TestCase):
         import subprocess, tempfile, shutil
         here = os.path.dirname(os.path.abspath(__file__))
         with tempfile.TemporaryDirectory() as tmp:
-            # A copy of build_lock.sh next to a fake clean_worktrees.sh that says how it was run.
+            # A copy of build_lock.sh (and the lock.sh it uses) next to a fake clean_worktrees.sh that says how it was run.
             shutil.copy(os.path.join(here, 'build_lock.sh'), tmp)
+            shutil.copy(os.path.join(here, 'lock.sh'), tmp)
             seen = os.path.join(tmp, 'seen')
             with open(os.path.join(tmp, 'clean_worktrees.sh'), 'w') as f:
                 f.write('#!/bin/sh\n[ -d "$TILT_BUILD_LOCK" ] && echo "held=$TILT_BUILD_LOCK_HELD" > "%s"\n' % seen)

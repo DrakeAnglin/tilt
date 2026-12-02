@@ -1802,6 +1802,7 @@ class AppTestsScript(unittest.TestCase):
 
     XCRUN = r'''#!/bin/sh
 echo "xcrun $*" >>"$FAKE_DIR/calls"
+[ -d "$TILT_APP_TESTS_LOCK" ] && echo held >>"$FAKE_DIR/lock" || echo free >>"$FAKE_DIR/lock"
 case "$1 $2" in
   "--sdk iphonesimulator") echo /no-sdk; exit 0 ;;
   "simctl list")
@@ -1836,6 +1837,7 @@ printf '#!/bin/sh\necho "1 passed, 0 failed"\n' >"$O"; chmod +x "$O"
 
     XCODEBUILD = r'''#!/bin/sh
 echo "xcodebuild $*" >>"$FAKE_DIR/calls"
+[ -d "$TILT_APP_TESTS_LOCK" ] && echo held >>"$FAKE_DIR/lock" || echo free >>"$FAKE_DIR/lock"
 case " $* " in
   *" test-without-building "*)
     if [ -n "$FAKE_XCODE_RC" ]; then
@@ -1847,8 +1849,9 @@ exit 0
 '''
 
     def run_script(self, tmp, booted=False, launch='ok', xcode_rc=None, results=None, start_seconds=None,
-                   shutdown_fails=False, disable_fails=False):
-        """-> (the run, [each stand-in call, in order])."""
+                   shutdown_fails=False, disable_fails=False, timeout=120):
+        """-> (the run, [each stand-in call, in order]). Each run has its own app tests lock in tmp, so it never waits
+        on a real app test run on this Mac."""
         fake = os.path.join(tmp, 'bin')
         os.makedirs(fake)
         for name, text in (('xcrun', self.XCRUN), ('swiftc', self.SWIFTC), ('xcodebuild', self.XCODEBUILD)):
@@ -1858,16 +1861,48 @@ exit 0
         env = {k: v for k, v in os.environ.items() if not k.startswith(('TILT_', 'FAKE_'))}
         env.update(PATH=fake + os.pathsep + os.environ['PATH'], FAKE_DIR=tmp, FAKE_LAUNCH=launch,
                    FAKE_BOOTED='1' if booted else '0', FAKE_SHUTDOWN_FAILS='1' if shutdown_fails else '0',
-                   FAKE_DISABLE_FAILS='1' if disable_fails else '0')
+                   FAKE_DISABLE_FAILS='1' if disable_fails else '0',
+                   TILT_APP_TESTS_LOCK=os.path.join(tmp, 'app-tests.lock'), TILT_LOCK_POLL='1')
         if xcode_rc is not None:
             env['FAKE_XCODE_RC'] = str(xcode_rc)
         if results is not None:
             env['TILT_APP_TEST_RESULTS'] = results
         if start_seconds is not None:
             env['TILT_APP_START_SECONDS'] = str(start_seconds)
-        r = subprocess.run([os.path.join(HERE, 'app_tests.sh')], capture_output=True, text=True, env=env, timeout=120)
+        r = subprocess.run([os.path.join(HERE, 'app_tests.sh')], capture_output=True, text=True, env=env, timeout=timeout)
         with open(os.path.join(tmp, 'calls')) as f:
             return r, f.read().splitlines()
+
+    def lock_states(self, tmp):
+        """'held' or 'free' for the app tests lock at each xcrun and xcodebuild call."""
+        with open(os.path.join(tmp, 'lock')) as f:
+            return f.read().split()
+
+    def test_every_simulator_and_xcode_call_holds_the_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = self.run_script(tmp)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            states = self.lock_states(tmp)
+            self.assertTrue(states and set(states) == {'held'}, states)
+            self.assertEqual(len(states), len([c for c in calls if c.split()[0] in ('xcrun', 'xcodebuild')]))
+            self.assertFalse(os.path.exists(os.path.join(tmp, 'app-tests.lock')))
+
+    def test_a_failed_run_lets_go_of_the_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r, calls = self.run_script(tmp, xcode_rc=65)
+            self.assertEqual(r.returncode, 65, r.stdout + r.stderr)
+            self.assertFalse(os.path.exists(os.path.join(tmp, 'app-tests.lock')))
+
+    def test_a_run_waits_while_another_holds_the_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'app-tests.lock')
+            os.makedirs(lock)
+            with open(os.path.join(lock, 'pid'), 'w') as f:
+                f.write(str(os.getpid()))  # this test: a live holder
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.run_script(tmp, timeout=3)
+            self.assertFalse(os.path.exists(os.path.join(tmp, 'calls')))  # no simctl, no xcodebuild
+            self.assertTrue(os.path.exists(lock))
 
     def index(self, calls, *words):
         """The first call that holds every word, or -1."""

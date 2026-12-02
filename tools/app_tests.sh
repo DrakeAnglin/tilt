@@ -4,7 +4,14 @@
 # (Tests/Unit and Tests/UI: the TiltTests and TiltUITests targets) on a simulator of their own, "Tilt tests".
 # TILT_APP_TEST_RESULTS=<folder> keeps the Xcode tests' evidence there: xcodebuild.log, written as it runs, and the
 # result bundle Tilt.xcresult (the App release dry run uploads it when it fails). Not set: nothing is kept.
+# One run at a time on a Mac: two worktrees would share the iPhone simulator (the first to finish shuts it down under
+# the other) and "Tilt tests", and fight for the CPU the UI tests need. So the whole script runs under the lock
+# /tmp/tilt-app-tests.lock (TILT_APP_TESTS_LOCK sets another), through tools/agent/lock.sh: a second run waits its turn.
 set -e
+LOCK=${TILT_APP_TESTS_LOCK:-/tmp/tilt-app-tests.lock}
+if [ "${TILT_APP_TESTS_LOCKED:-}" != "$LOCK" ]; then
+  TILT_APP_TESTS_LOCKED=$LOCK TILT_LOCK_SAY=app_tests exec "$(dirname "$0")/agent/lock.sh" "$LOCK" "$0" "$@"
+fi
 RES=${TILT_APP_TEST_RESULTS:-}
 if [ -n "$RES" ]; then mkdir -p "$RES"; RES=$(cd "$RES" && pwd); fi
 cd "$(dirname "$0")/../app/Tilt"
