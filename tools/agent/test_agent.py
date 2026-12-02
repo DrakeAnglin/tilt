@@ -859,7 +859,7 @@ class LockTest(unittest.TestCase):
                     lines = f.read().split('\n')[:-1]
                 self.assertEqual(len(lines), 16, said)
                 for i in range(0, 16, 2):   # every start is followed by its own end
-                    self.assertEqual(lines[i].replace('start', 'end'), lines[i + 1], lines)
+                    self.assertEqual(lines[i].replace('start', 'end'), lines[i + 1], (lines, said))
                 self.assertFalse(os.path.exists(lock))
 
     def test_a_lock_that_cannot_be_made_fails_at_once_with_the_reason(self):
