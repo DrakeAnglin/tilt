@@ -758,6 +758,164 @@ class LockTest(unittest.TestCase):
                 self.assertEqual(f.read().split(), ['start', 'end', 'start', 'end'], said)
             self.assertFalse(os.path.exists(lock))
 
+    def test_only_one_waiter_takes_over_a_gone_holder(self):
+        # B is held at the spot of the race (judged the holder gone, not yet taken over) while A takes over and runs.
+        import subprocess, tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            log = os.path.join(tmp, 'log')
+            self.gone_lock(lock)
+            cmd = 'echo start >>"$0"; sleep 5; echo end >>"$0"'
+            env = dict(os.environ, TILT_LOCK_POLL='1')
+            runs = [subprocess.Popen([os.path.join(here, 'lock.sh'), lock, 'sh', '-c', cmd, log], env=dict(env, **extra),
+                                     stderr=subprocess.PIPE, text=True) for extra in ({'TILT_LOCK_PAUSE': '3'}, {})]
+            said = [p.communicate(timeout=60)[1] for p in runs]
+            self.assertEqual([p.returncode for p in runs], [0, 0], said)
+            with open(log) as f:
+                self.assertEqual(f.read().split(), ['start', 'end', 'start', 'end'], said)
+            self.assertFalse(os.path.exists(lock))
+
+    def test_many_waiters_on_a_gone_holder_take_turns(self):
+        import subprocess, tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        for _ in range(3):
+            with tempfile.TemporaryDirectory() as tmp:
+                lock = os.path.join(tmp, 'lock')
+                log = os.path.join(tmp, 'log')
+                self.gone_lock(lock)
+                cmd = 'echo "start $$" >>"$0"; sleep 0.2; echo "end $$" >>"$0"'
+                env = dict(os.environ, TILT_LOCK_POLL='1')
+                runs = [subprocess.Popen([os.path.join(here, 'lock.sh'), lock, 'sh', '-c', cmd, log], env=env,
+                                         stderr=subprocess.PIPE, text=True) for _ in range(8)]
+                said = [p.communicate(timeout=120)[1] for p in runs]
+                self.assertEqual([p.returncode for p in runs], [0] * 8, said)
+                with open(log) as f:
+                    lines = f.read().split('\n')[:-1]
+                self.assertEqual(len(lines), 16, said)
+                for i in range(0, 16, 2):   # every start is followed by its own end
+                    self.assertEqual(lines[i].replace('start', 'end'), lines[i + 1], lines)
+                self.assertFalse(os.path.exists(lock))
+
+    def test_a_lock_that_cannot_be_made_fails_at_once_with_the_reason(self):
+        import tempfile, time
+        with tempfile.TemporaryDirectory() as tmp:
+            ran = os.path.join(tmp, 'ran')
+            t = time.time()
+            r = self.run_lock(os.path.join(tmp, 'no', 'such', 'lock'), 'touch', ran, timeout=10)
+            self.assertEqual(r.returncode, 74, r.stderr)
+            self.assertLess(time.time() - t, 5)
+            self.assertIn('No such file or directory', r.stderr)
+            self.assertNotIn('waiting for', r.stderr)
+            self.assertFalse(os.path.exists(ran))
+
+    def test_a_file_at_the_locks_path_fails_at_once(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            ran = os.path.join(tmp, 'ran')
+            with open(lock, 'w') as f:
+                f.write('mine')
+            r = self.run_lock(lock, 'touch', ran, timeout=10)
+            self.assertEqual(r.returncode, 74, r.stderr)
+            self.assertIn('File exists', r.stderr)
+            self.assertFalse(os.path.exists(ran))
+            with open(lock) as f:
+                self.assertEqual(f.read(), 'mine')
+
+    def test_an_old_lock_with_no_pid_is_taken_over(self):
+        import tempfile, time
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            os.makedirs(lock)
+            old = time.time() - 120
+            os.utime(lock, (old, old))
+            r = self.run_lock(lock, 'true', timeout=20)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(os.path.exists(lock))
+
+    def test_a_new_lock_with_no_pid_is_a_holder_starting(self):
+        import subprocess, tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            ran = os.path.join(tmp, 'ran')
+            os.makedirs(lock)
+            p = subprocess.Popen([os.path.join(here, 'lock.sh'), lock, 'touch', ran], env=dict(os.environ, TILT_LOCK_POLL='1'),
+                                 stderr=subprocess.DEVNULL)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                p.wait(timeout=3)
+            p.kill()
+            p.wait()
+            self.assertTrue(os.path.isdir(lock))
+            self.assertFalse(os.path.exists(ran))
+
+    def live_lock(self, lock):
+        """A lock folder held by this test's own (live) process, owned by "other-checkout"."""
+        os.makedirs(lock)
+        with open(os.path.join(lock, 'pid'), 'w') as f:
+            f.write(str(os.getpid()))
+        with open(os.path.join(lock, 'owner'), 'w') as f:
+            f.write('other-checkout pid %d\n' % os.getpid())
+
+    def test_wait_0_with_a_live_holder_is_busy_at_once(self):
+        import tempfile, time
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            ran = os.path.join(tmp, 'ran')
+            self.live_lock(lock)
+            t = time.time()
+            r = self.run_lock('--wait', '0', lock, 'touch', ran, timeout=10)
+            self.assertEqual(r.returncode, 75, r.stderr)
+            self.assertLess(time.time() - t, 2)
+            self.assertIn('other-checkout', r.stderr)
+            self.assertFalse(os.path.exists(ran))
+            self.assertEqual(sorted(os.listdir(lock)), ['owner', 'pid'])
+            with open(os.path.join(lock, 'pid')) as f:
+                self.assertEqual(f.read(), str(os.getpid()))
+
+    def test_wait_0_still_takes_over_a_gone_holder(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            ran = os.path.join(tmp, 'ran')
+            self.gone_lock(lock)
+            r = self.run_lock('--wait', '0', lock, 'touch', ran, timeout=20)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(os.path.exists(ran))
+            self.assertFalse(os.path.exists(lock))
+
+    def test_wait_2_with_a_live_holder_is_busy_after_2_seconds(self):
+        import tempfile, time
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            ran = os.path.join(tmp, 'ran')
+            self.live_lock(lock)
+            t = time.time()
+            r = self.run_lock('--wait', '2', lock, 'touch', ran, timeout=20)
+            took = time.time() - t
+            self.assertEqual(r.returncode, 75, r.stderr)
+            self.assertGreaterEqual(took, 2)
+            self.assertLess(took, 6)
+            self.assertFalse(os.path.exists(ran))
+
+    def test_the_commands_own_75_passes_through(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            r = self.run_lock(lock, 'sh', '-c', 'exit 75')
+            self.assertEqual(r.returncode, 75, r.stderr)
+            self.assertFalse(os.path.exists(lock))
+
+    def gone_lock(self, lock):
+        """A lock folder whose pid names a process that has ended."""
+        import subprocess
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        os.makedirs(lock)
+        with open(os.path.join(lock, 'pid'), 'w') as f:
+            f.write(str(dead.pid))
+
     def test_term_reaches_the_command_and_the_lock_goes_after_it(self):
         import signal, subprocess, tempfile, time
         here = os.path.dirname(os.path.abspath(__file__))
