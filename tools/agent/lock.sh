@@ -27,8 +27,10 @@ until mkdir "$LOCK" 2>/dev/null; do
   fi
   sleep "${TILT_LOCK_POLL:-30}"
 done
-echo $$ > "$LOCK/pid"
-echo "$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)") pid $$" > "$LOCK/owner"
+# Written aside, then renamed in (one step): a waiting run never reads half a pid ("12" of 12345), finds no such
+# process and takes a live lock over. Linux lets a read see a file half written.
+echo $$ > "$LOCK/pid.$$" && mv -f "$LOCK/pid.$$" "$LOCK/pid"
+echo "$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)") pid $$" > "$LOCK/owner.$$" && mv -f "$LOCK/owner.$$" "$LOCK/owner"
 # Remove the lock only while it is still ours.
 trap '[ "$(cat "$LOCK/pid" 2>/dev/null)" = $$ ] && rm -rf "$LOCK"' EXIT
 # The command runs in the background so a signal reaches this script while it runs; a background command would
