@@ -754,10 +754,10 @@ class ClearStaleLabelTest(unittest.TestCase):
 class LockTest(unittest.TestCase):
     """tools/agent/lock.sh: one holder at a time on this Mac, waits for a live holder, takes over from a gone one."""
 
-    def run_lock(self, lock, *cmd, timeout=30, **kw):
+    def run_lock(self, lock, *cmd, timeout=30, env=None, **kw):
         import subprocess
         here = os.path.dirname(os.path.abspath(__file__))
-        env = dict(os.environ, TILT_LOCK_POLL='1')
+        env = dict(env or os.environ, TILT_LOCK_POLL='1')
         return subprocess.run([os.path.join(here, 'lock.sh'), lock, *cmd], env=env, capture_output=True, text=True,
                               timeout=timeout, **kw)
 
@@ -850,13 +850,10 @@ class LockTest(unittest.TestCase):
                 log = os.path.join(tmp, 'log')
                 self.gone_lock(lock)
                 cmd = 'echo "start $$" >>"$0"; sleep 0.2; echo "end $$" >>"$0"'
-                trace = os.path.join(tmp, 'trace')
-                env = dict(os.environ, TILT_LOCK_POLL='1', TILT_LOCK_TRACE=trace)
+                env = dict(os.environ, TILT_LOCK_POLL='1')
                 runs = [subprocess.Popen([os.path.join(here, 'lock.sh'), lock, 'sh', '-c', cmd, log], env=env,
                                          stderr=subprocess.PIPE, text=True) for _ in range(8)]
                 said = [p.communicate(timeout=120)[1] for p in runs]
-                with open(trace) as f:
-                    said = f.read()[-60000:]
                 self.assertEqual([p.returncode for p in runs], [0] * 8, said)
                 with open(log) as f:
                     lines = f.read().split('\n')[:-1]
@@ -939,6 +936,26 @@ class LockTest(unittest.TestCase):
             self.assertIn('other-checkout', r.stderr)
             self.assertFalse(os.path.exists(ran))
             self.assertEqual(sorted(os.listdir(lock)), ['owner', 'pid'])
+            with open(os.path.join(lock, 'pid')) as f:
+                self.assertEqual(f.read(), str(os.getpid()))
+
+    def test_a_mkdir_command_that_says_made_for_a_folder_already_there_lets_no_one_in(self):
+        # The mkdir command on CI told two runs that made the same folder at the same moment that each had made it.
+        # Here a stand-in mkdir says "made" every time: the lock must not trust it.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            ran = os.path.join(tmp, 'ran')
+            bin_dir = os.path.join(tmp, 'bin')
+            os.makedirs(bin_dir)
+            with open(os.path.join(bin_dir, 'mkdir'), 'w') as f:
+                f.write('#!/bin/sh\n/bin/mkdir "$@" 2>/dev/null; exit 0\n')
+            os.chmod(os.path.join(bin_dir, 'mkdir'), 0o755)
+            self.live_lock(lock)
+            r = self.run_lock('--wait', '0', lock, 'touch', ran, timeout=10,
+                              env=dict(os.environ, PATH=bin_dir + os.pathsep + os.environ['PATH']))
+            self.assertEqual(r.returncode, 75, r.stderr)
+            self.assertFalse(os.path.exists(ran))
             with open(os.path.join(lock, 'pid')) as f:
                 self.assertEqual(f.read(), str(os.getpid()))
 
