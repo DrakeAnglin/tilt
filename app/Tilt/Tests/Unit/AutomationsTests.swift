@@ -128,6 +128,39 @@ final class SceneStoreTests: XCTestCase {
         store.prune(controller: "z")
         XCTAssertEqual(store.scenes.map(\.name), ["B"])
     }
+    func testARefreshDuringAWriteThatLeavesTheControllerOutDoesNotCrash() async throws {
+        let t = Recorder(), mid = MidWrite(t)
+        let c = Controller(record: ControllerRecord(id: "c1", name: "Room", host: "10.0.0.9", cid: "0000000000000001", owner: true),
+                           client: ControllerClient(transport: mid))
+        c.state = try? await c.client.state()
+        let store = SceneStore()
+        await store.load([c])
+        // during the Scene write, a refresh that cannot read this controller: it drops out of what was read
+        await mid.during {
+            await t.refuse(Api.scenes)
+            await store.load([c])
+            await t.allow(Api.scenes)
+        }
+        try await store.save(BlindScene(name: "Late read", tilts: [BlindTarget(controller: c.id, blind: 0): 30]), controllers: [c])
+        XCTAssertTrue(store.scenes.contains { $0.name == "Late read" }, "the Scene is saved")
+        await store.load([c])
+        XCTAssertTrue(store.scenes.contains { $0.name == "Late read" && $0.seen }, "a later refresh shows it on the controller")
+    }
+}
+
+/// A transport that runs `work` once, in the middle of the next Scene write (after it was sent, before it answers).
+actor MidWrite: ControllerTransport {
+    nonisolated let host = "10.0.0.9"
+    private let inner: Recorder
+    private var work: (@MainActor @Sendable () async -> Void)?
+    init(_ inner: Recorder) { self.inner = inner }
+    func during(_ w: @escaping @MainActor @Sendable () async -> Void) { work = w }
+    func move(to host: String) {}
+    func call(_ command: String) async throws -> Data {
+        let answer = try await inner.call(command)
+        if command.hasPrefix("/api/scene?"), let w = work { work = nil; await w() }
+        return answer
+    }
 }
 
 /// A location source that answers as told.
