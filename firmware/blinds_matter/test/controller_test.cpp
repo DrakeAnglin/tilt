@@ -2374,6 +2374,27 @@ static void testRecoverEnds() {
   lockedDo(recoverTick);
   CHECK(recover.slot < 0 && slotOf(o) >= 0 && keys[slotOf(o)].role == 1 && logSeq == seq, "the attempt is over, nothing else removed");
 }
+// The request turned down, and another phone's Join request put in the same key place before the next tick: that
+// phone is not the one recovering (#355).
+static void testRecoverPlaceTaken() {
+  SimPhone o, r, w;
+  std::string out;
+  recoverSetUp(o);
+  CHECK(recoverStart(r.body("Lost"), out) == 200 && r.finish(out), "a Recovery starts");
+  int place = slotOf(r);
+  CHECK(send(o, "/api/approve?cid=" + r.cidHex() + "&ok=0").out == OK, "an Owner turns the request down");
+  CHECK(askJoin(w, "Kid") && slotOf(w) == place && keys[place].used == 2, "another phone asks to join: the same key place");
+  uint32_t seq = logSeq;
+  lockedDo(recoverTick);
+  CHECK(recover.slot < 0 && logSeq == seq, "the recovery ends, nothing logged");
+  host::turnByHand(1, -90);                        // closed up
+  recoverTicks();
+  host::turnByHand(1, 180);                        // closed down
+  recoverTicks();
+  host::turnByHand(1, -90);                        // open
+  recoverTicks();
+  CHECK(slotOf(w) == place && keys[place].used == 2 && keys[place].role == 0, "turning the blind through the three steps: the other phone is still only waiting");
+}
 static void testRecoverFull() {
   SimPhone o, r;
   recoverSetUp(o);
@@ -4882,6 +4903,7 @@ int main(int argc, char **argv) {
   testRecoverRefused();
   testRecoverWhole();
   testRecoverEnds();
+  testRecoverPlaceTaken();
   testRecoverFull();
   testOnTrial();
   testReleaseSignature();
