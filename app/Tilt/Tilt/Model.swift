@@ -70,7 +70,7 @@ final class Controller: Identifiable {
                 catch LinkProblem.notPaired { answer = .notPaired }
                 catch { answer = .failed }
                 let o = ControllerPoll.reconcile(answer, record: self.record, memory: memory, asked: self.asked,
-                                                 moving: (self.state?.mv ?? -1) >= 0, boost: self.boost)
+                                                 moving: (self.state?.mv ?? -1) >= 0, boost: self.boost, nameOwed: NameOwed.ids.contains(self.id))
                 memory = o.memory
                 if o.record != self.record { self.record = o.record }
                 if let on = o.online { self.online = on }
@@ -98,6 +98,9 @@ final class Controller: Identifiable {
             // May run alongside a setup's own admitHub: harmless, a request already let in is not let in again.
             if let h = try? hub.client() { _ = await h.admitHub(on: client, controllerId: id) }
         case .batteryNotice(let name, let reading): BatteryAlerts.check(id: id, name: name, reading: reading)
+        case .tellName:
+            let client = client, cid = record.cid, name = AppModel.myName
+            await NameOwed.tell(id) { try await client.rename(cid: cid, to: name) }
         }
     }
     func stop() { task?.cancel(); task = nil; gate.end() }
@@ -187,8 +190,9 @@ final class AppModel {
         let n = NameRule.fit(name.trimmingCharacters(in: .whitespaces), bytes: NameRule.phoneBytes)
         guard !n.isEmpty else { return }
         AppModel.myName = n
-        for c in controllers { Task { try? await c.client.rename(cid: c.record.cid, to: n) } }
-        if hub.status == .connected, let h = try? hub.client() { Task { try? await h.rename(to: n) } }   // an old hub says no: ignored
+        // One that does not answer is sent the name again when it next does (NameOwed).
+        for c in controllers { let client = c.client, cid = c.record.cid; Task { await NameOwed.tell(c.id) { try await client.rename(cid: cid, to: n) } } }
+        if hub.status == .connected, let r = hub.record, let h = try? hub.client() { Task { await NameOwed.tell(r.id) { try await h.rename(to: n) } } }   // an old hub says no: ignored
     }
 
     /// The Tilt Hub, how a controller is asked over HTTP (hello and Pairing), and the client for a saved controller.
@@ -310,6 +314,22 @@ final class AppModel {
         SceneStore.shared.prune(controller: c.id)          // scenes that only moved this controller's blinds go with it
         waiting.removeAll { $0.id == c.id }
         save()
+    }
+}
+
+/// The controllers and the Tilt Hub (by id) that did not get this person's new display name because they did not
+/// answer. Each is sent it again when it next answers (ControllerPoll's tellName; HubWatch.refresh for the hub). A
+/// refusal counts as answered: an old hub's "no" stays ignored.
+@MainActor
+enum NameOwed {
+    static var ids: Set<String> { Set(UserDefaults.standard.stringArray(forKey: Prefs.nameOwed) ?? []) }
+    /// Send the name to `id` with `send`: owed when it did not answer, no longer owed once it answered (yes or no).
+    static func tell(_ id: String, _ send: () async throws -> Void) async {
+        var owed = false
+        do { try await send() } catch let e as TiltError where e.refused {} catch { owed = true }
+        var s = ids
+        if owed { s.insert(id) } else { s.remove(id) }
+        UserDefaults.standard.set(s.sorted(), forKey: Prefs.nameOwed)
     }
 }
 

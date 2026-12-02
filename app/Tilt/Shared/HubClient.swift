@@ -116,7 +116,7 @@ struct HubClient: Sendable {
     private func json<T: Decodable>(_ command: String, as: T.Type = T.self, refused: String = "The Tilt Hub said no.") async throws -> T {
         let d = try await transport.call(command)
         let a = try JSONDecoder().decode(Answer.self, from: d)
-        if (a.ok ?? 1) != 1 { throw TiltError((a.err ?? refused).capitalizedFirst) }
+        if (a.ok ?? 1) != 1 { throw TiltError((a.err ?? refused).capitalizedFirst, refused: true) }
         return try JSONDecoder().decode(T.self, from: d)
     }
     private struct Answer: Decodable { let ok: Int?; let err: String? }
@@ -163,17 +163,18 @@ struct HubClient: Sendable {
         struct N: Decodable { let ds: String }
         return try await json(HubApi.network, as: N.self).ds
     }
-    /// The settings backups the hub keeps. None when it cannot say.
-    func backups() async -> [HubBackup] {
+    /// The settings backups the hub keeps. Throws when it cannot say ("none" and "could not ask" are not the same).
+    func backups() async throws -> [HubBackup] {
         struct L: Decodable { let b: [HubBackup] }
-        return (try? await json(HubApi.backups, as: L.self).b) ?? []
+        return try await json(HubApi.backups, as: L.self).b
     }
     /// One backup, as hex (for ControllerClient.restore).
     func backup(_ id: String) async throws -> String {
         struct B: Decodable { let d: String }
         return try await json(HubApi.backup(id: id), as: B.self).d
     }
-    func replace(old: String, new: String) async { try? await send(HubApi.replace(old: old, new: new)) }
+    /// Throws the hub's reason when it does not take the old one's place (ControllerOnboarding tries again).
+    func replace(old: String, new: String) async throws { try await send(HubApi.replace(old: old, new: new)) }
     func allowUpload(for controller: String) async throws { try await send(HubApi.allowUpload(controller: controller)) }
     func allowHubUpdate() async throws { try await send(HubApi.allowHubUpdate) }
 

@@ -172,6 +172,8 @@ final class BluetoothSetupFlow {
     var problem: String?
     var hubStatus = ""
     var backups: [HubBackup] = []
+    /// The hub could not be asked for its backups (not the same as "it kept none"): said on the choice screen.
+    var backupsProblem: String?
     var restoreFrom = ""                                     // "" = start fresh
     private var paired: Paired?
     @ObservationIgnored private var transport: (any ControllerTransport)?   // sealed commands over Bluetooth, once paired
@@ -218,12 +220,16 @@ final class BluetoothSetupFlow {
         } catch { problem = error.localizedDescription }
     }
     func lookForHub() async {
+        backupsProblem = nil
         hub.start()
         await hub.refresh()
         guard hub.isOwner, let h = hello else { return }
         let mine = mine()
         // This controller's own backup (it was reset), or one of a controller that is gone (it is replaced).
-        backups = (await (try? hub.client())?.backups() ?? []).filter { $0.id == h.id || !mine.contains($0.id) }
+        do { backups = try await hub.client().backups().filter { $0.id == h.id || !mine.contains($0.id) } } catch {
+            backups = []
+            backupsProblem = "Tilt could not ask your Tilt Hub for saved settings, so a restore is not offered."
+        }
         if backups.contains(where: { $0.id == h.id }) { restoreFrom = h.id }
     }
     /// Onto the Tilt Hub: the steps are ControllerOnboarding's (Shared/ControllerOnboarding.swift).
@@ -283,6 +289,7 @@ struct BluetoothSetupView: View {
                         Button("Check Again", systemImage: "arrow.clockwise") { Task { await flow.lookForHub() } }
                     }
                 } else {
+                    if let why = flow.backupsProblem { BackupsProblem(why: why) { Task { await flow.lookForHub() } } }
                     if !flow.backups.isEmpty {
                         Section {
                             Picker("Settings", selection: $flow.restoreFrom) {
@@ -319,6 +326,18 @@ struct BluetoothSetupView: View {
         }
         .navigationTitle("New Controller").navigationBarTitleDisplayMode(.inline)
         .task { await flow.begin() }
+    }
+}
+
+/// The hub's backups could not be read: said, with a way to ask again. Starting fresh stays the Owner's call.
+struct BackupsProblem: View {
+    let why: String
+    let checkAgain: () -> Void
+    var body: some View {
+        Section {
+            Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.warning)
+            Button("Check Again", systemImage: "arrow.clockwise", action: checkAgain)
+        }
     }
 }
 

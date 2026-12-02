@@ -5,7 +5,9 @@ import Foundation
 
 struct TiltError: LocalizedError {
     let message: String
-    init(_ m: String) { message = m }
+    /// The device answered, and said no (its own reason): not a lost answer.
+    let refused: Bool
+    init(_ m: String, refused: Bool = false) { message = m; self.refused = refused }
     var errorDescription: String? { message }
 }
 

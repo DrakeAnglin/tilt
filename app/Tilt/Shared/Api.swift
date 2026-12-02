@@ -94,6 +94,8 @@ enum Prefs {
     static let firmwareSource = "fwSource"
     /// When a controller last answered, by its id.
     static func lastSeen(_ id: String) -> String { "seen.\(id)" }
+    /// The ids that did not get this person's new display name yet (NameOwed).
+    static let nameOwed = "nameOwed"
 }
 
 /// First launch: ask for the person's name only while none is saved and they have not tapped Not Now. Sign in with

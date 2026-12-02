@@ -16,6 +16,7 @@ enum ControllerPoll {
         case loadRequests                  // the count of open Join requests changed
         case admitHub                      // tell the controller which key is the Tilt Hub's
         case batteryNotice(name: String, reading: BatteryReading)   // not on a hub: the phone judges the battery itself
+        case tellName                      // this person's display name did not reach it when it changed: send it now
     }
     enum Next: Equatable { case after(Duration), denied, removed }   // ask again, or stop for good
     struct Outcome: Equatable {
@@ -34,9 +35,10 @@ enum ControllerPoll {
     static let missesToUnreachable = 3
 
     /// `asked`: the count of Join requests the last loadRequests saw. `moving`: the last known state has a move under way
-    /// (for `.state` the new state's own `mv` is used). `boost`: a setup screen is watching, ask often.
+    /// (for `.state` the new state's own `mv` is used). `boost`: a setup screen is watching, ask often. `nameOwed`: a
+    /// new display name did not reach it (NameOwed).
     static func reconcile(_ answer: Answer, record: ControllerRecord, memory: Memory,
-                          asked: Int, moving: Bool, boost: Bool) -> Outcome {
+                          asked: Int, moving: Bool, boost: Bool, nameOwed: Bool = false) -> Outcome {
         func gap(_ fast: Bool) -> Duration { fast || boost ? fastGap : slowGap }
         switch answer {
         case .state(let s):
@@ -54,6 +56,7 @@ enum ControllerPoll {
             // Set up before the controller knew which key is the hub's: tell it (once per start of the app).
             if r.owner, r.onHub, s.hkey == 0, !m.hubKeyTold { m.hubKeyTold = true; effects.append(.admitHub) }
             if !r.onHub { effects.append(.batteryNotice(name: s.name, reading: s.batt.reading)) }   // on a hub: the hub's push alerts
+            if nameOwed { effects.append(.tellName) }
             return Outcome(record: r, memory: m, online: true, answered: true, effects: effects, next: .after(gap(s.mv >= 0)))
         case .waiting:
             return Outcome(record: record, memory: memory, online: true, answered: false, effects: [],
