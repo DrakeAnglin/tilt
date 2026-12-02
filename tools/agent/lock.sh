@@ -42,11 +42,12 @@ WAITED=0
 #   take <lock> <pid>     take over, when the lock still holds the pid judged gone ("": still no pid, over a minute
 #                         old) and that process is still gone
 #   release <lock> <pid>  let go, when the lock still holds this pid (ours)
-# take and release run under the guard, so no two of them ever run at once; exit 0 when the folder was moved away
-# (then removed).
+# take and release run under the guard, so no two of them ever run at once: exit 0 when the folder was moved away
+# (then removed), 1 when the step no longer applies (another run got there first, the holder is back), 74 when it
+# failed (the guard or the move hit an error: says why).
 LOCKPY='
 import fcntl, os, shutil, sys, time
-mode, lock, arg = sys.argv[1:4]
+mode, lock, arg, say = sys.argv[1:5]
 if mode == "make":
     for _ in (1, 2):
         try:
@@ -56,7 +57,7 @@ if mode == "make":
             if os.path.isdir(lock):
                 sys.exit(1)
             err = e
-    sys.stderr.write("%s: cannot make the lock %s: %s\n" % (arg, lock, err.strerror))
+    sys.stderr.write("%s: cannot make the lock %s: %s\n" % (say, lock, err.strerror))
     sys.exit(74)
 def gone(pid):
     try:
@@ -66,30 +67,37 @@ def gone(pid):
     except PermissionError:
         return False
     return False
-with open(lock + ".takeover", "a") as guard:
-    fcntl.flock(guard, fcntl.LOCK_EX)
-    try:
-        with open(os.path.join(lock, "pid")) as f:
-            pid = f.read().strip()
-    except (FileNotFoundError, NotADirectoryError):
-        pid = ""
-    if not os.path.isdir(lock) or pid != arg:
-        sys.exit(1)
-    if mode == "take" and pid and not gone(pid):
-        sys.exit(1)
-    if mode == "take" and not pid and time.time() - os.stat(lock).st_mtime <= 60:
-        sys.exit(1)
-    stale = "%s.stale.%d" % (lock, os.getpid())
-    try:
+step = "take the lock over" if mode == "take" else "let go of the lock"
+try:
+    with open(lock + ".takeover", "a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        try:
+            with open(os.path.join(lock, "pid")) as f:
+                pid = f.read().strip()
+        except (FileNotFoundError, NotADirectoryError):
+            pid = ""
+        if not os.path.isdir(lock) or pid != arg:
+            sys.exit(1)
+        if mode == "take" and pid and not gone(pid):
+            sys.exit(1)
+        if mode == "take" and not pid and time.time() - os.stat(lock).st_mtime <= 60:
+            sys.exit(1)
+        stale = "%s.stale.%d" % (lock, os.getpid())
         os.rename(lock, stale)
-    except OSError as e:
-        sys.exit("could not move the lock away: %s" % e)
+except Exception as e:
+    sys.stderr.write("%s: cannot %s %s: %s\n" % (say, step, lock, getattr(e, "strerror", None) or e))
+    sys.exit(74)
 shutil.rmtree(stale, ignore_errors=True)
 '
-take_over() { python3 -c "$LOCKPY" take "$LOCK" "$1"; }
+# Exit 0 taken over, 1 no longer applies (back to the loop); anything else: it failed and said why, so stop (74).
+take_over() {
+  python3 -c "$LOCKPY" take "$LOCK" "$1" "$SAY"; TRC=$?
+  [ "$TRC" -le 1 ] || exit 74
+  return "$TRC"
+}
 
 while :; do
-  python3 -c "$LOCKPY" make "$LOCK" "$SAY"; RC=$?
+  python3 -c "$LOCKPY" make "$LOCK" - "$SAY"; RC=$?
   [ "$RC" = 0 ] && break
   [ "$RC" = 74 ] && exit 74
   [ "$RC" = 1 ] || { echo "$SAY: could not make the lock (python3 exit $RC)." >&2; exit 74; }
@@ -136,7 +144,7 @@ fi
 echo "$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)") pid $$" > "$LOCK/owner.$$" && mv -f "$LOCK/owner.$$" "$LOCK/owner"
 # Let go only while the lock is still ours, under the guard: the look and the move are one step, so a late release
 # can never remove the next holder's new lock.
-trap 'python3 -c "$LOCKPY" release "$LOCK" $$' EXIT
+trap 'python3 -c "$LOCKPY" release "$LOCK" $$ "$SAY"' EXIT
 # The command runs in the background so a signal reaches this script while it runs; a background command would
 # otherwise ignore INT and read /dev/null, so INT is set back to the default and stdin (when open) is passed on.
 # The EXIT trap goes too: a subshell that ran it would let go of the lock while the command runs ($$ there is still

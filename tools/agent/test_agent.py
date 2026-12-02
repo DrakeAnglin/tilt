@@ -959,6 +959,41 @@ class LockTest(unittest.TestCase):
             with open(os.path.join(lock, 'pid')) as f:
                 self.assertEqual(f.read(), str(os.getpid()))
 
+    def test_a_takeover_that_fails_says_why_and_stops(self):
+        # A gone holder whose lock cannot be moved away (its folder is read-only): not a wait forever, not a retry.
+        import stat, tempfile, time
+        with tempfile.TemporaryDirectory() as tmp:
+            ro = os.path.join(tmp, 'ro')
+            lock = os.path.join(ro, 'lock')
+            ran = os.path.join(tmp, 'ran')
+            self.gone_lock(lock)
+            os.chmod(ro, stat.S_IRUSR | stat.S_IXUSR)
+            try:
+                t = time.time()
+                for wait in ((), ('--wait', '0')):
+                    r = self.run_lock(*wait, lock, 'touch', ran, timeout=20)
+                    self.assertEqual(r.returncode, 74, r.stderr)
+                    self.assertIn('Permission denied', r.stderr)
+                    self.assertNotIn('Traceback', r.stderr)
+                    self.assertFalse(os.path.exists(ran))
+                self.assertLess(time.time() - t, 10)
+            finally:
+                os.chmod(ro, stat.S_IRWXU)
+
+    def test_a_pid_that_cannot_be_written_lets_go_and_stops(self):
+        # umask 0777: the lock folder is made with no rights in it, so the pid cannot be written.
+        import subprocess, tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            ran = os.path.join(tmp, 'ran')
+            r = subprocess.run(['sh', '-c', 'umask 0777; exec "$0" "$@"', os.path.join(here, 'lock.sh'), lock, 'touch', ran],
+                               env=dict(os.environ, TILT_LOCK_POLL='1'), capture_output=True, text=True, timeout=20)
+            self.assertEqual(r.returncode, 74, r.stderr)
+            self.assertIn('could not write the pid', r.stderr)
+            self.assertFalse(os.path.exists(lock))
+            self.assertFalse(os.path.exists(ran))
+
     def test_wait_0_still_takes_over_a_gone_holder(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:

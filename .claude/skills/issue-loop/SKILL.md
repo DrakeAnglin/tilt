@@ -22,7 +22,7 @@ One run takes **one issue**. Do not stop to ask the owner anything: decide, or h
    tools/agent/lock.sh ~/.claude/tilt-issue-loop.take sh -c '[ "$(cat "$1" 2>/dev/null)" = "$2" ] && echo "$3" > "$1"' take ~/.claude/tilt-issue-loop.lock "$JUDGED" "$(date -u +%FT%TZ) $SESSION"
    ```
 
-   Exit 0: the lock is yours, holding the new line (keep it for the next refresh). Exit 1: on a take, another run took it first: stop now, say "Loop busy". On a refresh, a newer run took over from you: stop at once, change nothing more, say "Taken over", and end. Remove the lock as the last thing you do, however the run ends.
+   Exit 0: the lock is yours, holding the new line (keep it for the next refresh). Exit 1: on a take, another run took it first: stop now, say "Loop busy". On a refresh, a newer run took over from you: stop at once, change nothing more, say "Taken over", and end. Any other exit (74: the guard folder cannot be made): stop, change nothing, and say the error. A run that holds the lock removes it as the last thing it does, however the run ends; a run that never held it, or was taken over, leaves it alone (it is the other run's).
 2. `git fetch origin`. Never pull, switch branch or edit in the main checkout: the owner and other agents use it.
 
 ## 1. Pick
