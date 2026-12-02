@@ -22,6 +22,8 @@
 # the command has ended (a simulator or build folder still in use stays locked). TILT_LOCK_SAY names the caller in
 # its messages. TILT_LOCK_PAUSE (seconds, for the tests) is slept between judging the holder gone and taking over.
 set -u
+# TEMPORARY trace for CI diagnosis (issue 369): every step of every run, appended in order to one file.
+if [ -n "${TILT_LOCK_TRACE:-}" ]; then exec 2>>"$TILT_LOCK_TRACE"; PS4='+$$ '; set -x; fi
 SAY=${TILT_LOCK_SAY:-lock}
 usage() { echo "usage: lock.sh [--wait <seconds>] <lock folder> <command> [args...]" >&2; exit 2; }
 WAIT=""

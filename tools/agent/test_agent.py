@@ -850,10 +850,13 @@ class LockTest(unittest.TestCase):
                 log = os.path.join(tmp, 'log')
                 self.gone_lock(lock)
                 cmd = 'echo "start $$" >>"$0"; sleep 0.2; echo "end $$" >>"$0"'
-                env = dict(os.environ, TILT_LOCK_POLL='1')
+                trace = os.path.join(tmp, 'trace')
+                env = dict(os.environ, TILT_LOCK_POLL='1', TILT_LOCK_TRACE=trace)
                 runs = [subprocess.Popen([os.path.join(here, 'lock.sh'), lock, 'sh', '-c', cmd, log], env=env,
                                          stderr=subprocess.PIPE, text=True) for _ in range(8)]
                 said = [p.communicate(timeout=120)[1] for p in runs]
+                with open(trace) as f:
+                    said = f.read()[-60000:]
                 self.assertEqual([p.returncode for p in runs], [0] * 8, said)
                 with open(log) as f:
                     lines = f.read().split('\n')[:-1]
