@@ -34,7 +34,7 @@ fi
 [ $# -gt 1 ] || usage
 LOCK=$1; shift
 SAID=""
-START=$(date +%s)
+WAITED=0
 
 # The steps that change a lock folder, run with python3 -c:
 #   make <lock> <say>     make it: exit 0 made, 1 a folder is there (held), 74 it cannot be made (says why). No folder
@@ -107,9 +107,10 @@ while :; do
     echo "$SAY: the lock had no pid for over a minute (its holder never started); took it over." >&2
     SAID=""; continue
   fi
-  # A live holder (or one still starting): wait, up to the limit.
+  # A live holder (or one still starting): wait, up to the limit. The seconds slept are counted, not read off the
+  # clock: whole-second clock readings can end the wait up to a second early.
   if [ -n "$WAIT" ]; then
-    LEFT=$((START + WAIT - $(date +%s)))
+    LEFT=$((WAIT - WAITED))
     if [ "$LEFT" -le 0 ]; then
       echo "$SAY: busy: the lock is held by ${WHO:-another run}; not run." >&2
       exit 75
@@ -123,6 +124,7 @@ while :; do
   POLL=${TILT_LOCK_POLL:-30}
   [ -n "$WAIT" ] && [ "$LEFT" -lt "$POLL" ] && POLL=$LEFT
   sleep "$POLL"
+  WAITED=$((WAITED + POLL))
 done
 # Written aside, then renamed in (one step): a waiting run never reads half a pid ("12" of 12345), finds no such
 # process and takes a live lock over. Linux lets a read see a file half written.
