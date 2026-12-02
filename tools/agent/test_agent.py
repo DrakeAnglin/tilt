@@ -537,6 +537,8 @@ if a[:2] == ["pr", "view"]: out(d["pr"])
 elif a[:2] == ["pr", "checks"]: out(d["checks"])
 elif a[:2] == ["api", "user"]: print("me")
 elif a[0] == "api": out(d["files"])
+elif a[:2] == ["pr", "merge"] or a[:2] == ["pr", "edit"] or a[:2] == ["pr", "comment"]:
+    open(sys.argv[0] + ".log", "a").write(" ".join(a) + "\\n")
 else: sys.exit("unexpected gh " + " ".join(a))
 '''
 
@@ -545,7 +547,9 @@ class MergeScriptTest(unittest.TestCase):
     """tools/agent/merge_pr.sh --check with a fake gh: whether the two agents agree decides, not which files."""
 
     def run_check(self, review, files=('tools/agent/merge_pr.sh', 'docs/agents/review-policy.md'), labels=(), env_extra=None, rounds=0,
-                  checks=(('ci', 'pass'), ('coverage', 'pass'))):
+                  checks=(('ci', 'pass'), ('coverage', 'pass')), mode=('--check',), queue_pid=None):
+        """queue_pid: run without --check in a throwaway repo whose merge-queue.lock that pid holds.
+        Sets self.gh_calls to the merge, edit and comment calls the fake gh saw."""
         import subprocess, tempfile, json
         here = os.path.dirname(os.path.abspath(__file__))
         sha = 'a' * 40
@@ -567,8 +571,35 @@ class MergeScriptTest(unittest.TestCase):
             os.chmod(fake, 0o755)
             # MERGE_PR_FROM_MAIN: test this copy, not main's.
             env = dict(os.environ, PATH=tmp + os.pathsep + os.environ['PATH'], MERGE_PR_FROM_MAIN='1', **(env_extra or {}))
-            r = subprocess.run([os.path.join(here, 'merge_pr.sh'), '7', '--check'], env=env, capture_output=True, text=True)
+            cwd = None
+            if queue_pid is not None:
+                cwd = os.path.join(tmp, 'repo')
+                subprocess.run(['git', 'init', '-q', cwd], check=True)
+                self.queue = os.path.join(cwd, '.git', 'merge-queue.lock')
+                os.makedirs(self.queue)
+                with open(os.path.join(self.queue, 'pid'), 'w') as f:
+                    f.write(str(queue_pid))
+            r = subprocess.run([os.path.join(here, 'merge_pr.sh'), '7', *mode], env=env, cwd=cwd, capture_output=True, text=True,
+                               timeout=120)
+            self.gh_calls = open(fake + '.log').read() if os.path.exists(fake + '.log') else ''
+            self.queue_left = queue_pid is not None and os.path.exists(self.queue)
             return r.returncode, r.stdout + r.stderr
+
+    def test_a_merge_queue_held_too_long_gives_up(self):
+        code, out = self.run_check('must-fix=0 stuck=0', mode=(), queue_pid=os.getpid(), env_extra={'TILT_MERGE_WAIT': '2'})
+        self.assertEqual(code, 1, out)
+        self.assertIn('held the queue', out)
+        self.assertNotIn('pr merge', self.gh_calls)
+        self.assertTrue(self.queue_left)
+
+    def test_a_merge_queue_whose_holder_is_gone_is_taken_over(self):
+        import subprocess
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        code, out = self.run_check('must-fix=0 stuck=0', mode=(), queue_pid=dead.pid, env_extra={'TILT_MERGE_WAIT': '2'})
+        self.assertEqual(code, 0, out)
+        self.assertIn('pr merge 7 --squash', self.gh_calls)
+        self.assertFalse(self.queue_left, out)
 
     def test_an_agreed_change_to_the_rules_merges(self):
         code, out = self.run_check('must-fix=0 stuck=0')
