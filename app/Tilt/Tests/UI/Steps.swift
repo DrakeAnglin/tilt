@@ -149,11 +149,16 @@ extension XCUIApplication {
         // The first keyboard on a new simulator can take a minute on a slow CI runner: a look at the field before it
         // is up timed out (#336).
         if !keyboards.firstMatch.waitForExistence(timeout: 90) { XCTFail("no keyboard for \(what)") }
-        field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()        // the cursor at the end
-        for _ in 0..<2 {
+        // The field's value can lag behind what was typed on a slow runner: a short read left letters of the old name
+        // in front ("EEvening Glow", #355). So each try puts the cursor at the end, deletes more than any name here,
+        // and waits for the value to read right before it tries again.
+        let want = text.trimmingCharacters(in: .newlines)
+        let right = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", want), object: field)
+        for _ in 0..<3 {
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()    // the cursor at the end
             let old = (field.value as? String) ?? ""
-            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count + 2) + text)
-            if (field.value as? String) == text.trimmingCharacters(in: .newlines) || text.hasSuffix("\n") { return }
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: max(old.count, 60) + 2) + text)
+            if text.hasSuffix("\n") || XCTWaiter().wait(for: [right], timeout: 5) == .completed { return }
         }
         XCTFail("\(what) reads \(field.value ?? "nothing"), not \(text)")
     }
