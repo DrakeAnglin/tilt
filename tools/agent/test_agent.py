@@ -286,8 +286,16 @@ class CleanWorktreesTest(unittest.TestCase):
         env.pop('TILT_BUILD_LOCK_HELD', None)
         env.update(env_extra)
         script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'clean_worktrees.sh')
-        r = subprocess.run([script, *args], cwd=self.repo, env=env, capture_output=True, text=True)
+        r = subprocess.run([script, *args], cwd=self.repo, env=env, capture_output=True, text=True, timeout=120)
+        self.rc = r.returncode
         return r.stdout + r.stderr
+
+    def clean_lock(self):
+        return os.path.join(self.repo, '.git', 'clean-worktrees.lock')
+
+    def assert_no_locks(self, out):
+        self.assertFalse(os.path.exists(self.clean_lock()), out)
+        self.assertFalse(os.path.exists(self.lock), out)
 
     def left(self):
         return sorted(os.listdir(self.wts))
@@ -307,6 +315,7 @@ class CleanWorktreesTest(unittest.TestCase):
         self.build_folder(os.path.join(self.wts, 'done'))
         out = self.run_clean()
         self.assertEqual(self.left(), ['dirty', 'extra', 'loose', 'nopr', 'open'], out)
+        self.assert_no_locks(out)
         self.assertNotIn('b-done', self.branches())
         self.assertNotIn('b-closed', self.branches())
         self.assertIn('b-open', self.branches())
@@ -439,6 +448,7 @@ class CleanWorktreesTest(unittest.TestCase):
         self.assertFalse(os.path.exists(build), out)
         self.assertTrue(os.path.exists(other))
         self.assertIn('trimmed nopr: build folders', out)
+        self.assert_no_locks(out)
         self.assertNotIn('trimmed', self.run_clean())  # nothing left to trim: nothing said
 
     def test_a_live_session_with_an_open_pull_request_keeps_its_build_folder(self):
@@ -473,6 +483,30 @@ class CleanWorktreesTest(unittest.TestCase):
         self.assertFalse(os.path.exists(build), out)
         self.assertFalse(os.path.exists(self.lock), out)
 
+    def test_a_live_cleaner_lock_skips_this_run(self):
+        _, head = self.add('done', 'b-done')
+        self.pr('MERGED', head, branch='b-done')
+        os.makedirs(self.clean_lock())
+        with open(os.path.join(self.clean_lock(), 'pid'), 'w') as f:
+            f.write(str(os.getpid()))
+        out = self.run_clean()
+        self.assertEqual(self.rc, 0, out)
+        self.assertIn('clean_worktrees: another run is going; skipped.', out)
+        self.assertEqual(self.left(), ['done'], out)
+        self.assertTrue(os.path.isdir(self.clean_lock()))
+
+    def test_a_cleaner_lock_whose_holder_is_gone_is_taken_over(self):
+        _, head = self.add('done', 'b-done')
+        self.pr('MERGED', head, branch='b-done')
+        os.makedirs(self.clean_lock())
+        with open(os.path.join(self.clean_lock(), 'pid'), 'w') as f:
+            f.write(str(self.dead_pid()))
+        out = self.run_clean()
+        self.assertEqual(self.rc, 0, out)
+        self.assertEqual(self.left(), [], out)
+        self.assertNotIn('another run is going', out)
+        self.assert_no_locks(out)
+
     def test_dry_run_removes_nothing(self):
         p1, h1 = self.add('renamed', 'worktree-renamed')
         self.pr('MERGED', h1, branch='renamed', by_commit=h1)
@@ -487,7 +521,7 @@ class CleanWorktreesTest(unittest.TestCase):
         self.assertIn('would remove renamed', out)
         self.assertIn('would remove stale', out)
         self.assertIn('would trim nopr: build folders', out)
-        self.assertFalse(os.path.exists(self.lock))
+        self.assert_no_locks(out)
 
 
 FAKE_GH = '''#!/usr/bin/env python3

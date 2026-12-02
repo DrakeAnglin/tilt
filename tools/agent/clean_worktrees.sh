@@ -15,8 +15,11 @@
 # this runs from is kept for the same reason: it goes on a later run.
 # Every kept worktree loses its firmware/*/build folders (a cache: build.sh makes them again), except the
 # one this runs from and one a live session holds while its pull request is not merged or closed (that
-# session may still build). Trimming happens only while holding the build lock (build_lock.sh), taken
-# without waiting, or when TILT_BUILD_LOCK_HELD=1 says the caller holds it; a live build skips the trim.
+# session may still build). Trimming happens only while holding the build lock (the one build_lock.sh takes),
+# through lock.sh --wait 0, or when TILT_BUILD_LOCK_HELD=1 says the caller holds it; a live build skips the trim
+# for the rest of the run. One cleaner at a time: the script starts itself again under its own lock
+# (clean-worktrees.lock in the Git folder), through lock.sh --wait 0 too; a live run means this one is skipped.
+# Both locks are stale only when their process is gone (lock.sh), never because a run is long.
 # Runs at the start of every session (.claude/settings.json), after every merge (merge_pr.sh), and from
 # build_lock.sh when the disk is nearly full.
 set -u
@@ -29,45 +32,38 @@ HERE=$(git rev-parse --show-toplevel 2>/dev/null || true)
 DIR="$ROOT/.claude/worktrees"
 [ -d "$DIR" ] || exit 0
 
-# One cleaner at a time (several sessions can start together). A lock older than 10 minutes is stale.
+# One cleaner at a time (several sessions can start together): start again under the lock, once; the marker
+# says this run already holds it.
 LOCK="$COMMON/clean-worktrees.lock"
-if ! mkdir "$LOCK" 2>/dev/null; then
-  if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rm -rf "$LOCK"; mkdir "$LOCK" 2>/dev/null || exit 0
-  else echo "clean_worktrees: another run is going; skipped."; exit 0; fi
+LOCKSH="$(dirname "$0")/lock.sh"
+if [ "${TILT_CLEAN_LOCK_TAKEN:-}" != "$LOCK" ]; then
+  RC=0
+  TILT_CLEAN_LOCK_TAKEN=$LOCK TILT_LOCK_SAY=clean_worktrees "$LOCKSH" --wait 0 "$LOCK" sh "$0" "$@" || RC=$?
+  [ "$RC" = 75 ] && { echo "clean_worktrees: another run is going; skipped."; exit 0; }
+  exit "$RC"
 fi
 BLOCK=${TILT_BUILD_LOCK:-/tmp/tilt-idf-build.lock}
-BUILD=""  # held | busy | "" (not tried yet)
+BUILD=""  # held (the caller holds the build lock) | busy (a build is running) | "" (take it for each trim)
 [ "${TILT_BUILD_LOCK_HELD:-}" = 1 ] && BUILD=held
-OURS=""
-trap 'rm -rf "$LOCK"; [ -n "$OURS" ] && [ "$(cat "$BLOCK/pid" 2>/dev/null)" = $$ ] && rm -rf "$BLOCK"' EXIT
-trap 'exit 130' INT TERM
 
-# Take the build lock without waiting, the way build_lock.sh writes it. Stale when its pid is gone.
-build_lock() {
-  [ -n "$BUILD" ] && { [ "$BUILD" = held ]; return; }
-  for _ in 1 2; do
-    if mkdir "$BLOCK" 2>/dev/null; then
-      echo $$ > "$BLOCK/pid"
-      echo "$(basename "$ROOT") clean_worktrees pid $$" > "$BLOCK/owner"
-      BUILD=held; OURS=1; return 0
-    fi
-    HOLDER=$(cat "$BLOCK/pid" 2>/dev/null || true)
-    [ -n "$HOLDER" ] && ! kill -0 "$HOLDER" 2>/dev/null || break
-    mv "$BLOCK" "$BLOCK.stale.$$" 2>/dev/null && rm -rf "$BLOCK.stale.$$"
-  done
-  BUILD=busy
-  echo "clean_worktrees: a build is running ($(cat "$BLOCK/owner" 2>/dev/null || echo build lock held)); build folders not trimmed this run."
-  return 1
-}
-
-# Remove the build folders of a worktree that stays.
+# Remove the build folders of a worktree that stays. The build lock is taken for the removal only, and given back
+# right away, so a build does not wait on the GitHub calls for the next worktrees.
 trim() {
   ls -d "$WT"/firmware/*/build >/dev/null 2>&1 || return 0
   if [ -n "$DRY" ]; then echo "would trim $NAME: build folders"; return; fi
-  build_lock || return 0
-  rm -rf "$WT"/firmware/*/build && echo "trimmed $NAME: build folders"
-  # Give the build lock back right away, so a build does not wait on the GitHub calls for the next worktrees.
-  [ -n "$OURS" ] && [ "$(cat "$BLOCK/pid" 2>/dev/null)" = $$ ] && rm -rf "$BLOCK" && { OURS=""; BUILD=""; }
+  [ "$BUILD" = busy ] && return 0
+  if [ "$BUILD" = held ]; then
+    rm -rf "$WT"/firmware/*/build && echo "trimmed $NAME: build folders"
+    return 0
+  fi
+  RC=0
+  ERR=$(TILT_LOCK_SAY=clean_worktrees "$LOCKSH" --wait 0 "$BLOCK" rm -rf "$WT"/firmware/*/build 2>&1) || RC=$?
+  case "$RC" in
+    0) echo "trimmed $NAME: build folders" ;;
+    75) BUILD=busy
+        echo "clean_worktrees: a build is running ($(cat "$BLOCK/owner" 2>/dev/null || echo build lock held)); build folders not trimmed this run." ;;
+    *) echo "clean_worktrees: could not trim $NAME: $ERR" ;;
+  esac
   return 0
 }
 
