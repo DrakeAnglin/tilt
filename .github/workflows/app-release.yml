@@ -18,6 +18,7 @@ on:
       - tools/app_listing.py
       - tools/app_archive.sh
       - tools/app_tests.sh
+      - tools/agent/lock.sh
       - app/Tilt/**
 
 concurrency:

@@ -36,7 +36,7 @@ jobs:
           # when the app, the shared wire fixture or the coverage tools changed. On main they always run, so main always has all four coverage numbers.
           if FILES=$(git diff --name-only "$BASE" HEAD 2>/dev/null); then
             if [ "$GITHUB_EVENT_NAME" = push ] ||
-               echo "$FILES" | grep -qE '^(app/|firmware/blinds_matter/test/wire|tools/app_tests\.sh|tools/coverage(\.sh|_gate\.py|-floors\.txt|-bin/)|\.github/workflows/)'; then
+               echo "$FILES" | grep -qE '^(app/|firmware/blinds_matter/test/wire|tools/app_tests\.sh|tools/agent/lock\.sh|tools/coverage(\.sh|_gate\.py|-floors\.txt|-bin/)|\.github/workflows/)'; then
               echo "app=true" >> "$GITHUB_OUTPUT"
             else
               echo "app=false" >> "$GITHUB_OUTPUT"

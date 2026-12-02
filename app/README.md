@@ -11,6 +11,7 @@ Bluetooth.
 
 - `tools/app_tests.sh` runs them all: two test programs (`Tilt/Tests/main.swift` on the Mac, `Tilt/Tests/iPhone` in a
   simulator), then the Xcode tests on an iPhone simulator of their own, `Tilt tests` (made the first time).
+- One `tools/app_tests.sh` run at a time on a Mac (the lock `/tmp/tilt-app-tests.lock`): a second one waits its turn.
 - The Xcode tests build first, then start the app once on `Tilt tests` (its first start on a new simulator is slow),
   then run, each with a 15-minute limit. `TILT_APP_TEST_RESULTS=<folder>` keeps the log and `Tilt.xcresult` there.
   On `Tilt tests` the script tries to turn off `intelligencetasksd`, which crashes over and over on the simulator, and prints whether it is off.
