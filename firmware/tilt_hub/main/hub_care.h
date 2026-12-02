@@ -78,17 +78,24 @@ static uint32_t backupCv(const char *id) {
   BackupMeta m; size_t n = sizeof m;
   return nvs_get_blob(nv, key, &m, &n) == ESP_OK ? m.cv : 0;
 }
-static void takeBackup(int c) {                  // with the hub's own key (a Guest may read the backup)
-  std::string r = ctrlCommand(c, "/api/backup");
+// With the hub's own key (a Guest may read the backup). Kept under the id and name read before the ask: the answer is
+// that controller's (its address, its key), even if its place changed hands meanwhile (hub_store.h Held).
+static void takeBackup(int c) {
+  char name[33];
+  xSemaphoreTake(stateMx, portMAX_DELAY);
+  Held h = heldAt(c);
+  strlcpy(name, ctrls[c].name, sizeof name);
+  xSemaphoreGive(stateMx);
+  std::string r = ctrlCommand(h, "/api/backup");   // "" for no place (h.c -1)
   cJSON *j = r.empty() ? nullptr : cJSON_Parse(r.c_str());
   const char *d = j ? cJSON_GetStringValue(cJSON_GetObjectItem(j, "d")) : nullptr;
   cJSON *cvj = j ? cJSON_GetObjectItem(j, "cv") : nullptr;
   if (d && cJSON_IsNumber(cvj) && strlen(d) % 2 == 0 && strlen(d) / 2 <= 2048) {
     std::string blob(strlen(d) / 2, 0);
     if (unhex(d, (uint8_t *)&blob[0], blob.size())) {
-      int i = backupSlot(ctrls[c].s.id, true);
+      int i = backupSlot(h.id, true);
       BackupMeta m = {};
-      strlcpy(m.id, ctrls[c].s.id, sizeof m.id); strlcpy(m.name, ctrls[c].name, sizeof m.name);
+      strlcpy(m.id, h.id, sizeof m.id); strlcpy(m.name, name, sizeof m.name);
       m.cv = (uint32_t)cvj->valuedouble; m.when = time(nullptr) > 1700000000 ? (uint32_t)time(nullptr) : 0;   // 0: the clock was not set yet
       char key[16];
       snprintf(key, sizeof key, "bk%d", i); nvs_set_blob(nv, key, blob.data(), blob.size());

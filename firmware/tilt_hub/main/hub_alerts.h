@@ -10,7 +10,7 @@
 #include "cloud.h"                               // alertRaise: push alerts through iCloud
 #include "alert_rules.h"                         // when to send them
 #include "deadline.h"                            // Deadline: the topic ask wait (blinds_matter/main)
-static std::string ctrlCommand(int c, const std::string &cmd);   // hub_ctrl.h
+static std::string ctrlCommand(const Held &h, const std::string &cmd);   // hub_ctrl.h
 struct Memo {                                    // per controller, by id (flash "amemo2"): what was already told
   char id[13];
   char name[33];                                 // its room's name (kept: the hub may restart while it is silent)
@@ -54,6 +54,7 @@ static void alertsCare() {
   for (int c = 0; c < MAX_CTRL; c++) {
     if (!ctrls[c].used || ctrls[c].s.keyState != KEY_IN) continue;
     xSemaphoreTake(stateMx, portMAX_DELAY);
+    Held h = heldAt(c);                          // the topic is kept only if the place still holds it after the ask
     Memo &m = memoOf(c);
     uint32_t quiet = ctrls[c].seen ? ms() - ctrls[c].seen : ms();
     if (topicKnown(m) && otaFor != c && alertSilent(m.r, quiet)) {
@@ -64,15 +65,16 @@ static void alertsCare() {
     xSemaphoreGive(stateMx);
     if (!ask || ctrls[c].topicAsk.open(uptimeMs())) continue;
     ctrls[c].topicAsk.openFor(uptimeMs(), 600000);
-    std::string r = ctrlCommand(c, "/api/s");
+    std::string r = ctrlCommand(h, "/api/s");
     cJSON *j = cJSON_Parse(r.c_str());
     const char *t = j ? cJSON_GetStringValue(cJSON_GetObjectItem(j, "topic")) : nullptr;
     uint8_t tb[16];
     if (t && unhex(t, tb, 16)) {
       xSemaphoreTake(stateMx, portMAX_DELAY);
-      memcpy(memoOf(c).topic, tb, 16); memosSave();
+      bool kept = stillHeld(h);                  // changed hands: a memo is kept only for a controller on the hub
+      if (kept) { memcpy(memoOf(c).topic, tb, 16); memosSave(); }
       xSemaphoreGive(stateMx);
-      ESP_LOGI(TAG, "%s: alert topic known", ctrls[c].s.id);
+      if (kept) ESP_LOGI(TAG, "%s: alert topic known", h.id);
     }
     if (j) cJSON_Delete(j);
   }

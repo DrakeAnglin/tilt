@@ -2311,41 +2311,50 @@ static void testAsk() {
   FakeCtl &f = onLink(1, "a0b1c2d3e4f5");
   std::string ans;
   ctrls[1].addrOk = false;
-  CHECK(ask(1, 'B', "x", ans) == 0 && hubhost::sent().empty(), "no address yet: no answer, nothing sent");
+  CHECK(ask(heldNow(1), 'B', "x", ans) == 0 && hubhost::sent().empty(), "no address yet: no answer, nothing sent");
   ctrls[1].addrOk = true;
   f.text = "{\"next\":0}";
   host::advanceMs(5000);
-  CHECK(ask(1, 'B', "123", ans) == 200 && ans == f.text && f.got.back() == "B123", "a request to its address, its answer");
+  CHECK(ask(heldNow(1), 'B', "123", ans) == 200 && ans == f.text && f.got.back() == "B123", "a request to its address, its answer");
   CHECK(hubhost::sent().size() == 1 && sameAddr(hubhost::sent()[0].peer, f.at), "sent once, to that controller");
   CHECK(ctrls[1].seen == ms() && !pendingUsed() && !host::held(ctrls[1].mx) && !host::held(pendMx), "it answered: heard from; the waiting place and the locks are free");
   uint32_t t0 = ms();
   f.quiet = 1;
-  CHECK(ask(1, 'B', "1", ans) == 200 && f.got.size() == 3 && ms() - t0 == 2500, "no answer in 2.5 s: one more try, answered");
+  CHECK(ask(heldNow(1), 'B', "1", ans) == 200 && f.got.size() == 3 && ms() - t0 == 2500, "no answer in 2.5 s: one more try, answered");
   t0 = ms();
   f.quiet = 2;
-  CHECK(ask(1, 'B', "1", ans, 700) == 0 && ms() - t0 == 1400 && !pendingUsed(), "no answer to either try: 0, the waiting place free");
+  CHECK(ask(heldNow(1), 'B', "1", ans, 700) == 0 && ms() - t0 == 1400 && !pendingUsed(), "no answer to either try: 0, the waiting place free");
   f.elsewhere = true;
-  CHECK(ask(1, 'B', "1", ans) == 0, "an answer from another address: not taken");
+  CHECK(ask(heldNow(1), 'B', "1", ans) == 0, "an answer from another address: not taken");
   f.elsewhere = false;
   f.otherSeq = true;
-  CHECK(ask(1, 'B', "1", ans) == 0, "an answer to another request: not taken");
+  CHECK(ask(heldNow(1), 'B', "1", ans) == 0, "an answer to another request: not taken");
   f.otherSeq = false;
   f.text = std::string(2500, 'z');
   f.piece = 1000;
-  CHECK(ask(1, 'B', "1", ans) == 200 && ans == f.text, "a long answer in pieces: joined");
+  CHECK(ask(heldNow(1), 'B', "1", ans) == 200 && ans == f.text, "a long answer in pieces: joined");
   f.elsewhere = true;
-  CHECK(ask(1, 'B', "1", ans) == 0, "pieces from another address: not taken");
+  CHECK(ask(heldNow(1), 'B', "1", ans) == 0, "pieces from another address: not taken");
   f.elsewhere = false;
   for (auto &p : pend) p.used = true;
   size_t sends = hubhost::sent().size();
-  CHECK(ask(1, 'B', "1", ans) == 0 && hubhost::sent().size() == sends && !host::held(ctrls[1].mx), "every waiting place in use: no answer, nothing sent");
+  CHECK(ask(heldNow(1), 'B', "1", ans) == 0 && hubhost::sent().size() == sends && !host::held(ctrls[1].mx), "every waiting place in use: no answer, nothing sent");
   for (auto &p : pend) p.used = false;
   nextSeq = 0xffff;
   f.piece = 0;
   f.text = "{}";
-  CHECK(ask(1, 'B', "1", ans) == 200 && nextSeq == 1, "the sequence number never comes round to 0");
+  CHECK(ask(heldNow(1), 'B', "1", ans) == 200 && nextSeq == 1, "the sequence number never comes round to 0");
   // A piece or an answer nobody waits for changes nothing.
   CHECK(take(f.at, dgEncode(DG_PIECES, 7, std::string("\0\2ab", 4))).empty() && take(f.at, dgEncode('b', 7, "200")).empty(), "pieces and answers nobody waits for: nothing");
+  // A held place (hub_store.h): the request goes only to the controller it was made for (#355).
+  Held h = heldNow(1);
+  CHECK(h.c == 1 && !strcmp(h.id, "a0b1c2d3e4f5") && heldOf("a0b1c2d3e4f5").c == 1, "held: the place and its id");
+  CHECK(heldNow(3).c < 0 && heldOf("ffffffffffff").c < 0 && ask(heldNow(3), 'B', "1", ans) == 0, "an empty place, an unknown id: no place, no answer");
+  size_t before = hubhost::sent().size();
+  xSemaphoreTake(stateMx, portMAX_DELAY);
+  strlcpy(ctrls[1].s.id, "0011223344ff", sizeof ctrls[1].s.id);   // another controller in the place now
+  xSemaphoreGive(stateMx);
+  CHECK(ask(h, 'B', "1", ans) == 0 && hubhost::sent().size() == before && !host::held(ctrls[1].mx), "the place changed hands: status 0, no datagram sent");
 }
 
 static void testAskToJoin() {
@@ -2421,7 +2430,7 @@ static void testCommands() {
   links[0].forgetBoot();
   f.quiet = 2;
   CHECK(ctrlCommand(0, "/api/s").empty(), "no answer to the hello: nothing");
-  HubSeam seam(0);
+  HubSeam seam(heldNow(0));
   CHECK(seam.clockMs() / 1000 == (uint64_t)time(nullptr), "the counter's clock: the wall clock, in ms");
   // The proofs on the hub's own messages, over the boot id it knows.
   uint8_t link[32];

@@ -30,13 +30,21 @@ struct Pending { uint16_t seq; bool used, done; std::string ans; SemaphoreHandle
 static Pending pend[8];
 static SemaphoreHandle_t pendMx;
 static uint16_t nextSeq = 1;
-// Returns the 3-digit status (0 = no answer) and the answer.
-static int ask(int c, char type, const std::string &payload, std::string &ans, uint32_t waitMs = 2500) {
-  Ctrl &k = ctrls[c];
-  if (!k.addrOk) return 0;
+// One request to the controller in held place h: the 3-digit status (0 = no answer) and the answer. Each try is sent
+// only while h is still held (hub_store.h), so a request made for one controller never reaches the one that took its
+// place: not held, 0 and nothing sent.
+static int ask(const Held &h, char type, const std::string &payload, std::string &ans, uint32_t waitMs = 2500) {
+  if (h.c < 0) return 0;
+  Ctrl &k = ctrls[h.c];
   xSemaphoreTake(k.mx, portMAX_DELAY);
   int st = 0;
   for (int attempt = 0; attempt < 2 && !st; attempt++) {
+    sockaddr_in6 to;
+    xSemaphoreTake(stateMx, portMAX_DELAY);
+    bool there = stillHeld(h) && k.addrOk;
+    if (there) to = k.addr;
+    xSemaphoreGive(stateMx);
+    if (!there) break;
     xSemaphoreTake(pendMx, portMAX_DELAY);
     int slot = -1;
     for (int i = 0; i < 8; i++) if (!pend[i].used) { slot = i; break; }
@@ -44,13 +52,13 @@ static int ask(int c, char type, const std::string &payload, std::string &ans, u
     if (!nextSeq) nextSeq = 1;
     if (slot >= 0) {
       Pending &p = pend[slot];
-      p.used = true; p.done = false; p.seq = seq; p.ans.clear(); p.to = k.addr.sin6_addr; p.join.reset();
+      p.used = true; p.done = false; p.seq = seq; p.ans.clear(); p.to = to.sin6_addr; p.join.reset();
       xSemaphoreTake(p.sem, 0);
     }
     xSemaphoreGive(pendMx);
     if (slot < 0) break;
     std::string m = dgEncode(type, seq, payload);
-    sendto(sock, m.data(), m.size(), 0, (sockaddr *)&k.addr, sizeof k.addr);
+    sendto(sock, m.data(), m.size(), 0, (sockaddr *)&to, sizeof to);
     if (xSemaphoreTake(pend[slot].sem, pdMS_TO_TICKS(waitMs)) == pdTRUE) st = dgStatus(pend[slot].ans, ans);
     xSemaphoreTake(pendMx, portMAX_DELAY);
     pend[slot].used = false;
@@ -64,11 +72,17 @@ static int ask(int c, char type, const std::string &payload, std::string &ans, u
 // The link key for the proofs on messages between the hub and a controller that has let the hub in (and been told
 // which key is the hub's). False when there is none. Protocol: blinds_matter/main/tilt_link.h.
 static bool linkOf(int c, uint8_t link[32]) { return ctrls[c].s.keyState == KEY_IN && linkKey(ctrls[c].s.key, link); }
-// Ask to join, as "Tilt Hub" (the controller's /x/ask). The owner lets it in from the app.
+// Ask to join, as "Tilt Hub" (the controller's /x/ask), for a place with no key yet. The owner lets it in from the
+// app. The answer is kept only if the place still holds that controller, still with no key (hub_store.h Held).
 static void askToJoin(int c) {
+  xSemaphoreTake(stateMx, portMAX_DELAY);
+  Held h = heldAt(c);
+  bool none = h.c >= 0 && ctrls[c].s.keyState == KEY_NONE;
+  xSemaphoreGive(stateMx);
+  if (!none) return;
   mbedtls_ecp_group grp; mbedtls_mpi d, z; mbedtls_ecp_point Q, Qp;
   mbedtls_ecp_group_init(&grp); mbedtls_mpi_init(&d); mbedtls_mpi_init(&z); mbedtls_ecp_point_init(&Q); mbedtls_ecp_point_init(&Qp);
-  uint8_t cpub[65], dpub[65], shared[32], okm[32];
+  uint8_t cpub[65], dpub[65], shared[32], okm[32], cidb[8];
   size_t cn = 0, n = 0;
   bool ok = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1) == 0 && mbedtls_ecdh_gen_public(&grp, &d, &Q, rng, nullptr) == 0 &&
             mbedtls_ecp_point_write_binary(&grp, &Q, MBEDTLS_ECP_PF_UNCOMPRESSED, &cn, cpub, sizeof cpub) == 0 && cn == 65;
@@ -78,9 +92,9 @@ static void askToJoin(int c) {
     size_t bn = 0;
     mbedtls_base64_encode(b64, sizeof b64, &bn, cpub, 65);
     std::string body = "{\"pub\":\"" + std::string((char *)b64, bn) + "\",\"name\":\"Tilt Hub\"}";
-    int st = ask(c, 'A', body, ans, 4000);
+    int st = ask(h, 'A', body, ans, 4000);
     ok = st == 200;
-    if (!ok) ESP_LOGW(TAG, "%s: ask to join refused (%d) %s", ctrls[c].s.id, st, ans.c_str());
+    if (!ok) ESP_LOGW(TAG, "%s: ask to join refused (%d) %s", h.id, st, ans.c_str());
   }
   cJSON *j = ok ? cJSON_Parse(ans.c_str()) : nullptr;
   const char *pub = j ? cJSON_GetStringValue(cJSON_GetObjectItem(j, "pub")) : nullptr, *cid = j ? cJSON_GetStringValue(cJSON_GetObjectItem(j, "cid")) : nullptr;
@@ -88,52 +102,62 @@ static void askToJoin(int c) {
        mbedtls_ecp_point_read_binary(&grp, &Qp, dpub, 65) == 0 && mbedtls_ecdh_compute_shared(&grp, &z, &Qp, &d, rng, nullptr) == 0 &&
        mbedtls_mpi_write_binary(&z, shared, 32) == 0;
   if (ok) {
-    ok = deriveKey(shared, "", cpub, dpub, okm) && unhex(cid, ctrls[c].s.cid, 8);
+    ok = deriveKey(shared, "", cpub, dpub, okm) && unhex(cid, cidb, 8);
   }
   if (ok) {
     xSemaphoreTake(stateMx, portMAX_DELAY);
-    memcpy(ctrls[c].s.key, okm, 32);
-    ctrls[c].s.keyState = KEY_ASKED;
-    saveCtrls();
+    bool kept = stillHeld(h) && ctrls[c].s.keyState == KEY_NONE;
+    if (kept) {
+      memcpy(ctrls[c].s.key, okm, 32);
+      memcpy(ctrls[c].s.cid, cidb, 8);
+      ctrls[c].s.keyState = KEY_ASKED;
+      saveCtrls();
+    }
     xSemaphoreGive(stateMx);
-    ESP_LOGI(TAG, "%s: asked to join as Tilt Hub (the owner's Tilt app lets it in by itself).", ctrls[c].s.id);
+    if (kept) ESP_LOGI(TAG, "%s: asked to join as Tilt Hub (the owner's Tilt app lets it in by itself).", h.id);
+    else ESP_LOGW(TAG, "%s: its place changed hands, the key is dropped", h.id);
   }
   if (j) cJSON_Delete(j);
   mbedtls_ecp_group_free(&grp); mbedtls_mpi_free(&d); mbedtls_mpi_free(&z); mbedtls_ecp_point_free(&Q); mbedtls_ecp_point_free(&Qp);
 }
-// ctrlCommand's way to the network and to the hub's saved key for one controller (ctrl_link.h).
+// ctrlCommand's way to the network and to the hub's saved key for the controller in held place h (ctrl_link.h): once
+// the place changed hands there is no key, and nothing is written there (hub_store.h Held).
 struct HubSeam : LinkSeam {
-  int c;
-  explicit HubSeam(int c) : c(c) {}
-  int ask(char type, const std::string &payload, std::string &ans) override { return ::ask(c, type, payload, ans); }
+  Held h;
+  explicit HubSeam(const Held &h) : h(h) {}
+  int ask(char type, const std::string &payload, std::string &ans) override { return ::ask(h, type, payload, ans); }
   KeyState hubKey(uint8_t key[32], uint8_t cid[8]) override {
     xSemaphoreTake(stateMx, portMAX_DELAY);
-    KeyState ks = (KeyState)ctrls[c].s.keyState;
-    if (ks != KEY_NONE) { memcpy(key, ctrls[c].s.key, 32); memcpy(cid, ctrls[c].s.cid, 8); }
+    KeyState ks = stillHeld(h) ? (KeyState)ctrls[h.c].s.keyState : KEY_NONE;
+    if (ks != KEY_NONE) { memcpy(key, ctrls[h.c].s.key, 32); memcpy(cid, ctrls[h.c].s.cid, 8); }
     xSemaphoreGive(stateMx);
     return ks;
   }
   void dropped() override {
     xSemaphoreTake(stateMx, portMAX_DELAY);
-    ctrls[c].s.keyState = KEY_NONE; proofs[c] = {};
-    saveCtrls(); proofsSave();
+    if (stillHeld(h)) {
+      ctrls[h.c].s.keyState = KEY_NONE; proofs[h.c] = {};
+      saveCtrls(); proofsSave();
+    }
     xSemaphoreGive(stateMx);
   }
   void letIn() override {
     xSemaphoreTake(stateMx, portMAX_DELAY);
-    bool now = ctrls[c].s.keyState == KEY_ASKED;
-    if (now) { ctrls[c].s.keyState = KEY_IN; saveCtrls(); }
+    bool now = stillHeld(h) && ctrls[h.c].s.keyState == KEY_ASKED;
+    if (now) { ctrls[h.c].s.keyState = KEY_IN; saveCtrls(); }
     xSemaphoreGive(stateMx);
-    if (now) ESP_LOGI(TAG, "%s: Tilt Hub let in", ctrls[c].s.id);
+    if (now) ESP_LOGI(TAG, "%s: Tilt Hub let in", h.id);
   }
   uint64_t clockMs() override { return (uint64_t)time(nullptr) * 1000ULL + ms() % 1000; }
 };
-// A command with the hub's key: "/api/home?b=0&lift=5000". Returns the controller's JSON answer, or "" on failure.
-// Any task may call it (moves, care, updates): the link keeps one command at a time and one counter (ctrl_link.h).
-static std::string ctrlCommand(int c, const std::string &cmd) {
-  HubSeam seam(c);
-  CallResult r = links[c].call(seam, cmd);
-  const char *id = ctrls[c].s.id;
+// A command with the hub's key: "/api/home?b=0&lift=5000", for the controller in held place h. Returns its JSON
+// answer, or "" on failure (also when the place changed hands). Any task may call it (moves, care, updates): the link
+// keeps one command at a time and one counter (ctrl_link.h).
+static std::string ctrlCommand(const Held &h, const std::string &cmd) {
+  if (h.c < 0) return "";
+  HubSeam seam(h);
+  CallResult r = links[h.c].call(seam, cmd);
+  const char *id = h.id;
   switch (r.why) {
     case CallResult::OK: return r.out;
     case CallResult::NO_KEY: case CallResult::NO_HELLO: break;
@@ -144,6 +168,8 @@ static std::string ctrlCommand(int c, const std::string &cmd) {
   }
   return "";
 }
+// The short form, for callers that write nothing to the place after the answer: whoever holds place c now.
+static std::string ctrlCommand(int c, const std::string &cmd) { return ctrlCommand(heldNow(c), cmd); }
 
 // ---- the controllers' pushes and answers
 static bool sameAddr(const sockaddr_in6 &a, const sockaddr_in6 &b) { return !memcmp(&a.sin6_addr, &b.sin6_addr, 16); }

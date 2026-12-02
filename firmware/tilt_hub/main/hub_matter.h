@@ -20,8 +20,8 @@
 #include "home_view.h"                           // what Home sees, the same rules as a controller on Wi-Fi
 #include "hub_store.h"                           // ctrls, stateMx, nv, ms, saveCtrls
 #include "hub_pair.h"                            // hubOwned, hubId
-static std::string ctrlCommand(int c, const std::string &cmd);   // hub_ctrl.h
-static std::string hubIp();                                       // hub_api.h
+static std::string ctrlCommand(const Held &h, const std::string &cmd);   // hub_ctrl.h
+static std::string hubIp();                                      // hub_api.h
 static void announce(int c);                                      // hub_api.h
 
 // ---- the Matter SDK's side: calls only, no decisions. Unless a call says otherwise, it is made on the Matter thread
@@ -158,33 +158,44 @@ static void tilesBack(intptr_t) {
   xSemaphoreGive(stateMx);
 }
 
-// Home asked a tile to move: done by movePass on a worker task (it waits for the controller).
-struct Move { int c, t, lift; };
+// Home asked a tile to move: done by movePass on a worker task (it waits for the controller). The move carries the
+// tile, not a place: a replace can move the tile to another controller while the move waits (hub_store.h Held).
+struct Move { uint16_t ep; int lift; };
 static QueueHandle_t moves;
 // A Target from Home (Matter's callback, on its thread): the ones the hub set itself are not asks.
 static void homeAsked(uint16_t ep, uint16_t lift) {
   int c, t;
   if (selfUpd || !homeLiftValid(lift) || !epFind(ep, c, t)) return;
-  Move m = {c, t, lift};
+  Move m = {ep, lift};
   xQueueSend(moves, &m, 0);
 }
-// One move from the queue, waiting up to `wait` for it: to the controller as a move, or as a stop. False: none came.
+// One move from the queue, waiting up to `wait` for it: to whoever has the tile now, as a move or as a stop. False:
+// none came.
 static bool movePass(TickType_t wait) {
   Move m;
   if (xQueueReceive(moves, &m, wait) != pdTRUE) return false;
-  Ctrl &k = ctrls[m.c];
-  BlindNow bl[PORTS];
-  int n = tileBlinds(k, m.t, bl);
-  bool moving = false;
-  for (int i = 0; i < n; i++) moving = moving || bl[i].busy;
-  bool stop = homeAskIsStop(moving, m.lift, k.tileLift[m.t]);    // Home's "stop": go to where you are
+  int c, t;
+  Held h;
   char cmd[60];
-  if (stop) strlcpy(cmd, "/api/stop", sizeof cmd);
-  else if (k.s.sep) snprintf(cmd, sizeof cmd, "/api/home?b=%d&lift=%d", m.t, m.lift);
-  else snprintf(cmd, sizeof cmd, "/api/home?b=all&lift=%d", m.lift);
+  xSemaphoreTake(stateMx, portMAX_DELAY);
+  bool found = epFind(m.ep, c, t);
+  if (found) {
+    h = heldAt(c);
+    const Ctrl &k = ctrls[c];
+    BlindNow bl[PORTS];
+    int n = tileBlinds(k, t, bl);
+    bool moving = false;
+    for (int i = 0; i < n; i++) moving = moving || bl[i].busy;
+    bool stop = homeAskIsStop(moving, m.lift, k.tileLift[t]);    // Home's "stop": go to where you are
+    if (stop) strlcpy(cmd, "/api/stop", sizeof cmd);
+    else if (k.s.sep) snprintf(cmd, sizeof cmd, "/api/home?b=%d&lift=%d", t, m.lift);
+    else snprintf(cmd, sizeof cmd, "/api/home?b=all&lift=%d", m.lift);
+  }
+  xSemaphoreGive(stateMx);
+  if (!found) { ESP_LOGW(TAG, "Home: tile %u is gone, no move", (unsigned)m.ep); return true; }
   uint32_t t0 = ms();
-  std::string r = ctrlCommand(m.c, cmd);
-  ESP_LOGI(TAG, "Home: %s %s -> %s (%lu ms)", k.s.id, cmd, r.empty() ? "no answer" : r.c_str(), (unsigned long)(ms() - t0));
+  std::string r = ctrlCommand(h, cmd);
+  ESP_LOGI(TAG, "Home: %s %s -> %s (%lu ms)", h.id, cmd, r.empty() ? "no answer" : r.c_str(), (unsigned long)(ms() - t0));
   return true;
 }
 

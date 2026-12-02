@@ -112,12 +112,12 @@ static int pairDo(const std::string &b, std::string &out, bool ask) {
 
 // ---- the people commands' way to the controllers (hub_people.h PeopleSeam; the rules and the join run on the Mac).
 // keyMx is a leaf: it is held only while the people change, never while stateMx is taken or a controller is asked.
-static int ask(int c, char type, const std::string &payload, std::string &ans, uint32_t waitMs);   // hub_ctrl.h
-static std::string ctrlCommand(int c, const std::string &cmd);                                     // hub_ctrl.h
+static int ask(const Held &h, char type, const std::string &payload, std::string &ans, uint32_t waitMs);   // hub_ctrl.h
+static std::string ctrlCommand(const Held &h, const std::string &cmd);                                     // hub_ctrl.h
+// A request goes to the place that holds the controller with that id, and only while it still does (hub_store.h Held).
 struct HubReach : PeopleSeam {
   void lock() override { xSemaphoreTake(keyMx, portMAX_DELAY); }
   void unlock() override { xSemaphoreGive(keyMx); }
-  static int ctrlOf(const std::string &id) { xSemaphoreTake(stateMx, portMAX_DELAY); int c = findCtrl(id.c_str()); xSemaphoreGive(stateMx); return c; }
   CtrlReach reach(const std::string &id) override {   // ready: let in there, and heard from in the last 30 s
     xSemaphoreTake(stateMx, portMAX_DELAY);
     int c = findCtrl(id.c_str());
@@ -125,8 +125,8 @@ struct HubReach : PeopleSeam {
     xSemaphoreGive(stateMx);
     return r;
   }
-  int ask(const std::string &id, const std::string &body, std::string &ans) override { int c = ctrlOf(id); return c < 0 ? 0 : ::ask(c, 'A', body, ans, 4000); }
-  std::string command(const std::string &id, const std::string &cmd) override { int c = ctrlOf(id); return c < 0 ? "" : ctrlCommand(c, cmd); }
+  int ask(const std::string &id, const std::string &body, std::string &ans) override { return ::ask(heldOf(id.c_str()), 'A', body, ans, 4000); }
+  std::string command(const std::string &id, const std::string &cmd) override { return ctrlCommand(heldOf(id.c_str()), cmd); }
   void told(const char *what, const char *name) override { ESP_LOGI(TAG, "%s%s%s", name, *name ? " " : "", what); }
 };
 static void peopleJobs(int c) { HubReach r; runJobs(people, r, ctrls[c].s.id); }   // the care task, as a controller checks in

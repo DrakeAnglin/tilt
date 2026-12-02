@@ -137,3 +137,18 @@ static int newPlace(const char *id) {
   saveCtrls();
   return c;
 }
+// A held place: place c and the id it held when the caller looked. /api/replace and a full hub (cleanPlace, newPlace)
+// can hand a place on while a task waits (for a controller's answer, in a queue). The rule, for every wait: read the
+// id before it; after it, send to the place or write to it only if it is still held. c -1: no place (never held).
+struct Held { int c = -1; char id[13] = {0}; };
+static Held heldAt(int c) {                      // under stateMx
+  Held h;
+  if (c < 0 || c >= MAX_CTRL || !ctrls[c].used) return h;
+  h.c = c;
+  strlcpy(h.id, ctrls[c].s.id, sizeof h.id);
+  return h;
+}
+static Held heldNow(int c) { xSemaphoreTake(stateMx, portMAX_DELAY); Held h = heldAt(c); xSemaphoreGive(stateMx); return h; }
+static Held heldOf(const char *id) { xSemaphoreTake(stateMx, portMAX_DELAY); Held h = heldAt(findCtrl(id)); xSemaphoreGive(stateMx); return h; }
+// Place h.c still holds the controller it held (under stateMx).
+static bool stillHeld(const Held &h) { return h.c >= 0 && ctrls[h.c].used && !strcmp(ctrls[h.c].s.id, h.id); }

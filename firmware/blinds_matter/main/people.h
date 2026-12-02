@@ -69,13 +69,16 @@ esp_err_t hApprove(httpd_req_t *r) {             // owner: answer a phone that a
 // Physical proof instead of a reset button: whoever asks must turn one blind's wand fully closed up, then fully closed
 // down, then level (open), within two minutes. Only someone at the window can do that. The phone that asked becomes
 // an owner; the blinds' settings and the other phones are left as they are.
-struct Recover { int slot = -1, port = 0, step = 0; uint32_t until = 0, moves = 0; } recover;
+// The key place is kept with the phone's id: once that place holds anything else (the request was turned down, and
+// another phone's Join request took the place), the recovery ends and the place is left alone.
+struct Recover { int slot = -1, port = 0, step = 0; uint32_t until = 0, moves = 0; uint8_t id[8] = {0}; } recover;
 void recoverTick() {                             // from webTick, once a second
   if (recover.slot < 0) return;
   uint32_t now = millis();
   ClientKey &k = keys[recover.slot];
-  if ((int32_t)(recover.until - now) <= 0 || k.used != 2) {
-    if (k.used == 2) { memset(&k, 0, sizeof k); keysSave(); event("recovery timed out"); }
+  if (k.used != 2 || memcmp(k.id, recover.id, 8)) { recover.slot = -1; return; }   // not the phone that asked
+  if ((int32_t)(recover.until - now) <= 0) {
+    memset(&k, 0, sizeof k); keysSave(); event("recovery timed out");
     recover.slot = -1;
     return;
   }
@@ -115,13 +118,18 @@ const char *recoverDo(const std::string &b, std::string &out) {
   uint8_t id[8];
   unhex(jsonStr(out, "cid"), id, 8);
   std::string name;
+  int slot = -1;
   {
     KeysLock kl;                                 // recover, ramps and keys[] are also used by the main loop (recoverTick)
-    for (int i = 0; i < MAX_KEYS; i++) if (keys[i].used == 2 && !memcmp(keys[i].id, id, 8)) recover.slot = i;
-    rampCancel();                                // a gentle move would run the motor and end the attempt
-    recover.port = p; recover.step = 0; recover.until = millis() + 120000; recover.moves = movesEver();
-    name = cfg.b[p].name;
+    for (int i = 0; i < MAX_KEYS; i++) if (keys[i].used == 2 && !memcmp(keys[i].id, id, 8)) slot = i;
+    if (slot >= 0) {                             // gone already (taken by a newer request): no recovery
+      recover.slot = slot; memcpy(recover.id, id, 8);
+      rampCancel();                              // a gentle move would run the motor and end the attempt
+      recover.port = p; recover.step = 0; recover.until = millis() + 120000; recover.moves = movesEver();
+      name = cfg.b[p].name;
+    }
   }
+  if (slot < 0) { out = "{\"err\":\"the request is gone: try again\"}"; return "409 Conflict"; }
   event("recovery started: turn blind %d", p + 1);
   out.pop_back();                                // the closing brace
   out += std::string(",\"recover\":1,\"blind\":") + std::to_string(p) + ",\"blindName\":" + jq(name.c_str()) + "}";
