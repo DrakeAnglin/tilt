@@ -127,7 +127,7 @@ final class ControllerSettingsTests: XCTestCase {
     func testAResetThatFailedKeepsTheController() async {
         let model = AppModel()
         let t = Recorder(), c = await Fixture.controller(t)
-        await t.refuse(Api.revokeAll, "The controller did not answer.")
+        await t.refuse("/api/revoke", "The controller did not answer.")      // Api.revokeAll is /api/revoke?cid=all
         model.controllers = [c]
         let page = ControllerSettingsModel(controller: c)
         let removed = await page.remove(reset: true, from: model)
