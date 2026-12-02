@@ -3968,29 +3968,56 @@ class CIWaitsForOtherWorkflows(unittest.TestCase):
             lines.append(line[10:])
         return '\n'.join(lines)
 
-    def wait(self, *answers):
-        """Run the step; each call of gh gets the next answer (a list of runs, or None for a failed call).
-        Returns (exit code, output, calls of gh). It stops with 3 if it would wait past the last answer."""
+    def wait(self, *answers, heads=None):
+        """Run the step; each round asks for the pull request's head commit, then lists the runs.
+        Each listing gets the next answer (a list of runs, or None for a failed call). Each head call gets the next of
+        heads (a commit, or None for a failed call); without heads it is always HEAD.
+        Returns (exit code, output, listings, rounds). It stops with 3 if it would wait past the last answer."""
+        rounds = max(len(answers), len(heads or ()))
         with tempfile.TemporaryDirectory() as d:
             for n, runs in enumerate(answers):
                 if runs is not None:
                     with open(os.path.join(d, str(n)), 'w') as f:
                         json.dump({'workflow_runs': runs}, f)
+            for n, sha in enumerate(heads or ()):
+                if sha is not None:
+                    with open(os.path.join(d, f'h{n}'), 'w') as f:
+                        json.dump({'head': {'sha': sha}}, f)
+            if heads is None:
+                with open(os.path.join(d, 'always-head'), 'w') as f:
+                    json.dump({'head': {'sha': 'abc'}}, f)
             fakes = {
-                # gh api <url> --jq <filter>: the real filter, on the next answer.
-                'gh': 'n=$(cat "$D/n" 2>/dev/null || echo 0); echo $((n + 1)) > "$D/n"\n'
-                      '[ -f "$D/$n" ] || exit 1\njq -r "$4" "$D/$n"\n',
-                'sleep': f'[ "$(cat "$D/n")" -lt {len(answers)} ] || kill -s USR1 $PPID\n',
+                # gh api <url> --jq <filter>: the real filter, on the next answer for that URL.
+                'gh': 'case "$2" in\n'
+                      '  repos/o/r/pulls/7)\n'
+                      '    h=$(cat "$D/h" 2>/dev/null || echo 0); echo $((h + 1)) > "$D/h"\n'
+                      '    [ -f "$D/always-head" ] && exec jq -r "$4" "$D/always-head"\n'
+                      '    [ -f "$D/h$h" ] || exit 1; exec jq -r "$4" "$D/h$h" ;;\n'
+                      '  repos/o/r/actions/runs*)\n'
+                      '    n=$(cat "$D/n" 2>/dev/null || echo 0); echo $((n + 1)) > "$D/n"\n'
+                      '    [ -f "$D/$n" ] || exit 1; exec jq -r "$4" "$D/$n" ;;\n'
+                      '  *) echo "unexpected gh call: $*" >&2; exit 9 ;;\n'
+                      'esac\n',
+                # Rounds so far: head calls, or listings where there are none.
+                'sleep': 'h=$(cat "$D/h" 2>/dev/null || echo 0); n=$(cat "$D/n" 2>/dev/null || echo 0)\n'
+                         f'[ "$h" -ge "$n" ] || h=$n; [ "$h" -lt {rounds} ] || kill -s USR1 $PPID\n',
             }
             for name, body in fakes.items():
                 with open(os.path.join(d, name), 'w') as f:
                     f.write('#!/bin/sh\n' + body)
                 os.chmod(os.path.join(d, name), 0o755)
-            env = dict(os.environ, PATH=d + os.pathsep + os.environ['PATH'], D=d, GITHUB_REPOSITORY='o/r', HEAD='abc')
+            env = dict(os.environ, PATH=d + os.pathsep + os.environ['PATH'], D=d, GITHUB_REPOSITORY='o/r', HEAD='abc',
+                       PR='7')
             p = subprocess.run(['bash', '-eo', 'pipefail', '-c', "trap 'exit 3' USR1\n" + self.script()],
                                env=env, capture_output=True, text=True, timeout=60)
-            with open(os.path.join(d, 'n')) as f:
-                return p.returncode, p.stdout + p.stderr, int(f.read())
+
+            def count(name):
+                try:
+                    with open(os.path.join(d, name)) as f:
+                        return int(f.read())
+                except FileNotFoundError:
+                    return 0
+            return p.returncode, p.stdout + p.stderr, count('n'), count('h')
 
     @staticmethod
     def run_of(conclusion, status='completed', workflow=1, number=1, path='.github/workflows/site.yml'):
@@ -4003,7 +4030,7 @@ class CIWaitsForOtherWorkflows(unittest.TestCase):
 
     def test_anything_else_stops_the_merge(self):
         for conclusion in ('failure', 'cancelled', 'timed_out', 'action_required', 'neutral'):
-            code, out, _ = self.wait([self.run_of('success', workflow=2), self.run_of(conclusion)])
+            code, out, _, _ = self.wait([self.run_of('success', workflow=2), self.run_of(conclusion)])
             self.assertEqual(code, 1, conclusion)
             self.assertIn(f'W1: completed {conclusion}', out)
 
@@ -4011,7 +4038,7 @@ class CIWaitsForOtherWorkflows(unittest.TestCase):
         for status in ('queued', 'in_progress', 'waiting', 'requested', 'pending'):
             running = [self.run_of(None, status=status)]
             self.assertEqual(self.wait(running)[0], 3, status)
-            code, _, calls = self.wait(running, [self.run_of('success')])
+            code, _, calls, _ = self.wait(running, [self.run_of('success')])
             self.assertEqual((code, calls), (0, 2), status)
 
     def test_a_failed_listing_is_tried_again_not_passed(self):
@@ -4022,6 +4049,59 @@ class CIWaitsForOtherWorkflows(unittest.TestCase):
         runs = [self.run_of('failure', number=1), self.run_of('success', number=2),
                 self.run_of(None, status='in_progress', workflow=9, path='.github/workflows/ci.yml')]
         self.assertEqual(self.wait(runs)[0], 0)
+
+    def test_a_newer_push_ends_the_wait_red(self):
+        code, out, _, rounds = self.wait([self.run_of(None, status='in_progress')], heads=['def'])
+        self.assertEqual((code, rounds), (1, 1))
+        self.assertIn('a newer push replaced this commit', out)
+
+    def test_a_failed_head_call_is_tried_again_not_taken_as_replaced(self):
+        running = [self.run_of(None, status='in_progress')]
+        code, out, _, rounds = self.wait(running, heads=[None, 'def'])
+        self.assertEqual((code, rounds), (1, 2))
+        self.assertIn('a newer push replaced this commit', out)
+
+    def test_a_failed_head_call_is_never_taken_as_still_the_head(self):
+        self.assertEqual(self.wait([self.run_of('success')], heads=[None])[0], 3)
+
+    def ci_job(self):
+        with open(os.path.join(HERE, '..', '.github', 'workflows', 'ci.yml')) as f:
+            return f.read().split('\n  ci:\n')[1]
+
+    def test_the_wait_runs_only_when_every_job_here_passed(self):
+        cond = self.ci_job().split('- name: Every other workflow on this commit\n')[1].splitlines()[0]
+        self.assertTrue(cond.strip().startswith('if:'), cond)
+        self.assertIn('success()', cond)
+        self.assertNotIn('!cancelled()', cond)
+
+    def test_the_ci_job_always_runs_reads_the_pull_request_and_ends_red_when_cancelled(self):
+        import re
+        job = self.ci_job()
+        self.assertRegex(job, r'(?m)^    if: always\(\)$')
+        perms = re.search(r'(?m)^    permissions:\n((?:      .*\n)+)', job).group(1)
+        self.assertIn('pull-requests: read', perms)
+        last = job.split('      - name: ')[-1]
+        self.assertTrue(last.startswith('Cancelled\n'), last)
+        self.assertIn('if: cancelled()', last)
+        self.assertIn('run: exit 1', last)
+
+
+class AppReleaseDryRunConcurrency(unittest.TestCase):
+    """.github/workflows/app-release.yml's concurrency: a newer push stops a pull request's old dry run; a release
+    by hand is never cancelled."""
+
+    def workflow(self):
+        with open(os.path.join(HERE, '..', '.github', 'workflows', 'app-release.yml')) as f:
+            return f.read()
+
+    concurrency = ReleaseDryRun.concurrency
+
+    def test_each_pull_request_has_its_own_dry_run_group(self):
+        self.assertEqual(self.concurrency('pull_request', 'refs/pull/7/merge'), ('app-release-refs/pull/7/merge', 'true'))
+        self.assertEqual(self.concurrency('pull_request', 'refs/pull/8/merge'), ('app-release-refs/pull/8/merge', 'true'))
+
+    def test_a_release_by_hand_is_never_cancelled(self):
+        self.assertEqual(self.concurrency('workflow_dispatch', 'refs/heads/main'), ('app-release-main', 'false'))
 
 
 if __name__ == '__main__':
