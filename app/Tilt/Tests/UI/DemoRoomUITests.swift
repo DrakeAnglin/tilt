@@ -30,10 +30,9 @@ final class DemoRoomUITests: XCTestCase {
         let app = launch()
         XCTAssertTrue(room(app).waitForExistence(timeout: 20), "the demo room is on the Blinds tab")
         XCTAssertFalse(app.staticTexts["Welcome to Tilt"].exists, "no name sheet")
-        app.buttons["Close"].firstMatch.tap()
-        XCTAssertTrue(says(app, "Closed").waitForExistence(timeout: 20), "the room says Closed")
-        app.buttons["Open"].firstMatch.tap()
-        XCTAssertTrue(says(app, "Open").waitForExistence(timeout: 20), "the room says Open")
+        // A second tap only if the room's words did not change (Steps.swift).
+        app.tap(app.button("Close"), "Close on the room's card", shows: says(app, "Closed"), timeout: 20)
+        app.tap(app.button("Open"), "Open on the room's card", shows: says(app, "Open"), timeout: 20)
     }
 
     func testPullingDownTheBlindsPageKeepsTheRoom() {
@@ -47,15 +46,14 @@ final class DemoRoomUITests: XCTestCase {
     func testDeveloperModeIsOfferedInADeveloperBuild() {
         let app = launch()
         XCTAssertTrue(room(app).waitForExistence(timeout: 20))
-        app.tabBars.buttons["Settings"].tap()
+        app.tab("Settings")
         XCTAssertTrue(app.switches["Developer Mode"].waitForExistence(timeout: 10), "hidden only with -demo")
     }
 
     func testNothingIsKeptFromTheLastRun() {
         var app = launch()
         XCTAssertTrue(room(app).waitForExistence(timeout: 20))
-        app.buttons["Close"].firstMatch.tap()
-        XCTAssertTrue(says(app, "Closed").waitForExistence(timeout: 20))
+        app.tap(app.button("Close"), "Close on the room's card", shows: says(app, "Closed"), timeout: 20)
         app.terminate()
         app = launch()
         XCTAssertTrue(room(app).waitForExistence(timeout: 20))
