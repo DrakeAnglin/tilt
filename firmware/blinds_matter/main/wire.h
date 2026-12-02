@@ -138,7 +138,10 @@ inline std::string blindStateJson(const WireBlindState &b) {
   return j + "}";
 }
 
-// ---- a Schedule slot write: /api/sched?i=N&on=&days=&mask=&min=&tilt=&kind=&off=&ramp=&gid=
+// ---- a Schedule slot write: /api/sched?i=N&on=&days=&mask=&min=&tilt=&kind=&off=&ramp=&gid=&wgid=&wmask=
+// wgid and wmask: what the slot held when the phone last read it (its id and blinds; heldOfArgs). The controller
+// refuses the write with SLOT_REFUSED when the slot holds something else now (logic.h slotWriteAllowed). Left out by
+// apps before this change (#372): then nothing is checked.
 // A Schedule slot's fields in range: the one rule, for a slot written from the app (slotOfArgs) and for one restored
 // or read from flash (schedules.h storedInRange). gid and the rest are kept.
 inline WireSlot slotInRange(WireSlot s, int ports) {
@@ -167,6 +170,14 @@ template <class Arg> WireSlot slotOfArgs(Arg arg, int ports) {
   s.gid = strtoul(arg("gid").c_str(), nullptr, 10);
   return slotInRange(s, ports);
 }
+// What the phone says the slot held. given: wmask is in the query (an app from before #372 sends neither).
+struct WireHeld { bool given; uint32_t gid; int mask; };
+template <class Arg> WireHeld heldOfArgs(Arg arg) {
+  std::string m = arg("wmask");
+  return {!m.empty(), (uint32_t)strtoul(arg("wgid").c_str(), nullptr, 10), atoi(m.c_str())};
+}
+// The answer's text when the slot holds something else now (test/wire/slot_refused.json; the app's Api.scheduleChanged).
+const char *const SLOT_REFUSED = "schedule changed";
 
 // ---- Scenes: /api/scenes lists them, /api/scene?gid=&ver=&name=&sym=&mask=&t=a,b,c writes one (mask 0 deletes it)
 // A Scene may cover blinds on several controllers: each keeps its own part (its Ports' tilts), under the same gid, with

@@ -19,7 +19,7 @@
 #include "ota.h"                                 // Trial
 #include "people.h"
 
-#define FW_VERSION "2.3.1-dev1"
+#define FW_VERSION "2.3.1-dev2"
 int homesPaired();                       // app_main.cpp
 static temperature_sensor_handle_t tsens = nullptr;
 
@@ -218,7 +218,11 @@ esp_err_t hSched(httpd_req_t *r) {
   Lock l;
   int i = argi(r, "i");
   if (i < 0 || i >= SCHEDS) return fail(r, "no such schedule");
-  WireSlot w = slotOfArgs([&](const char *k) { return arg(r, k); }, PORTS);
+  auto a = [&](const char *k) { return arg(r, k); };
+  WireSlot w = slotOfArgs(a, PORTS);
+  // What the phone saw in the slot, when it says (wire.h): another Schedule there now is refused, nothing written.
+  WireHeld h = heldOfArgs(a);
+  if (h.given && !slotWriteAllowed({sx.x[i].gid, cfg.sched[i].mask}, {h.gid, h.mask}, {w.gid, w.mask})) return fail(r, SLOT_REFUSED);
   Settings c = cfg;
   Sched &s = c.sched[i];
   s.on = w.on; s.days = w.days; s.mask = w.mask; s.minute = w.min; s.tilt = w.tilt;

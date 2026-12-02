@@ -259,6 +259,20 @@ struct LightLatch { uint32_t day, at; uint8_t why, run, armed, pad; };
 // Does a slot keep its latch when it is written again (web.h hSched, a settings restore)? Only when it is the same
 // Schedule: the same id and kind. An edit is not a new day; another Schedule in the slot has not run.
 inline bool lightLatchKept(uint32_t oldGid, int oldKind, uint32_t newGid, int newKind) { return oldGid == newGid && oldKind == newKind; }
+// What a Schedule slot holds: its Schedule id (gid) and blinds mask. Mask 0 is an empty slot, whatever the id (as in
+// the app). Id 0 with blinds: a slot written before Schedules had ids.
+struct SlotHeld { uint32_t gid; int mask; };
+// May a slot write from a phone land (web.h hSched, #372)? `now`: what the slot holds; `held`: what the phone saw in it
+// when it last read; `write`: what it sends. Allowed when the slot holds what the phone saw (both empty; or the same id,
+// and for id 0 the same blinds too), when it already holds the Schedule being written (so two phones editing one
+// Schedule: the last save wins; a command sent twice is not refused), or when it is a clear of an empty slot.
+inline bool slotWriteAllowed(SlotHeld now, SlotHeld held, SlotHeld write) {
+  bool nowEmpty = now.mask == 0, heldEmpty = held.mask == 0;
+  if (nowEmpty && heldEmpty) return true;
+  if (!nowEmpty && !heldEmpty && now.gid == held.gid && (now.gid != 0 || now.mask == held.mask)) return true;
+  if (!nowEmpty && now.gid != 0 && now.gid == write.gid) return true;
+  return nowEmpty && write.mask == 0;
+}
 // A slot's base time and day key for the day nearest `now` (yesterday, today, tomorrow). The key is the local date of
 // the sun event's day, as yyyymmdd. {0, 0}: no base (not one of its days, no place, no sunrise or sunset).
 struct LightDay { uint32_t base, key; };

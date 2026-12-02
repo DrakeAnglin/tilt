@@ -704,6 +704,20 @@ static void lightTests() {
     s.run(SET - 6 * H, SET + 6 * H, [&](uint32_t t) { return t == SET - LIGHT_WINDOW_S ? 2.0f : t > SET - 6 * H + M ? 0.0f : 3.0f; });
     CHECK(s.fires.size() == 1 && s.fires[0].first == SET - LIGHT_WINDOW_S + 15 * M && s.fires[0].second == LIGHT_BY_LIGHT, "one lit minute inside the window arms it"); }
   CHECK(lightLatchKept(7, 4, 7, 4) && !lightLatchKept(7, 4, 8, 4) && !lightLatchKept(7, 4, 7, 3), "an edit keeps the latch; another id or kind clears it");
+  // ---- a Schedule slot write that says what the slot held (#372): slotWriteAllowed(now, held, write)
+  {
+    const SlotHeld empty{0, 0}, clear{0, 0};
+    CHECK(slotWriteAllowed(empty, empty, {7, 1}), "empty seen, empty now: allowed");
+    CHECK(!slotWriteAllowed({8, 1}, {7, 1}, {7, 1}), "id 7 seen, id 8 now: refused");
+    CHECK(!slotWriteAllowed(empty, {7, 1}, {8, 1}), "id 7 seen, empty now: refused for a write of 8");
+    CHECK(slotWriteAllowed(empty, {7, 1}, clear), "id 7 seen, empty now: allowed for a clear");
+    CHECK(!slotWriteAllowed({0, 5}, {0, 3}, {9, 3}), "id 0 with mask 3 seen, id 0 with mask 5 now: refused");
+    CHECK(slotWriteAllowed({0, 3}, {0, 3}, {9, 3}), "id 0 with the same mask: allowed");
+    CHECK(slotWriteAllowed({7, 1}, {8, 2}, {7, 4}) && slotWriteAllowed({7, 1}, empty, {7, 4}), "a write of 7 onto a slot that holds 7: allowed whatever was seen");
+    CHECK(slotWriteAllowed({7, 0}, {0, 0}, {9, 1}) && slotWriteAllowed({0, 0}, {7, 0}, {9, 1}), "an id with mask 0 counts as empty");
+    CHECK(!slotWriteAllowed({7, 1}, empty, clear) && !slotWriteAllowed({0, 1}, empty, {0, 1}), "a clear or an id-0 write onto a taken slot that was seen empty: refused");
+    CHECK(slotWriteAllowed({7, 1}, {7, 2}, clear), "the same id seen with other blinds: allowed (an edit from another phone)");
+  }
   { LightSim s; s.base = SET; s.panel = false;               // no panel seen: a plain sunset slot
     s.run(SET - 6 * H + 17, SET + 6 * H, [](uint32_t) { return 0.0f; });
     CHECK(s.fires.size() == 1 && s.fires[0].first == SET + 17 && s.fires[0].second == LIGHT_SUN_TIME, "no panel seen: one fire at the base time, why = sun time"); }
@@ -1322,6 +1336,14 @@ int main() {
   CHECK(write.rfind("/api/sched?", 0) == 0 && q["i"] == "2", "the slot write is for slot 2");
   CHECK(got.on == want.on && got.days == want.days && got.mask == want.mask && got.min == want.min && got.tilt == want.tilt &&
         got.kind == want.kind && got.off == want.off && got.ramp == want.ramp && got.gid == want.gid, "the slot write reads back as slot 2");
+  WireHeld held = heldOfArgs(arg);
+  CHECK(held.given && held.gid == 0 && held.mask == 0, "the slot write says what slot 2 held: empty");
+  q["wgid"] = "4000000001"; q["wmask"] = "3";
+  held = heldOfArgs(arg);
+  CHECK(held.given && held.gid == 4000000001u && held.mask == 3, "the held id and blinds are read");
+  q.erase("wgid"); q.erase("wmask");
+  CHECK(!heldOfArgs(arg).given, "an app from before #372 sends no wmask: nothing to check");
+  CHECK(readFile("wire/slot_refused.json") == "{\"ok\":0,\"err\":" + jq(SLOT_REFUSED) + "}", "wire/slot_refused.json is the refusal fail() sends");
   q["mask"] = "15"; q["tilt"] = "-300"; q["min"] = "2000";
   got = slotOfArgs(arg, 3);
   CHECK(got.mask == 7 && got.tilt == -100 && got.min == 1439, "out-of-range values are brought into range (mask to 3 Ports)");

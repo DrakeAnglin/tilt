@@ -3365,6 +3365,31 @@ static void testSchedSlotLatch() {
   CHECK(send(o, "/api/sched?i=2&on=1&days=127&mask=7&min=480&tilt=-80&kind=4&off=-10&ramp=0&gid=12").out == OK && lite.l[2].day == 0 && lite.l[2].at == 0,
         "another Schedule in the slot: its last fire cleared");
 }
+// A slot write that says what the slot held when the phone read it (wgid, wmask) is refused when the slot holds
+// another Schedule now, and changes nothing (#372). Without them it writes as before (the tests above).
+static void testSchedSlotHeld() {
+  schedStart();
+  SimPhone o;
+  CHECK(pairFirst(o), "an Owner");
+  std::string refused = readFile(wireDir + "/slot_refused.json");
+  while (!refused.empty() && (refused.back() == '\n' || refused.back() == '\r')) refused.pop_back();
+  auto w = [&](int i, int mask, uint32_t gid, uint32_t wgid, int wmask) {
+    return send(o, "/api/sched?i=" + std::to_string(i) + "&on=1&days=127&mask=" + std::to_string(mask) + "&min=480&tilt=0&kind=4&off=0&ramp=0&gid=" +
+                       std::to_string(gid) + "&wgid=" + std::to_string(wgid) + "&wmask=" + std::to_string(wmask)).out;
+  };
+  CHECK(w(0, 1, 1, 0, 0) == OK && sx.x[0].gid == 1, "Schedule 1 into empty slot 0");
+  lockedDo([] { lite.l[0] = {20261123, 1795385700, 1, 0, 0, 0}; lastSched = 1234; });
+  std::string before = send(o, "/api/cfg").out;
+  CHECK(!refused.empty() && w(0, 2, 5, 5, 1) == refused, "a write that expects Schedule 5 in slot 0 (1 is there): the answer of wire/slot_refused.json");
+  CHECK(send(o, "/api/cfg").out == before && lite.l[0].day == 20261123 && lastSched == 1234,
+        "nothing changed: the slot, the Light trigger's latch for it, lastSched");
+  CHECK(w(0, 2, 7, 0, 0) == refused && sx.x[0].gid == 1, "a write that expects an empty slot, sent to a taken one: refused");
+  CHECK(w(1, 2, 7, 0, 0) == OK && sx.x[1].gid == 7 && cfg.sched[1].mask == 2, "the same write to the next empty slot is taken");
+  CHECK(send(o, "/api/sched?i=2&on=1&days=127&mask=1&min=480&tilt=0&kind=4&off=0&ramp=0&gid=2").out == OK, "Schedule 2 in slot 2, from an app that sends no held values");
+  CHECK(send(o, "/api/sched?i=2&on=0&days=127&mask=0&min=480&tilt=0&kind=0&off=0&ramp=0&gid=0&wgid=1&wmask=1").out == refused &&
+            sx.x[2].gid == 2 && cfg.sched[2].mask == 1, "a clear that expects Schedule 1, sent when the slot holds 2: refused, 2 still there");
+  CHECK(w(3, 4, 9, 0, 0) == OK && w(3, 4, 9, 0, 0) == OK && sx.x[3].gid == 9, "the same write sent twice is taken both times");
+}
 
 static void testPowerSourceAndPanel() {
   schedStart();
@@ -4935,6 +4960,7 @@ int main(int argc, char **argv) {
   testLightTrigger();
   testLightFallBack();
   testSchedSlotLatch();
+  testSchedSlotHeld();
   testPowerSourceAndPanel();
   testScenes();
   testHubTime();
