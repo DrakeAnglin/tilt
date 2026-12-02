@@ -46,6 +46,10 @@ class CtrlLink {
         std::string h;
         int st = s.ask(DG_HELLO, "", h);
         if (st != 200 || !unhex(linkJsonStr(h, "boot"), b, 4)) return {CallResult::NO_HELLO, st, h};
+        // The key is asked again: no key now (the hub's place changed hands while it waited) and the boot id is of a
+        // controller no longer there, so it is not kept.
+        uint8_t k2[32], c2[8];
+        if (s.hubKey(k2, c2) == KEY_NONE) return {CallResult::NO_KEY, 0, ""};
         setBoot(b);
       }
       uint64_t ctr;

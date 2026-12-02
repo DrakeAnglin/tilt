@@ -4230,6 +4230,8 @@ static void testCommandPlaceChanged() {
   CHECK(r.empty() && t.got.empty(), "the place changed hands before the command went out: the new controller hears nothing, the call answers \"\"");
   CHECK(ctrls[0].s.keyState == KEY_ASKED && !memcmp(ctrls[0].s.key, t.key, 32) && proofs[0].on == 1 && proofs[0].bn == 5,
         "its waiting key and its proofs untouched");
+  const uint8_t thirdBoot[4] = {0xa1, 0xb2, 0xc3, 0xd4};   // from its push (pushOf)
+  CHECK(bootIs(0, thirdBoot), "the link keeps the new controller's own boot id, not the old one's from the hello");
 }
 
 // The relay: a place that changed hands while the phone's body was read is gone, as an unknown id is.
