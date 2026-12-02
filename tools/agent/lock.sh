@@ -67,6 +67,8 @@ with open(lock + ".takeover", "a") as guard:
     if mode == "take" and not pid and time.time() - os.stat(lock).st_mtime <= 60:
         sys.exit(1)
     stale = "%s.stale.%d" % (lock, os.getpid())
+    if os.environ.get("TILT_LOCK_TRACE"):
+        sys.stderr.write("PY %d %s %s pid=%s ino=%d\n" % (os.getpid(), mode, judged, pid, os.stat(lock).st_ino))
     try:
         os.rename(lock, stale)
     except OSError as e:
@@ -113,6 +115,7 @@ until mkdir "$LOCK" 2>/dev/null; do
   [ -n "$WAIT" ] && [ "$LEFT" -lt "$POLL" ] && POLL=$LEFT
   sleep "$POLL"
 done
+[ -z "${TILT_LOCK_TRACE:-}" ] || ls -id "$LOCK" >&2
 # Written aside, then renamed in (one step): a waiting run never reads half a pid ("12" of 12345), finds no such
 # process and takes a live lock over. Linux lets a read see a file half written.
 if ! { echo $$ > "$LOCK/pid.$$" && mv -f "$LOCK/pid.$$" "$LOCK/pid"; } 2>/dev/null; then
