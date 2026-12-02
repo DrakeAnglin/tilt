@@ -100,7 +100,7 @@ $K pcb export drill --format excellon --excellon-separate-th -o hardware/pcb/con
 ## Later (v3)
 Design proposal: [docs/pcb-v3-concept.md](../../docs/pcb-v3-concept.md). Nothing is ordered yet.
 
-**In progress, not a board yet.** The hand-solder v3 is being generated the same way as v2:
+**The copper is laid; the board is not ready to order.** The hand-solder v3 is generated the same way as v2:
 
 - [netlist_v3.py](netlist_v3.py): parts and connections, with every part placed where the fit study has it.
 - [schematic_v3.py](schematic_v3.py) writes [controller-v3/controller-v3.kicad_sch](controller-v3/controller-v3.kicad_sch). KiCad's ERC: 0 violations.
@@ -113,5 +113,23 @@ Design proposal: [docs/pcb-v3-concept.md](../../docs/pcb-v3-concept.md). Nothing
 - [sim_v3_rest.py](sim_v3_rest.py) simulates the rest: the sensor's power switch, the reset button, the sense
   dividers and the cell guard (a cell the right way, backwards, backwards with a charger in, and one whose own
   protection has opened). All pass.
-- [board_v3.py](board_v3.py) places and routes. **The copper is not finished:** the tries so far left 16 to 20 of about
-  250 connections open, so no board file is checked in.
+- [board_v3.py](board_v3.py) places the parts, lays the copper and writes
+  [controller-v3/controller-v3.kicad_pcb](controller-v3/controller-v3.kicad_pcb). The copper is laid by
+  [Freerouting](https://freerouting.org) 2.6.0, a free routing program (it needs Java: `brew install openjdk`, and
+  the jar in `~/.local/share/freerouting/`). Several runs are made side by side and the first with no fault is
+  kept. KiCad's DRC: 0 errors, 0 unconnected, schematic ↔ board parity 0. The two courtyard rules are off for this
+  board (the parts stand closer than boxes round them allow); whether the parts' real shapes clear each other is
+  the fit study's check.
+- [copper_v3.py](copper_v3.py) reads the board file without KiCad and checks the copper a second way: every pad
+  joined to its net by tracks alone (the ground fills not counted), no track thinner than asked for, and **the main
+  board still whole with the end section sawn off**. KiCad cannot answer that last one. It runs in the tests.
+
+```bash
+PY=/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/3.9/bin/python3
+python3 hardware/pcb/footprints_v3.py && python3 hardware/pcb/schematic_v3.py
+$PY hardware/pcb/board_v3.py            # a few minutes; --check only checks the saved board
+python3 hardware/pcb/copper_v3.py
+```
+
+Pictures: [top](controller-v3/render-top.png), [underside](controller-v3/render-bottom.png). No Gerbers yet: they
+are made at order time, after the outside review of the board and the fit study with the real board in the box.

@@ -516,5 +516,149 @@ class ControllerV3Proof(unittest.TestCase):
         self.assertEqual((b['R53']['value'], b['D6']['value']), ('47k', 'BAT43'))
 
 
+class ControllerV3Copper(unittest.TestCase):
+    """The v3 board file's copper, read without KiCad (hardware/pcb/copper_v3.py): every pad joined to its net by
+    tracks, still so on the main board with the end section sawn off, and no track thinner than asked for."""
+
+    @classmethod
+    def setUpClass(cls):
+        import sys
+        sys.path.insert(0, os.path.join(_HERE, '..', '..', 'pcb'))
+        import copper_v3
+        cls.K = copper_v3
+        cls.c = copper_v3.read()
+
+    @staticmethod
+    def pad(ref, x, y, net='A', layers=('F.Cu', 'B.Cu'), r=0.8):
+        return dict(ref=ref, num='1', net=net, x=x, y=y, r=r, layers=layers)
+
+    @staticmethod
+    def track(x0, y0, x1, y1, net='A', layer='F.Cu', w=0.2):
+        return dict(net=net, layer=layer, x0=x0, y0=y0, x1=x1, y1=y1, w=w)
+
+    def test_the_boards_pads_are_the_parts_lists(self):
+        on_board = {(q['ref'], q['num'], q['net']) for q in self.c['pads'] if not q['net'].startswith('unconnected-')}
+        listed = {(q['ref'], num, net) for q in NET.PARTS for num, net in q['pads'].items() if net}
+        self.assertEqual(on_board, listed)
+        self.assertEqual(set(self.c['places']), set(NET.BY_REF))
+
+    def test_pads_are_where_the_fit_study_has_the_jacks(self):
+        # the pad positions this check works out itself (footprint place, turn, pad offset) against the parts list's
+        for ref, (x, y, rot) in NET.FIXED.items():
+            self.assertEqual(tuple(round(v, 3) for v in self.c['places'][ref]), (round(x, 3), round(y, 3)), ref)
+        j1 = sorted((q['y'], q['x']) for q in self.c['pads'] if q['ref'] == 'J1')
+        self.assertEqual(len({round(x, 3) for _, x in j1}), 1)                      # a socket strip runs straight along the board
+        self.assertAlmostEqual(j1[1][0] - j1[0][0], 2.54, places=3)
+
+    def test_every_net_is_joined_by_tracks(self):
+        self.assertEqual(self.K.broken(self.c), {})
+        self.assertEqual(len(self.K.groups(self.c)), len([n for n in NET.nets()]))
+
+    def test_the_main_board_is_whole_with_the_end_section_sawn_off(self):
+        end = NET.C['main_len']
+        self.assertEqual(self.K.broken(self.c, end), {})
+        kept = self.K.groups(self.c, end)
+        self.assertNotIn('P2_SW', kept)                                           # a net of the end section alone is gone
+        self.assertIn('J6-3', kept['GND'][0])                                      # port 1's ground is with the rest
+        self.assertTrue(any(q['y'] > end for q in self.c['pads']))                 # and there is an end section to saw off
+
+    def test_no_track_is_thinner_than_asked(self):
+        self.assertEqual(self.K.thin(self.c), [])
+        self.assertGreaterEqual(min(t['w'] for t in self.c['tracks']), 0.2)
+        for net in ('CELL+', 'CELL_F'):                                            # the cell's own line
+            self.assertEqual({t['w'] for t in self.c['tracks'] if t['net'] == net}, {0.8}, net)
+
+    def test_only_dead_lines_cross_the_saw_line(self):
+        # ground, the eight signal lines of ports 2 and 3, and the two lines that the wire links feed (links left out
+        # for one blind): nothing that is live on a one-blind board reaches the sawn edge
+        end = NET.C['main_len']
+        cross = {t['net'] for t in self.c['tracks'] if min(t['y0'], t['y1']) <= end < max(t['y0'], t['y1'])}
+        signals = {'P%d_%s' % (k, s) for k in (2, 3) for s in ('ADC', 'EN_E', 'IN1_E', 'IN2_E')}
+        self.assertEqual(cross, signals | {'GND', 'VBAT_T', '+3V3_T'})
+        past = {t['net'] for t in self.c['tracks'] if max(t['y0'], t['y1']) > end} | {v['net'] for v in self.c['vias'] if v['y'] > end}
+        self.assertLessEqual(past, {q['net'] for q in self.c['pads'] if q['y'] > end})   # no other net strays onto the end section
+
+    def test_tracks_keep_off_the_boards_edge(self):
+        edge = NET.outline_polygon()
+        for t in self.c['tracks']:
+            for x, y in ((t['x0'], t['y0']), (t['x1'], t['y1'])):
+                d = min(self.K.point_to_track(x, y, dict(x0=a[0], y0=a[1], x1=b[0], y1=b[1])) for a, b in zip(edge, edge[1:] + edge[:1]))
+                self.assertGreater(d - t['w'] / 2, 0.5, t['net'])
+
+    def test_no_track_under_a_screw(self):
+        for ref, (hx, hy) in self.c['places'].items():
+            if ref.startswith('H'):
+                for t in self.c['tracks']:
+                    self.assertGreater(self.K.point_to_track(hx, hy, t) - t['w'] / 2, 2.0, (ref, t['net']))
+                for v in self.c['vias']:
+                    self.assertGreater(math.hypot(v['x'] - hx, v['y'] - hy) - v['r'], 2.0, ref)
+
+    def test_the_check_finds_a_missing_track(self):
+        K, pad, track = self.K, self.pad, self.track
+        two = [pad('R1', 0, 0), pad('R2', 5, 0)]
+        self.assertEqual(K.broken(dict(pads=two, tracks=[], vias=[])), {'A': [['R1-1'], ['R2-1']]})
+        self.assertEqual(K.broken(dict(pads=two, tracks=[track(0, 0, 5, 0)], vias=[])), {})
+        self.assertEqual(K.broken(dict(pads=two, tracks=[track(0, 0, 5, 0, net='B')], vias=[])), {'A': [['R1-1'], ['R2-1']]})
+        # a track that stops short of the pad's middle does not count
+        self.assertEqual(len(K.broken(dict(pads=two, tracks=[track(0, 0, 4.1, 0)], vias=[]))), 1)
+        # two tracks: end on end, end on the other's side (a T), and crossing; a gap does not join
+        for second, joined in ((track(2, 0, 5, 0), True), (track(2, -3, 2, 0), False), (track(2.05, 0, 5, 0), True), (track(2.3, 0, 5, 0), False)):
+            got = K.broken(dict(pads=two, tracks=[track(0, 0, 2, 0), second], vias=[]))
+            self.assertEqual(got == {}, joined and second['x1'] == 5, second)
+        tee = [track(0, 0, 5, 0), track(2, 0, 2, 4)]
+        self.assertEqual(K.broken(dict(pads=two + [pad('R3', 2, 4)], tracks=tee, vias=[])), {})
+        cross = [track(0, 0, 5, 0), track(2, -4, 2, 4)]
+        self.assertEqual(K.broken(dict(pads=two + [pad('R3', 2, 4)], tracks=cross, vias=[])), {})
+
+    def test_the_check_knows_the_two_sides(self):
+        K, pad, track = self.K, self.pad, self.track
+        chip = [pad('U1', 0, 0, layers=('F.Cu',), r=0.3), pad('R1', 5, 0)]
+        under = track(0, 0, 5, 0, layer='B.Cu')
+        self.assertEqual(len(K.broken(dict(pads=chip, tracks=[under], vias=[]))), 1)          # a chip's pad is on top only
+        via = dict(net='A', x=1, y=0, r=0.3)
+        both = [track(0, 0, 1, 0), track(1, 0, 5, 0, layer='B.Cu')]
+        self.assertEqual(K.broken(dict(pads=chip, tracks=both, vias=[via])), {})
+        self.assertEqual(len(K.broken(dict(pads=chip, tracks=both, vias=[]))), 1)             # no via, no join
+        self.assertEqual(len(K.broken(dict(pads=chip, tracks=both, vias=[dict(via, net='B')]))), 1)
+        stacked = [dict(via), dict(via)]                                                       # a via on a via, and a via in a pad
+        self.assertEqual(K.broken(dict(pads=chip, tracks=both, vias=stacked)), {})
+        in_pad = dict(net='A', x=0.1, y=0, r=0.3)
+        self.assertEqual(K.broken(dict(pads=chip, tracks=[track(0.1, 0, 5, 0, layer='B.Cu')], vias=[in_pad])), {})
+
+    def test_the_check_finds_a_track_the_saw_would_cut(self):
+        K, pad, track = self.K, self.pad, self.track
+        pads = [pad('R1', 0, 90), pad('R2', 5, 90), pad('J7', 5, 110, net='B'), pad('R9', 5, 95, net='B')]
+        loop = [track(0, 90, 0, 105), track(0, 105, 5, 105), track(5, 105, 5, 90), track(5, 95, 5, 110, net='B', layer='B.Cu')]
+        board = dict(pads=pads, tracks=loop, vias=[])
+        self.assertEqual(K.broken(board), {})
+        self.assertEqual(K.broken(board, 100.3), {'A': [['R1-1'], ['R2-1']]})                 # net A went out and back
+        self.assertEqual(K.groups(board, 100.3)['B'], [['R9-1']])                              # net B just loses its far pad
+        self.assertEqual(K.thin(dict(tracks=[track(0, 0, 1, 0, net='VBAT', w=0.5), track(0, 0, 1, 0, w=0.15)])), ['A', 'VBAT'])
+        self.assertEqual(K.thin(dict(tracks=[track(0, 0, 1, 0, net='VBAT', w=0.6), track(0, 0, 1, 0)])), [])
+
+    def test_reading_a_board_file(self):
+        import tempfile
+        text = ('(kicad_pcb (version 1) (footprint "R" (layer "F.Cu") (at 10 20 90) (property "Reference" "R1")'
+                ' (pad "1" thru_hole circle (at 0 0 90) (size 1.6 1.8) (layers "*.Cu" "*.Mask") (net "A"))'
+                ' (pad "2" smd rect (at 2.54 0 90) (size 1 0.6) (layers "F.Cu" "F.Mask") (net "B (x)"))'
+                ' (pad "" np_thru_hole circle (at 1 1) (size 2 2) (layers "*.Cu")))'
+                ' (segment (start 10 20) (end 10 17.46) (width 0.25) (layer "B.Cu") (net "A"))'
+                ' (via (at 10 20) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "A")) %s)')
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'b.kicad_pcb')
+            with open(path, 'w') as f:
+                f.write(text % '')
+            c = self.K.read(path)
+            self.assertEqual(c['places'], {'R1': (10.0, 20.0)})
+            self.assertEqual([(q['num'], q['net'], round(q['x'], 3), round(q['y'], 3), q['r'], q['layers']) for q in c['pads']],
+                             [('1', 'A', 10.0, 20.0, 0.8, ('F.Cu', 'B.Cu')), ('2', 'B (x)', 10.0, 17.46, 0.3, ('F.Cu',))])
+            self.assertEqual(c['tracks'], [dict(net='A', layer='B.Cu', x0=10.0, y0=20.0, x1=10.0, y1=17.46, w=0.25)])
+            self.assertEqual(c['vias'], [dict(net='A', x=10.0, y=20.0, r=0.3)])
+            with open(path, 'w') as f:
+                f.write(text % '(arc (start 0 0) (mid 1 1) (end 2 0) (width 0.2) (layer "F.Cu") (net "A"))')
+            with self.assertRaises(ValueError):
+                self.K.read(path)
+
+
 if __name__ == '__main__':
     unittest.main()

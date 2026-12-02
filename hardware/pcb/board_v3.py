@@ -6,16 +6,21 @@ ground fills, silkscreen. Run with KiCad's Python (after footprints_v3.py and sc
 Coordinates in mm: x across from the room-side edge, y along from end A (port 1, the reset button, the DC jack), seen
 from the parts' side. All parts are on the top. Nearly all are through-hole, so their legs join both copper sides.
 """
+import json
 import math
 import os
+import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 import pcbnew
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import copper_v3  # noqa: E402
 import netlist_v3 as N  # noqa: E402
-import router  # noqa: E402
 
 FPLIB = '/Applications/KiCad/KiCad.app/Contents/SharedSupport/footprints/'
 OUT = os.path.join(HERE, 'controller-v3')
@@ -24,11 +29,13 @@ MM = pcbnew.FromMM
 TO = pcbnew.ToMM
 C = N.C
 
-router.PITCH = 0.1                   # a finer grid than v2's: tracks must pass between socket pins 2.54 apart
-router.GRID_MARGIN = 0.1
-router.CLEAR = 0.16                  # copper to copper; the board houses' limit is 0.127
-router.HOLE_KEEP = 2.2               # an M3 screw passes through; the screw's head is under the box's floor, and the
-                                     # printed boss and post that clamp the board rest on solder mask
+CLEAR = 0.2                         # copper to copper; the board houses' limit is 0.127
+EDGE = 0.55                         # copper to the board's edge; KiCad's rule is 0.5
+HOLE_KEEP = 2.2                     # an M3 screw passes through; the screw's head is under the box's floor, and the
+                                    # printed boss and post that clamp the board rest on solder mask
+# Homebrew's Java first: macOS has a /usr/bin/java that only says no Java is installed
+JAVA = [p for p in ('/opt/homebrew/opt/openjdk/bin/java', shutil.which('java')) if p and os.path.exists(p)]
+JAR = os.environ.get('FREEROUTING_JAR', os.path.expanduser('~/.local/share/freerouting/freerouting-2.6.0.jar'))
 
 
 def P(x, y):
@@ -154,7 +161,8 @@ def gnd_zones(board):
         z.SetLocalClearance(MM(0.25))
         z.SetMinThickness(MM(0.25))
         z.SetPadConnection(pcbnew.ZONE_CONNECTION_THERMAL)
-        z.SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_ALWAYS)
+        z.SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_AREA)        # a scrap of fill joined to one pad is no use
+        z.SetMinIslandArea(MM(1) * MM(1) * 12)
         ol = z.Outline()
         ol.NewOutline()
         for x, y in N.outline_polygon():
@@ -188,64 +196,174 @@ def silk(board):
     text(board, 'Tilt controller v3', 12.0, 60.0, 1.0, 90, pcbnew.B_SilkS)
 
 
-# track widths (mm). The battery line's trunk and the motors' ground return are laid first, wide, on an empty board;
-# the branches to the small parts are thin enough to leave their pads cleanly. 0.4 mm carries the charger's 0.55 A
-WIDTH = {'VBAT': 0.4, 'CELL+': 0.8, 'CELL_F': 0.8, 'GND': 0.3, 'DCIN': 0.4, 'VPROT': 0.4, 'CHG_IN': 0.4,
-         '+3V3': 0.4, '+3V3_T': 0.4, 'VBAT_T': 0.6, 'P1_VBAT': 0.5, 'P2_VBAT': 0.5, 'P3_VBAT': 0.5}
-FIRST = {'VBAT': ([('Q6', '2'), ('Q7', '2'), ('Q8', '2'), ('C5', '1'), ('F1', '1'), ('W1', '1')], 0.6),
-         'VBAT_T': ([('W1', '2'), ('F2', '1'), ('F3', '1')], 0.6),
-         'GND': ([('BT2', '1'), ('J5', '1'), ('D6', '2'), ('C5', '2'), ('J6', '3'), ('J7', '3'), ('J8', '3')], 0.6)}
-EARLY = ('GND', 'CELL+', 'CELL_F', 'VBAT', 'VBAT_T')
-SMD_ONLY = ('GND',)             # every through-hole GND pad is joined by the two ground fills; only the chips' need a track
-TRIES = 1
+WIDTH = copper_v3.WIDTH
+PASSES = 60
+TRIES = 16                          # Freerouting runs at most, each with its own seed
+SIDE_BY_SIDE = 4
 
 
-def base_order():
-    jack_side = ['P%d_%s' % (k, sig) for k in (1, 2, 3) for sig in ('IN1', 'IN2', 'EN', 'ANG')]
-    power = ['CELL+', 'CELL_F', 'VBAT', 'VBAT_T', '+3V3_T', 'P1_VBAT', 'P2_VBAT', 'P3_VBAT', 'DCIN', 'VPROT', 'CHG_IN', '+3V3']
-    # GND comes last: its trunk is laid first of all, every through-hole GND pad is joined by the two ground fills (a
-    # through-hole pad touches both), and only the few surface-mount GND pads get a track here
-    return jack_side + power + sorted(n for n in N.nets() if n not in power and n not in jack_side and n != 'GND') + ['GND']
+def um(v):
+    return '%d' % round(v * 1000)
 
 
-def attempt(order, verbose):
-    b = build()
-    keep = [(0,) + r for r in base_rects()]
-    fails, stats, grid = router.route(b, N.outline_polygon(), WIDTH, order, default_w=0.2, first=FIRST, keep=keep,
-                                      log=(lambda m: print(m, flush=True)) if verbose else None, early=EARLY, smd_only=SMD_ONLY, ripups=4)
-    return b, fails, stats, grid
+def specctra(board, text):
+    """KiCad's Specctra export, changed in three ways: the routing area ends EDGE inside the board's edge, no copper
+    comes within HOLE_KEEP of a screw hole's center, and each net has its own track width."""
+    area = pcbnew.SHAPE_POLY_SET()
+    area.NewOutline()
+    for x, y in N.outline_polygon():
+        area.Append(MM(x), MM(y))
+    area.Deflate(MM(EDGE - CLEAR), pcbnew.CORNER_STRATEGY_ROUND_ALL_CORNERS, MM(0.01))
+    line = area.Outline(0)
+    pts = [line.CPoint(k) for k in range(line.PointCount())]
+    pts.append(pts[0])
+    path = '(boundary\n      (path pcb 0 %s)\n    )' % ' '.join('%s %s' % (um(TO(p.x)), um(-TO(p.y))) for p in pts)
+    a = text.index('(boundary')
+    b = min(i for i in (text.find('(keepout', a), text.find('(via ', a)) if i > 0)
+    holes = ''
+    for fp in board.GetFootprints():
+        if fp.GetReference().startswith('H'):
+            x, y = TO(fp.GetPosition().x), TO(fp.GetPosition().y)
+            for layer in ('F.Cu', 'B.Cu'):
+                holes += '(keepout "" (circle %s %s %s %s))\n    ' % (layer, um(2 * (HOLE_KEEP - CLEAR)), um(x), um(-y))
+    text = text[:a] + path + '\n    ' + holes + text[b:]
+    m = re.search(r'\(class kicad_default (.*?)\(circuit', text, re.S)
+    names = re.findall(r'"[^"]*"|\S+', m.group(1))
+    via = re.search(r'\(use_via ("[^"]*")\)', text).group(1)
+    by_w = {}
+    for n in names:
+        by_w.setdefault(WIDTH.get(n, 0.2), []).append(n)
+    classes = ''
+    for w, ns in sorted(by_w.items()):
+        classes += ('(class %s %s\n      (circuit\n        (use_via %s)\n      )\n      (rule\n        (width %s)\n'
+                    '        (clearance %s)\n      )\n    )\n    ') % ('kicad_default' if w == 0.2 else 'w' + um(w), ' '.join(ns), via, um(w), um(CLEAR))
+    return text[:m.start()] + classes.rstrip() + '\n  )\n  ' + text[text.index('(wiring'):]
+
+
+def route(verbose):
+    """Lay the copper with Freerouting (freerouting.org, needs Java). Freerouting's result depends on the order it
+    takes the nets in, and not every result will do (see faults()), so several runs are made side by side, each with
+    its own seed, until one has no fault. The board is saved with that copper. Returns its faults (none, if it worked)."""
+    if not JAVA or not os.path.exists(JAR):
+        sys.exit('Freerouting is needed for the copper: Java (brew install openjdk) and %s' % JAR)
+    with tempfile.TemporaryDirectory() as d:
+        pcb, dsn = os.path.join(d, 'v3.kicad_pcb'), os.path.join(d, 'v3.dsn')
+        board = build()
+        keepout_zones(board)
+        board.Save(pcb)
+        if not pcbnew.ExportSpecctraDSN(pcbnew.LoadBoard(pcb), dsn):
+            sys.exit('KiCad could not write the Specctra file')
+        text = specctra(board, open(dsn).read())
+        open(dsn, 'w').write(text)
+        bad = ['Freerouting was not run']
+        for first in range(1, TRIES + 1, SIDE_BY_SIDE):
+            seeds = list(range(first, min(first + SIDE_BY_SIDE, TRIES + 1)))
+            jobs = [subprocess.Popen([JAVA[0], '-Djava.awt.headless=true', '-jar', JAR, '-de', dsn, '-do', os.path.join(d, '%d.ses' % k),
+                                      '--gui.enabled=false', '--router.autorouter.max_passes=%d' % PASSES,
+                                      '--router.autorouter.item_order_seed=%d' % k, '--router.max_threads=2',
+                                      # no thinning of a track to 0.15 mm to squeeze it through
+                                      '--router.automatic_neckdown=false', '--router.autorouter.start_necked=false'],
+                                     stdout=open(os.path.join(d, '%d.log' % k), 'w'), stderr=subprocess.STDOUT, cwd=d) for k in seeds]
+            for job in jobs:
+                job.wait()
+            for k in seeds:
+                log, ses = open(os.path.join(d, '%d.log' % k)).read(), os.path.join(d, '%d.ses' % k)
+                if verbose:
+                    print(log)
+                done = re.findall(r'Auto-routing stage completed.*?\((\d+) unrouted and (\d+) violations\)', log)
+                if not done or not os.path.exists(ses):
+                    sys.exit('Freerouting did not finish:\n' + log[-2000:])
+                b = pcbnew.LoadBoard(pcb)
+                if not pcbnew.ImportSpecctraSES(b, ses):
+                    sys.exit('KiCad could not read the routed session')
+                b.Save(PCB)
+                bad = faults()
+                print('seed %d: left open by Freerouting: %s; %s' % (k, done[-1][0], '; '.join(bad) or 'no faults'), flush=True)
+                if not bad:
+                    return []
+    return bad
+
+
+KICAD_CLI = '/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli'
+# the two courtyard rules are off for this board: a courtyard is a plain box round a part and its pads, and the parts
+# here stand closer than boxes allow. Whether the parts' real shapes clear each other is the fit study's check
+PROJECT = {'meta': {'filename': 'controller-v3.kicad_pro', 'version': 1},
+           'board': {'design_settings': {'rule_severities': {'courtyards_overlap': 'ignore', 'pth_inside_courtyard': 'ignore'}}}}
+
+
+def drc():
+    """KiCad's design-rule check of a saved board: {'violations': [...], 'unconnected_items': [...], ...}."""
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, 'drc.json')
+        subprocess.run([KICAD_CLI, 'pcb', 'drc'] + ['--schematic-parity', '--severity-all', '--format', 'json', '-o', out, PCB],
+                       capture_output=True, text=True)
+        return json.load(open(out))
+
+
+def errors(report):
+    return [v for k in ('violations', 'unconnected_items', 'schematic_parity') for v in report.get(k, []) if v['severity'] == 'error']
+
+
+def solid_where_starved(board):
+    """A ground pad that the fill reaches with one spoke only gets a solid join to the fill instead (it has its own
+    track as well). Returns the pads changed."""
+    changed = []
+    for _ in range(4):
+        starved = set()
+        for v in drc()['violations']:
+            if v['type'] == 'starved_thermal':
+                for i in v['items']:
+                    m = re.match(r'PTH pad (\S+) \[GND\] of (\S+)', i['description'])
+                    if m:
+                        starved.add((m.group(2), m.group(1)))
+        if not starved:
+            break
+        for fp in board.GetFootprints():
+            for pad in fp.Pads():
+                if (fp.GetReference(), pad.GetNumber()) in starved:
+                    pad.SetLocalZoneConnection(pcbnew.ZONE_CONNECTION_FULL)
+        changed += sorted(starved)
+        pcbnew.ZONE_FILLER(board).Fill(board.Zones())
+        board.Save(PCB)
+    return changed
+
+
+def faults():
+    """What copper_v3.py finds in the saved board, as lines of text: a pad not joined by tracks, a main-board net that
+    the saw would cut, a track thinner than asked for (Freerouting sometimes thins one to 0.15 mm to squeeze it through)."""
+    c = copper_v3.read(PCB)
+    out = ['not joined: %s %s' % kv for kv in copper_v3.broken(c).items()]
+    out += ['cut by sawing the end section off: %s %s' % kv for kv in copper_v3.broken(c, C['main_len']).items()]
+    return out + ['thinned track: %s' % n for n in copper_v3.thin(c, WIDTH)]
 
 
 def main():
-    """Route, and when some pads stay unjoined, route again with those nets moved to the front (a net laid early gets
-    the short way; the ones after it go round). The best try is kept."""
     os.makedirs(OUT, exist_ok=True)
-    order = base_order()
-    best = None
-    for k in range(TRIES):
-        b, fails, (nt, nv), grid = attempt(order, '-v' in sys.argv)
-        print('try %d: %d track segments, %d vias, not joined: %s' % (k + 1, nt, nv, fails or 'none'), flush=True)
-        if best is None or len(fails) < len(best[1]):
-            best = (b, fails, grid, list(order))
-        if not fails:
-            break
-        bad = []
-        for f in fails:
-            name = f.split(':')[0]
-            if name not in bad:
-                bad.append(name)
-        order = bad + [n for n in order if n not in bad]
-    b, fails, grid, order = best
-    print('kept the try with %d not joined; order starts %s' % (len(fails), order[:12]))
-    if '--no-stitch' not in sys.argv:
-        print('GND stitching vias:', router.stitch(b, grid, 'GND', 4.0))
-    keepout_zones(b)
+    json.dump(PROJECT, open(os.path.join(OUT, 'controller-v3.kicad_pro'), 'w'), indent=1)
+    bad = route('-v' in sys.argv)
+    b = pcbnew.LoadBoard(PCB)
+    tracks = list(b.GetTracks())
+    vias = sum(t.Type() == pcbnew.PCB_VIA_T for t in tracks)
+    print('%d track segments, %d vias' % (len(tracks) - vias, vias))
     gnd_zones(b)
     silk(b)
     b.Save(PCB)
-    print('saved', PCB)
-    return 1 if fails else 0
+    solid = solid_where_starved(b)
+    print('ground pads joined solid to the fill:', ' '.join('%s-%s' % p for p in solid) or 'none')
+    left = errors(drc())
+    for v in left:
+        print('DRC:', v['type'], v['description'], [i['description'] for i in v['items']])
+    print('saved %s; DRC errors: %d; copper faults: %d' % (PCB, len(left), len(bad)))
+    return 1 if bad or left else 0
 
 
 if __name__ == '__main__':
+    if '--check' in sys.argv:              # the saved board only: no routing
+        _e, _f = errors(drc()), faults()
+        print('DRC errors: %d; copper faults: %d' % (len(_e), len(_f)))
+        for _v in _e:
+            print(' ', _v['type'], _v['description'], [i['description'] for i in _v['items']])
+        for _v in _f:
+            print(' ', _v)
+        sys.exit(1 if _e or _f else 0)
     sys.exit(main())

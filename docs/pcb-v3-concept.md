@@ -522,11 +522,34 @@ contact's base hanging off the board, footprints drawn as part bodies and not as
 end A. All are fixed above. The second round agreed, once two parts that had dropped off the list were back.
 
 Not proven by this study: the contacts on two legs (sample test), the ESP board's exact size, the RJ12 jack's pegs
-with 1.8 mm of overhang, and the real copper. The first KiCad routing tries joined all but 16 to 20 of about 250
-connections, so the copper is not done and these places may still have to move. To check on the first print:
+with 1.8 mm of overhang. The copper is now laid with every part at the study's place (see "The copper" below),
+so no place had to move. To check on the first print:
 the housing printed top-down (the rod groove is then an arch over the bed), the tongue's fit, the corner posts'
 inserts, and how the cell goes in between the contacts from the floor side. The outside review above was of
 rev 5's study; this box has not had one yet.
+
+## The copper
+
+The board file is `hardware/pcb/controller-v3/controller-v3.kicad_pcb`, two copper sides, every part at the fit
+study's place. A free routing program (Freerouting) lays the tracks; `hardware/pcb/board_v3.py` runs it.
+
+- **KiCad's check:** 0 errors, nothing left unjoined, the board matches the schematic.
+- **A second check that shares no code with KiCad** (`hardware/pcb/copper_v3.py`, part of the tests): it reads the
+  file and follows every net from pad to pad along the tracks. All 62 nets are whole, ground too without counting
+  its fills.
+- **Sawn off:** the same check with everything past 100.3 mm taken away. The main board's 48 nets are still whole.
+  This found a real fault in one routing: a spare-pin line ran out over the end section and back, and the saw
+  would have cut it. Such a routing is now thrown away.
+- **Across the saw line:** ground, the eight signal lines of ports 2 and 3, and the two lines the wire links feed.
+  Nothing else.
+- **Widths:** the cell's line 0.8 mm, the battery line 0.6, each port's battery line 0.5, charger and 3.3 V lines
+  0.4, signals 0.2. The routing program sometimes thins a track to 0.15 mm to get it through; that is turned off,
+  and a routing with a thinned track is thrown away. Tracks keep 0.5 mm from the board's edge and 2 mm from a
+  screw's center.
+- Ground has a fill on both sides. Where the fill reaches a ground pad by one spoke only, the pad is joined to
+  it solid; every ground pad has its own track as well.
+
+Not done yet: an outside review of the board, the fit study with the real board's 3D model, and the order files.
 
 ## What gets made before any order
 
