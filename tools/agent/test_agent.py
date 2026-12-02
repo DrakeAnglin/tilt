@@ -1006,6 +1006,38 @@ class LockTest(unittest.TestCase):
             self.assertFalse(os.path.exists(lock))
 
 
+class LoopLockTest(unittest.TestCase):
+    """The issue loop's own lock: the compare-and-take command as .claude/skills/issue-loop/SKILL.md writes it."""
+
+    def take(self, home, judged, session):
+        import re, subprocess
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        with open(os.path.join(root, '.claude', 'skills', 'issue-loop', 'SKILL.md')) as f:
+            blocks = [b for b in re.findall(r'```sh\n(.*?)```', f.read(), re.S) if 'tilt-issue-loop.take' in b]
+        self.assertEqual(len(blocks), 1, blocks)
+        env = dict(os.environ, HOME=home, JUDGED=judged, SESSION=session, TILT_LOCK_POLL='1')
+        return subprocess.run(['sh', '-c', blocks[0]], cwd=root, env=env, capture_output=True, text=True, timeout=30)
+
+    def test_only_the_first_of_two_takes_on_the_same_judged_line_wins(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, '.claude'))
+            lock = os.path.join(home, '.claude', 'tilt-issue-loop.lock')
+            r = self.take(home, '', 'run-a')
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(lock) as f:
+                first = f.read()
+            self.assertRegex(first, r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ run-a\n$')
+            r = self.take(home, '', 'run-b')
+            self.assertEqual(r.returncode, 1, r.stderr)
+            with open(lock) as f:
+                self.assertEqual(f.read(), first)
+            # A refresh by the holder: it judged its own line.
+            r = self.take(home, first.strip(), 'run-a')
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(os.path.exists(os.path.join(home, '.claude', 'tilt-issue-loop.take')))
+
+
 class BuildLockTest(unittest.TestCase):
     def test_runs_the_command_and_lets_go(self):
         import subprocess, tempfile

@@ -16,7 +16,13 @@ One run takes **one issue**. Do not stop to ask the owner anything: decide, or h
    - A lock with a session id: look that session up with `mcp__ccd_session_mgmt__get_session`. Running (`isRunning` true): another run is going: stop now, say "Loop busy", nothing else. Not running is not enough on its own, because a runner waiting for a background agent also reads as not running. The run is over only when all three hold: the session is not running (or not found), the lock's time is more than 45 minutes old, and no file in its worktree (`.claude/worktrees/issue-<n>-loop` of the open `agent-loop` issue, `find <worktree> -mmin -45 -print -quit` exits 0 and prints nothing) changed in the last 45 minutes. A `find` error counts as busy. Then take the lock; step 1 ("Finish first") picks up its issue. Otherwise: "Loop busy".
    - A lock with `none`, or no way to look the session up: busy when it is less than 3 hours old, as before.
 
-   Take it with `echo "$(date -u +%FT%TZ) <your session id>" > ~/.claude/tilt-issue-loop.lock`, and write it again (same line, new time) each time you refresh the claim. Before you write it, read it: when it names another session, a newer run took over from you. Stop at once: change nothing more, say "Taken over", and end. Remove it as the last thing you do, however the run ends.
+   Take it, and refresh it each time you refresh the claim, with one compare-and-take command from the repo root. It writes a new line (the time now and your session id) only when the lock still holds the line you judged, and runs under `tools/agent/lock.sh` on a guard folder next to it, so two runs that judged the same old line cannot both take it. Set `JUDGED` to that line exactly (on a take: the line you read, empty when there was no lock; on a refresh: the line you wrote last) and `SESSION` to your session id:
+
+   ```sh
+   tools/agent/lock.sh ~/.claude/tilt-issue-loop.take sh -c '[ "$(cat "$1" 2>/dev/null)" = "$2" ] && echo "$3" > "$1"' take ~/.claude/tilt-issue-loop.lock "$JUDGED" "$(date -u +%FT%TZ) $SESSION"
+   ```
+
+   Exit 0: the lock is yours, holding the new line (keep it for the next refresh). Exit 1: on a take, another run took it first: stop now, say "Loop busy". On a refresh, a newer run took over from you: stop at once, change nothing more, say "Taken over", and end. Remove the lock as the last thing you do, however the run ends.
 2. `git fetch origin`. Never pull, switch branch or edit in the main checkout: the owner and other agents use it.
 
 ## 1. Pick
