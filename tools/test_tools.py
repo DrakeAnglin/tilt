@@ -1893,6 +1893,17 @@ exit 0
             self.assertEqual(r.returncode, 65, r.stdout + r.stderr)
             self.assertFalse(os.path.exists(os.path.join(tmp, 'app-tests.lock')))
 
+    def test_a_change_to_the_lock_alone_runs_the_app_tests(self):
+        """app_tests.sh needs tools/agent/lock.sh: CI and check.sh both treat it as an app test input."""
+        import re
+        root = os.path.dirname(HERE)
+        for path in ('.github/workflows/ci.yml', 'tools/agent/check.sh'):
+            with open(os.path.join(root, path)) as f:
+                pattern = re.search(r"grep -qE '(\^\(app/[^']*)'", f.read()).group(1)
+            for changed in ('tools/agent/lock.sh', 'tools/app_tests.sh', 'app/Tilt/x.swift'):
+                self.assertRegex(changed, pattern, path)
+            self.assertNotRegex('tools/agent/claim.py', pattern, path)
+
     def test_a_run_waits_while_another_holds_the_lock(self):
         with tempfile.TemporaryDirectory() as tmp:
             lock = os.path.join(tmp, 'app-tests.lock')

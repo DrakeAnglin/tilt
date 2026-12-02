@@ -20,7 +20,7 @@ python3 -m unittest hardware/mechanical/fusion/test_geometry.py
 # Changed files: commits since main, plus anything not committed yet. If that cannot be worked out, run the app tests.
 CHANGED=$( { git diff --name-only origin/main...HEAD && git status --porcelain | cut -c4-; } 2>/dev/null ) || CHANGED="app/"
 APP=""
-if [ "${1:-}" = "--all" ] || printf '%s\n' "$CHANGED" | grep -qE '^(app/|firmware/blinds_matter/test/wire|tools/app_tests\.sh|tools/coverage)'; then
+if [ "${1:-}" = "--all" ] || printf '%s\n' "$CHANGED" | grep -qE '^(app/|firmware/blinds_matter/test/wire|tools/app_tests\.sh|tools/agent/lock\.sh|tools/coverage)'; then
   tools/app_tests.sh
   APP=1
 else
