@@ -25,21 +25,18 @@ if [ -z "${MERGE_PR_FROM_MAIN:-}" ]; then
 fi
 
 # One merge at a time, across every worktree on this Mac: each merge moves main, and the next pull request
-# is checked against the new main. The lock holds the merging process's pid; it is stale only when that process
-# is gone. On the way out, the lock is removed only if it is still this process's.
+# is checked against the new main. The script starts itself again under the queue lock (lock.sh, next to it), once:
+# the marker says this run already holds it. A live holder is waited for, checking every 15 seconds, up to
+# TILT_MERGE_WAIT seconds (900); the lock is stale only when its process is gone (lock.sh).
 if [ "$MODE" != --check ]; then
-  QLOCK="$(git rev-parse --path-format=absolute --git-common-dir)/merge-queue.lock"; WAITED=0
-  until mkdir "$QLOCK" 2>/dev/null; do
-    HOLDER=$(cat "$QLOCK/pid" 2>/dev/null || true)
-    if [ -n "$HOLDER" ] && ! kill -0 "$HOLDER" 2>/dev/null; then
-      mv "$QLOCK" "$QLOCK.stale.$$" 2>/dev/null && rm -rf "$QLOCK.stale.$$"; continue
-    fi
-    [ "$WAITED" -lt 900 ] || { echo "merge_pr: another merge has held the queue for 15 minutes; try again." >&2; exit 1; }
-    sleep 15; WAITED=$((WAITED + 15))
-  done
-  echo $$ > "$QLOCK/pid"
-  trap '[ "$(cat "$QLOCK/pid" 2>/dev/null)" = $$ ] && rm -rf "$QLOCK"' EXIT
-  trap 'exit 130' INT TERM
+  QLOCK="$(git rev-parse --path-format=absolute --git-common-dir)/merge-queue.lock"
+  if [ "${TILT_MERGE_LOCK_TAKEN:-}" != "$QLOCK" ]; then
+    RC=0
+    TILT_MERGE_LOCK_TAKEN=$QLOCK TILT_LOCK_POLL=15 TILT_LOCK_SAY=merge_pr \
+      "$(dirname "$0")/lock.sh" --wait "${TILT_MERGE_WAIT:-900}" "$QLOCK" sh "$0" "$@" || RC=$?
+    [ "$RC" != 75 ] || { echo "merge_pr: another merge has held the queue for 15 minutes; try again." >&2; exit 1; }
+    exit "$RC"
+  fi
 fi
 
 MAX_REVIEWS=10

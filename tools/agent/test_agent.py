@@ -286,8 +286,16 @@ class CleanWorktreesTest(unittest.TestCase):
         env.pop('TILT_BUILD_LOCK_HELD', None)
         env.update(env_extra)
         script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'clean_worktrees.sh')
-        r = subprocess.run([script, *args], cwd=self.repo, env=env, capture_output=True, text=True)
+        r = subprocess.run([script, *args], cwd=self.repo, env=env, capture_output=True, text=True, timeout=120)
+        self.rc = r.returncode
         return r.stdout + r.stderr
+
+    def clean_lock(self):
+        return os.path.join(self.repo, '.git', 'clean-worktrees.lock')
+
+    def assert_no_locks(self, out):
+        self.assertFalse(os.path.exists(self.clean_lock()), out)
+        self.assertFalse(os.path.exists(self.lock), out)
 
     def left(self):
         return sorted(os.listdir(self.wts))
@@ -307,6 +315,7 @@ class CleanWorktreesTest(unittest.TestCase):
         self.build_folder(os.path.join(self.wts, 'done'))
         out = self.run_clean()
         self.assertEqual(self.left(), ['dirty', 'extra', 'loose', 'nopr', 'open'], out)
+        self.assert_no_locks(out)
         self.assertNotIn('b-done', self.branches())
         self.assertNotIn('b-closed', self.branches())
         self.assertIn('b-open', self.branches())
@@ -439,6 +448,7 @@ class CleanWorktreesTest(unittest.TestCase):
         self.assertFalse(os.path.exists(build), out)
         self.assertTrue(os.path.exists(other))
         self.assertIn('trimmed nopr: build folders', out)
+        self.assert_no_locks(out)
         self.assertNotIn('trimmed', self.run_clean())  # nothing left to trim: nothing said
 
     def test_a_live_session_with_an_open_pull_request_keeps_its_build_folder(self):
@@ -473,6 +483,30 @@ class CleanWorktreesTest(unittest.TestCase):
         self.assertFalse(os.path.exists(build), out)
         self.assertFalse(os.path.exists(self.lock), out)
 
+    def test_a_live_cleaner_lock_skips_this_run(self):
+        _, head = self.add('done', 'b-done')
+        self.pr('MERGED', head, branch='b-done')
+        os.makedirs(self.clean_lock())
+        with open(os.path.join(self.clean_lock(), 'pid'), 'w') as f:
+            f.write(str(os.getpid()))
+        out = self.run_clean()
+        self.assertEqual(self.rc, 0, out)
+        self.assertIn('clean_worktrees: another run is going; skipped.', out)
+        self.assertEqual(self.left(), ['done'], out)
+        self.assertTrue(os.path.isdir(self.clean_lock()))
+
+    def test_a_cleaner_lock_whose_holder_is_gone_is_taken_over(self):
+        _, head = self.add('done', 'b-done')
+        self.pr('MERGED', head, branch='b-done')
+        os.makedirs(self.clean_lock())
+        with open(os.path.join(self.clean_lock(), 'pid'), 'w') as f:
+            f.write(str(self.dead_pid()))
+        out = self.run_clean()
+        self.assertEqual(self.rc, 0, out)
+        self.assertEqual(self.left(), [], out)
+        self.assertNotIn('another run is going', out)
+        self.assert_no_locks(out)
+
     def test_dry_run_removes_nothing(self):
         p1, h1 = self.add('renamed', 'worktree-renamed')
         self.pr('MERGED', h1, branch='renamed', by_commit=h1)
@@ -487,7 +521,7 @@ class CleanWorktreesTest(unittest.TestCase):
         self.assertIn('would remove renamed', out)
         self.assertIn('would remove stale', out)
         self.assertIn('would trim nopr: build folders', out)
-        self.assertFalse(os.path.exists(self.lock))
+        self.assert_no_locks(out)
 
 
 FAKE_GH = '''#!/usr/bin/env python3
@@ -503,6 +537,8 @@ if a[:2] == ["pr", "view"]: out(d["pr"])
 elif a[:2] == ["pr", "checks"]: out(d["checks"])
 elif a[:2] == ["api", "user"]: print("me")
 elif a[0] == "api": out(d["files"])
+elif a[:2] == ["pr", "merge"] or a[:2] == ["pr", "edit"] or a[:2] == ["pr", "comment"]:
+    open(sys.argv[0] + ".log", "a").write(" ".join(a) + "\\n")
 else: sys.exit("unexpected gh " + " ".join(a))
 '''
 
@@ -511,7 +547,9 @@ class MergeScriptTest(unittest.TestCase):
     """tools/agent/merge_pr.sh --check with a fake gh: whether the two agents agree decides, not which files."""
 
     def run_check(self, review, files=('tools/agent/merge_pr.sh', 'docs/agents/review-policy.md'), labels=(), env_extra=None, rounds=0,
-                  checks=(('ci', 'pass'), ('coverage', 'pass'))):
+                  checks=(('ci', 'pass'), ('coverage', 'pass')), mode=('--check',), queue_pid=None):
+        """queue_pid: run without --check in a throwaway repo whose merge-queue.lock that pid holds.
+        Sets self.gh_calls to the merge, edit and comment calls the fake gh saw."""
         import subprocess, tempfile, json
         here = os.path.dirname(os.path.abspath(__file__))
         sha = 'a' * 40
@@ -533,8 +571,35 @@ class MergeScriptTest(unittest.TestCase):
             os.chmod(fake, 0o755)
             # MERGE_PR_FROM_MAIN: test this copy, not main's.
             env = dict(os.environ, PATH=tmp + os.pathsep + os.environ['PATH'], MERGE_PR_FROM_MAIN='1', **(env_extra or {}))
-            r = subprocess.run([os.path.join(here, 'merge_pr.sh'), '7', '--check'], env=env, capture_output=True, text=True)
+            cwd = None
+            if queue_pid is not None:
+                cwd = os.path.join(tmp, 'repo')
+                subprocess.run(['git', 'init', '-q', cwd], check=True)
+                self.queue = os.path.join(cwd, '.git', 'merge-queue.lock')
+                os.makedirs(self.queue)
+                with open(os.path.join(self.queue, 'pid'), 'w') as f:
+                    f.write(str(queue_pid))
+            r = subprocess.run([os.path.join(here, 'merge_pr.sh'), '7', *mode], env=env, cwd=cwd, capture_output=True, text=True,
+                               timeout=120)
+            self.gh_calls = open(fake + '.log').read() if os.path.exists(fake + '.log') else ''
+            self.queue_left = queue_pid is not None and os.path.exists(self.queue)
             return r.returncode, r.stdout + r.stderr
+
+    def test_a_merge_queue_held_too_long_gives_up(self):
+        code, out = self.run_check('must-fix=0 stuck=0', mode=(), queue_pid=os.getpid(), env_extra={'TILT_MERGE_WAIT': '2'})
+        self.assertEqual(code, 1, out)
+        self.assertIn('held the queue', out)
+        self.assertNotIn('pr merge', self.gh_calls)
+        self.assertTrue(self.queue_left)
+
+    def test_a_merge_queue_whose_holder_is_gone_is_taken_over(self):
+        import subprocess
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        code, out = self.run_check('must-fix=0 stuck=0', mode=(), queue_pid=dead.pid, env_extra={'TILT_MERGE_WAIT': '2'})
+        self.assertEqual(code, 0, out)
+        self.assertIn('pr merge 7 --squash', self.gh_calls)
+        self.assertFalse(self.queue_left, out)
 
     def test_an_agreed_change_to_the_rules_merges(self):
         code, out = self.run_check('must-fix=0 stuck=0')
@@ -689,10 +754,10 @@ class ClearStaleLabelTest(unittest.TestCase):
 class LockTest(unittest.TestCase):
     """tools/agent/lock.sh: one holder at a time on this Mac, waits for a live holder, takes over from a gone one."""
 
-    def run_lock(self, lock, *cmd, timeout=30, **kw):
+    def run_lock(self, lock, *cmd, timeout=30, env=None, **kw):
         import subprocess
         here = os.path.dirname(os.path.abspath(__file__))
-        env = dict(os.environ, TILT_LOCK_POLL='1')
+        env = dict(env or os.environ, TILT_LOCK_POLL='1')
         return subprocess.run([os.path.join(here, 'lock.sh'), lock, *cmd], env=env, capture_output=True, text=True,
                               timeout=timeout, **kw)
 
@@ -758,6 +823,223 @@ class LockTest(unittest.TestCase):
                 self.assertEqual(f.read().split(), ['start', 'end', 'start', 'end'], said)
             self.assertFalse(os.path.exists(lock))
 
+    def test_only_one_waiter_takes_over_a_gone_holder(self):
+        # B is held at the spot of the race (judged the holder gone, not yet taken over) while A takes over and runs.
+        import subprocess, tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            log = os.path.join(tmp, 'log')
+            self.gone_lock(lock)
+            cmd = 'echo start >>"$0"; sleep 5; echo end >>"$0"'
+            env = dict(os.environ, TILT_LOCK_POLL='1')
+            runs = [subprocess.Popen([os.path.join(here, 'lock.sh'), lock, 'sh', '-c', cmd, log], env=dict(env, **extra),
+                                     stderr=subprocess.PIPE, text=True) for extra in ({'TILT_LOCK_PAUSE': '3'}, {})]
+            said = [p.communicate(timeout=60)[1] for p in runs]
+            self.assertEqual([p.returncode for p in runs], [0, 0], said)
+            with open(log) as f:
+                self.assertEqual(f.read().split(), ['start', 'end', 'start', 'end'], said)
+            self.assertFalse(os.path.exists(lock))
+
+    def test_many_waiters_on_a_gone_holder_take_turns(self):
+        import subprocess, tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        for _ in range(3):
+            with tempfile.TemporaryDirectory() as tmp:
+                lock = os.path.join(tmp, 'lock')
+                log = os.path.join(tmp, 'log')
+                self.gone_lock(lock)
+                cmd = 'echo "start $$" >>"$0"; sleep 0.2; echo "end $$" >>"$0"'
+                env = dict(os.environ, TILT_LOCK_POLL='1')
+                runs = [subprocess.Popen([os.path.join(here, 'lock.sh'), lock, 'sh', '-c', cmd, log], env=env,
+                                         stderr=subprocess.PIPE, text=True) for _ in range(8)]
+                said = [p.communicate(timeout=120)[1] for p in runs]
+                self.assertEqual([p.returncode for p in runs], [0] * 8, said)
+                with open(log) as f:
+                    lines = f.read().split('\n')[:-1]
+                self.assertEqual(len(lines), 16, said)
+                for i in range(0, 16, 2):   # every start is followed by its own end
+                    self.assertEqual(lines[i].replace('start', 'end'), lines[i + 1], (lines, said))
+                self.assertFalse(os.path.exists(lock))
+
+    def test_a_lock_that_cannot_be_made_fails_at_once_with_the_reason(self):
+        import tempfile, time
+        with tempfile.TemporaryDirectory() as tmp:
+            ran = os.path.join(tmp, 'ran')
+            t = time.time()
+            r = self.run_lock(os.path.join(tmp, 'no', 'such', 'lock'), 'touch', ran, timeout=10)
+            self.assertEqual(r.returncode, 74, r.stderr)
+            self.assertLess(time.time() - t, 5)
+            self.assertIn('No such file or directory', r.stderr)
+            self.assertNotIn('waiting for', r.stderr)
+            self.assertFalse(os.path.exists(ran))
+
+    def test_a_file_at_the_locks_path_fails_at_once(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            ran = os.path.join(tmp, 'ran')
+            with open(lock, 'w') as f:
+                f.write('mine')
+            r = self.run_lock(lock, 'touch', ran, timeout=10)
+            self.assertEqual(r.returncode, 74, r.stderr)
+            self.assertIn('File exists', r.stderr)
+            self.assertFalse(os.path.exists(ran))
+            with open(lock) as f:
+                self.assertEqual(f.read(), 'mine')
+
+    def test_an_old_lock_with_no_pid_is_taken_over(self):
+        import tempfile, time
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            os.makedirs(lock)
+            old = time.time() - 120
+            os.utime(lock, (old, old))
+            r = self.run_lock(lock, 'true', timeout=20)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(os.path.exists(lock))
+
+    def test_a_new_lock_with_no_pid_is_a_holder_starting(self):
+        import subprocess, tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            ran = os.path.join(tmp, 'ran')
+            os.makedirs(lock)
+            p = subprocess.Popen([os.path.join(here, 'lock.sh'), lock, 'touch', ran], env=dict(os.environ, TILT_LOCK_POLL='1'),
+                                 stderr=subprocess.DEVNULL)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                p.wait(timeout=3)
+            p.kill()
+            p.wait()
+            self.assertTrue(os.path.isdir(lock))
+            self.assertFalse(os.path.exists(ran))
+
+    def live_lock(self, lock):
+        """A lock folder held by this test's own (live) process, owned by "other-checkout"."""
+        os.makedirs(lock)
+        with open(os.path.join(lock, 'pid'), 'w') as f:
+            f.write(str(os.getpid()))
+        with open(os.path.join(lock, 'owner'), 'w') as f:
+            f.write('other-checkout pid %d\n' % os.getpid())
+
+    def test_wait_0_with_a_live_holder_is_busy_at_once(self):
+        import tempfile, time
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            ran = os.path.join(tmp, 'ran')
+            self.live_lock(lock)
+            t = time.time()
+            r = self.run_lock('--wait', '0', lock, 'touch', ran, timeout=10)
+            self.assertEqual(r.returncode, 75, r.stderr)
+            self.assertLess(time.time() - t, 2)
+            self.assertIn('other-checkout', r.stderr)
+            self.assertFalse(os.path.exists(ran))
+            self.assertEqual(sorted(os.listdir(lock)), ['owner', 'pid'])
+            with open(os.path.join(lock, 'pid')) as f:
+                self.assertEqual(f.read(), str(os.getpid()))
+
+    def test_a_mkdir_command_that_says_made_for_a_folder_already_there_lets_no_one_in(self):
+        # The mkdir command on CI told two runs that made the same folder at the same moment that each had made it.
+        # Here a stand-in mkdir says "made" every time: the lock must not trust it.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            ran = os.path.join(tmp, 'ran')
+            bin_dir = os.path.join(tmp, 'bin')
+            os.makedirs(bin_dir)
+            with open(os.path.join(bin_dir, 'mkdir'), 'w') as f:
+                f.write('#!/bin/sh\n/bin/mkdir "$@" 2>/dev/null; exit 0\n')
+            os.chmod(os.path.join(bin_dir, 'mkdir'), 0o755)
+            self.live_lock(lock)
+            r = self.run_lock('--wait', '0', lock, 'touch', ran, timeout=10,
+                              env=dict(os.environ, PATH=bin_dir + os.pathsep + os.environ['PATH']))
+            self.assertEqual(r.returncode, 75, r.stderr)
+            self.assertFalse(os.path.exists(ran))
+            with open(os.path.join(lock, 'pid')) as f:
+                self.assertEqual(f.read(), str(os.getpid()))
+
+    def test_a_takeover_that_fails_says_why_and_stops(self):
+        # A gone holder whose lock cannot be moved away (its folder is read-only): not a wait forever, not a retry.
+        import stat, tempfile, time
+        with tempfile.TemporaryDirectory() as tmp:
+            ro = os.path.join(tmp, 'ro')
+            lock = os.path.join(ro, 'lock')
+            ran = os.path.join(tmp, 'ran')
+            self.gone_lock(lock)
+            os.chmod(ro, stat.S_IRUSR | stat.S_IXUSR)
+            try:
+                t = time.time()
+                for wait in ((), ('--wait', '0')):
+                    r = self.run_lock(*wait, lock, 'touch', ran, timeout=20)
+                    self.assertEqual(r.returncode, 74, r.stderr)
+                    self.assertIn('Permission denied', r.stderr)
+                    self.assertNotIn('Traceback', r.stderr)
+                    self.assertFalse(os.path.exists(ran))
+                self.assertLess(time.time() - t, 10)
+            finally:
+                os.chmod(ro, stat.S_IRWXU)
+
+    def test_a_pid_that_cannot_be_written_lets_go_and_stops(self):
+        # A stand-in mv that fails: the pid, written aside, cannot be renamed in. (Not umask 0777: the python3 steps
+        # would then write coverage data no one can read.)
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            ran = os.path.join(tmp, 'ran')
+            bin_dir = os.path.join(tmp, 'bin')
+            os.makedirs(bin_dir)
+            with open(os.path.join(bin_dir, 'mv'), 'w') as f:
+                f.write('#!/bin/sh\necho "mv: no" >&2; exit 1\n')
+            os.chmod(os.path.join(bin_dir, 'mv'), 0o755)
+            r = self.run_lock(lock, 'touch', ran, timeout=20, env=dict(os.environ, PATH=bin_dir + os.pathsep + os.environ['PATH']))
+            self.assertEqual(r.returncode, 74, r.stderr)
+            self.assertIn('could not write the pid', r.stderr)
+            self.assertFalse(os.path.exists(lock))
+            self.assertFalse(os.path.exists(ran))
+
+    def test_wait_0_still_takes_over_a_gone_holder(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            ran = os.path.join(tmp, 'ran')
+            self.gone_lock(lock)
+            r = self.run_lock('--wait', '0', lock, 'touch', ran, timeout=20)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(os.path.exists(ran))
+            self.assertFalse(os.path.exists(lock))
+
+    def test_wait_2_with_a_live_holder_is_busy_after_2_seconds(self):
+        import tempfile, time
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            ran = os.path.join(tmp, 'ran')
+            self.live_lock(lock)
+            t = time.time()
+            r = self.run_lock('--wait', '2', lock, 'touch', ran, timeout=20)
+            took = time.time() - t
+            self.assertEqual(r.returncode, 75, r.stderr)
+            self.assertGreaterEqual(took, 2)
+            self.assertLess(took, 6)
+            self.assertFalse(os.path.exists(ran))
+
+    def test_the_commands_own_75_passes_through(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = os.path.join(tmp, 'lock')
+            r = self.run_lock(lock, 'sh', '-c', 'exit 75')
+            self.assertEqual(r.returncode, 75, r.stderr)
+            self.assertFalse(os.path.exists(lock))
+
+    def gone_lock(self, lock):
+        """A lock folder whose pid names a process that has ended."""
+        import subprocess
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        os.makedirs(lock)
+        with open(os.path.join(lock, 'pid'), 'w') as f:
+            f.write(str(dead.pid))
+
     def test_term_reaches_the_command_and_the_lock_goes_after_it(self):
         import signal, subprocess, tempfile, time
         here = os.path.dirname(os.path.abspath(__file__))
@@ -781,6 +1063,38 @@ class LockTest(unittest.TestCase):
             with open(done) as f:
                 self.assertEqual(f.read().strip(), 'held')
             self.assertFalse(os.path.exists(lock))
+
+
+class LoopLockTest(unittest.TestCase):
+    """The issue loop's own lock: the compare-and-take command as .claude/skills/issue-loop/SKILL.md writes it."""
+
+    def take(self, home, judged, session):
+        import re, subprocess
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        with open(os.path.join(root, '.claude', 'skills', 'issue-loop', 'SKILL.md')) as f:
+            blocks = [b for b in re.findall(r'```sh\n(.*?)```', f.read(), re.S) if 'tilt-issue-loop.take' in b]
+        self.assertEqual(len(blocks), 1, blocks)
+        env = dict(os.environ, HOME=home, JUDGED=judged, SESSION=session, TILT_LOCK_POLL='1')
+        return subprocess.run(['sh', '-c', blocks[0]], cwd=root, env=env, capture_output=True, text=True, timeout=30)
+
+    def test_only_the_first_of_two_takes_on_the_same_judged_line_wins(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, '.claude'))
+            lock = os.path.join(home, '.claude', 'tilt-issue-loop.lock')
+            r = self.take(home, '', 'run-a')
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(lock) as f:
+                first = f.read()
+            self.assertRegex(first, r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ run-a\n$')
+            r = self.take(home, '', 'run-b')
+            self.assertEqual(r.returncode, 1, r.stderr)
+            with open(lock) as f:
+                self.assertEqual(f.read(), first)
+            # A refresh by the holder: it judged its own line.
+            r = self.take(home, first.strip(), 'run-a')
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(os.path.exists(os.path.join(home, '.claude', 'tilt-issue-loop.take')))
 
 
 class BuildLockTest(unittest.TestCase):
