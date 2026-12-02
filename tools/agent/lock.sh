@@ -14,7 +14,8 @@
 # Taking over is one run at a time: the step runs under an exclusive flock on <lock>.takeover (the system lets go of
 # it when its process ends, so it is never left behind), and under it the lock is looked at again: only when it still
 # holds the pid judged gone (or still no pid) and that process is still gone is it moved away. Otherwise back to the
-# loop. The guard file stays, empty: removing it would let two runs take over at once again.
+# loop. Letting go runs under the same guard: only a lock that still holds this run's pid is moved away. The guard
+# file stays, empty: removing it would let two runs take over at once again.
 # A lock that cannot be made (no folder there, and mkdir fails twice: a missing parent folder, a file in the way) or
 # whose pid cannot be written: it says why, runs nothing and exits 74.
 # The command's exit status is this script's. INT or TERM is sent on to the command, and the lock goes only after
@@ -33,12 +34,15 @@ LOCK=$1; shift
 SAID=""
 START=$(date +%s)
 
-# Take over the lock under the guard, when it still holds the pid $1 judged gone ("" : still no pid, over a minute
-# old) and that process is still gone. Exit 0 when it was moved away.
-take_over() {
-  python3 - "$LOCK" "$1" <<'EOF'
+# The two steps that move a lock folder away, both under the guard, so no two of them ever run at once:
+#   take <lock> <pid>   take over, when the lock still holds the pid judged gone ("": still no pid, over a minute
+#                       old) and that process is still gone
+#   release <lock> <pid>  let go, when the lock still holds this pid (ours)
+# Exit 0 when the folder was moved away (then removed). Run with python3 -c, never a here-document: dash may write a
+# long one from a child shell, and a child of the EXIT trap could run the trap again.
+GUARD='
 import fcntl, os, shutil, sys, time
-lock, judged = sys.argv[1], sys.argv[2]
+mode, lock, judged = sys.argv[1:4]
 def gone(pid):
     try:
         os.kill(int(pid), 0)
@@ -47,27 +51,27 @@ def gone(pid):
     except PermissionError:
         return False
     return False
-with open(lock + '.takeover', 'a') as guard:
+with open(lock + ".takeover", "a") as guard:
     fcntl.flock(guard, fcntl.LOCK_EX)
     try:
-        with open(os.path.join(lock, 'pid')) as f:
+        with open(os.path.join(lock, "pid")) as f:
             pid = f.read().strip()
-    except FileNotFoundError:
-        pid = ''
+    except (FileNotFoundError, NotADirectoryError):
+        pid = ""
     if not os.path.isdir(lock) or pid != judged:
         sys.exit(1)
-    if pid and not gone(pid):
+    if mode == "take" and pid and not gone(pid):
         sys.exit(1)
-    if not pid and time.time() - os.stat(lock).st_mtime <= 60:
+    if mode == "take" and not pid and time.time() - os.stat(lock).st_mtime <= 60:
         sys.exit(1)
-    stale = '%s.stale.%d' % (lock, os.getpid())
+    stale = "%s.stale.%d" % (lock, os.getpid())
     try:
         os.rename(lock, stale)
     except OSError as e:
-        sys.exit('could not move the stale lock away: %s' % e)
+        sys.exit("could not move the lock away: %s" % e)
 shutil.rmtree(stale, ignore_errors=True)
-EOF
-}
+'
+take_over() { python3 -c "$GUARD" take "$LOCK" "$1"; }
 
 until mkdir "$LOCK" 2>/dev/null; do
   if [ ! -d "$LOCK" ]; then
@@ -115,8 +119,9 @@ if ! { echo $$ > "$LOCK/pid.$$" && mv -f "$LOCK/pid.$$" "$LOCK/pid"; } 2>/dev/nu
   exit 74
 fi
 echo "$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)") pid $$" > "$LOCK/owner.$$" && mv -f "$LOCK/owner.$$" "$LOCK/owner"
-# Remove the lock only while it is still ours.
-trap '[ "$(cat "$LOCK/pid" 2>/dev/null)" = $$ ] && rm -rf "$LOCK"' EXIT
+# Let go only while the lock is still ours, under the guard: the look and the move are one step, so a late or second
+# release can never remove the next holder's new lock (no command substitution here, which forks a child shell).
+trap 'python3 -c "$GUARD" release "$LOCK" $$' EXIT
 # The command runs in the background so a signal reaches this script while it runs; a background command would
 # otherwise ignore INT and read /dev/null, so INT is set back to the default and stdin (when open) is passed on.
 # The EXIT trap goes too: a subshell that ran it would let go of the lock while the command runs ($$ there is still
