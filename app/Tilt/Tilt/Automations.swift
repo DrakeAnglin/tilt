@@ -85,8 +85,9 @@ final class SceneStore {
         do {
             for w in writes {
                 try await controllers.first { $0.id == w.controller }?.client.setScene(w.value)
-                if let i = read[w.controller]?.firstIndex(where: { $0.gid == s.gid }) { read[w.controller]!.remove(at: i) }
-                if w.value.mask != 0 { read[w.controller]!.append(w.value) }
+                // A refresh during the write may have left this controller out of `read`: it stays "not read" until the next one.
+                if let i = read[w.controller]?.firstIndex(where: { $0.gid == s.gid }) { read[w.controller]?.remove(at: i) }
+                if w.value.mask != 0 { read[w.controller]?.append(w.value) }
             }
         } catch {
             _ = await refresh(controllers)                  // some were written: show what the controllers have now (only read: no retry loop)

@@ -29,6 +29,9 @@ enum Api {
     static func set(_ key: String, _ value: String) -> String { "/api/set?k=\(key)&v=\(value.urlQuery)" }
     /// The start of a schedule command for one slot; the caller adds the fields.
     static func schedule(slot: Int) -> String { "/api/sched?i=\(slot)&" }
+    /// The controller's answer to a slot write when the slot holds another Schedule than the phone saw in it (firmware
+    /// wire.h SLOT_REFUSED; test/wire/slot_refused.json).
+    static let scheduleChanged = "schedule changed"
     /// The Scenes this controller keeps its part of (anyone paired may read and write them).
     static let scenes = "/api/scenes"
     /// Save one Scene's part (mask 0 deletes it). `t`: one tilt per Port.

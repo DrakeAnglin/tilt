@@ -22,7 +22,6 @@ final class AutomationStore {
     var panels: [String: Int] = [:]
     /// Controllers that answered with no location: sun and light Schedules cannot run there (SchedulePlan.missingPlace).
     var noPlace: Set<String> = []
-    private var slots: [String: [SchedSlot]] = [:]          // per controller, as last read
     private var limits: [String: ControllerLimits] = [:]    // per controller, as it reported them
     private var names: [String: String] = [:]               // per controller, for the lines under a Schedule
     /// Told today's sunrise and sunset whenever a controller sends them (the app's sky colors).
@@ -37,32 +36,71 @@ final class AutomationStore {
     var placeButton: String { hasPlace && noPlace.isEmpty ? "Update Location for Sunrise and Sunset" : "Set Location for Sunrise and Sunset" }
 
     func load(_ controllers: [some ScheduleHolder]) async {
+        await takeTurn(); defer { endTurn() }
         loading = true; defer { loading = false }
-        slots = [:]; panels = [:]; noPlace = []; sun = nil; hasPlace = false   // a location taken away shows at once
+        put(await read(controllers), controllers)
+    }
+
+    /// Write a Schedule to every controller it covers, and clear it from the ones it no longer covers, planned from a
+    /// fresh read. Nothing is written when SchedulePlan finds a problem; the error says which controller, in plain
+    /// words. A controller that says a slot changed since that read (another phone wrote it, #372): read again, plan
+    /// again and write again, once; a second time, the error says so.
+    func save(_ s: Schedule, delete: Bool = false, controllers: [some ScheduleHolder]) async throws {
+        await takeTurn(); defer { endTurn() }
+        let name = { (id: String) in controllers.first { $0.id == id }?.scheduleName ?? "A controller" }
+        for attempt in 1... {
+            let r = await read(controllers)
+            put(r, controllers)
+            let writes: [SlotWrite]
+            do { writes = try SchedulePlan.writes(s, delete: delete, slots: r.slots, ports: limits.mapValues(\.ports), panels: r.panels, noPlace: r.noPlace) }
+            catch { throw TiltError(TiltWords.planProblem(error, name: name, slots: { self.limits($0).slots })) }
+            do {
+                for w in writes { try await controllers.first { $0.id == w.controller }?.client.setSchedule(slot: w.slot, w.value, held: w.held) }
+                break
+            } catch is ScheduleChanged {
+                if attempt == 2 { put(await read(controllers), controllers); throw TiltError(TiltWords.schedulesChanged) }
+            }
+        }
+        put(await read(controllers), controllers)
+    }
+
+    // ---- one after the other: a load or a save waits for the ones started before it, so none plans from a read
+    // another one is changing, and two saves on this phone never pick the same free slot.
+    private var busy = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private func takeTurn() async {
+        if busy { await withCheckedContinuation { waiting.append($0) } } else { busy = true }
+    }
+    private func endTurn() {
+        if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() }      // busy stays: the turn passes on
+    }
+
+    /// One read of every controller: what load shows, and what save plans from.
+    private struct Read {
+        var slots: [String: [SchedSlot]] = [:], limits: [String: ControllerLimits] = [:], panels: [String: Int] = [:]
+        var noPlace: Set<String> = []
+        var sun: (rise: Date, set: Date)?
+    }
+    private func read(_ controllers: [some ScheduleHolder]) async -> Read {
+        var r = Read()
         for c in controllers {
             names[c.id] = c.scheduleName
             guard let cfg = try? await c.client.schedules() else { continue }
-            slots[c.id] = cfg.sched
-            limits[c.id] = cfg.limits
-            panels[c.id] = cfg.panel
-            if cfg.placeMissing { noPlace.insert(c.id) }
-            if let s = cfg.sun, s.count == 2, s[0] > 0 {
-                let rise = Date(timeIntervalSince1970: s[0]), set = Date(timeIntervalSince1970: s[1])
-                sun = (rise, set); hasPlace = true; remember(rise, set)
-            }
+            r.slots[c.id] = cfg.sched
+            r.limits[c.id] = cfg.limits
+            r.panels[c.id] = cfg.panel
+            if cfg.placeMissing { r.noPlace.insert(c.id) }
+            if let s = cfg.sun, s.count == 2, s[0] > 0 { r.sun = (Date(timeIntervalSince1970: s[0]), Date(timeIntervalSince1970: s[1])) }
         }
-        schedules = SchedulePlan.schedules(controllers.compactMap { c in slots[c.id].map { (c.id, $0) } })
+        return r
     }
-
-    /// Write a Schedule to every controller it covers, and clear it from the ones it no longer covers. Nothing is
-    /// written when SchedulePlan finds a problem; the error says which controller, in plain words.
-    func save(_ s: Schedule, delete: Bool = false, controllers: [some ScheduleHolder]) async throws {
-        let name = { (id: String) in controllers.first { $0.id == id }?.scheduleName ?? "A controller" }
-        let writes: [SlotWrite]
-        do { writes = try SchedulePlan.writes(s, delete: delete, slots: slots, ports: limits.mapValues(\.ports), panels: panels, noPlace: noPlace) }
-        catch { throw TiltError(TiltWords.planProblem(error, name: name, slots: { self.limits($0).slots })) }
-        for w in writes { try await controllers.first { $0.id == w.controller }?.client.setSchedule(slot: w.slot, w.value) }
-        await load(controllers)
+    /// Put a read in place, all at once (a location taken away shows at once; limits are kept for a controller that
+    /// did not answer).
+    private func put(_ r: Read, _ controllers: [some ScheduleHolder]) {
+        panels = r.panels; noPlace = r.noPlace; sun = r.sun; hasPlace = r.sun != nil
+        limits.merge(r.limits) { $1 }
+        if let sun = r.sun { remember(sun.rise, sun.set) }
+        schedules = SchedulePlan.schedules(controllers.compactMap { c in r.slots[c.id].map { (c.id, $0) } })
     }
 
     /// The lines under a Schedule: an old clock or sun one says where it belongs now (ADR 0007), and one that is on

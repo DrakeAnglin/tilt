@@ -43,6 +43,8 @@ enum TiltWords {
     static func noPlace(_ names: [String]) -> String {
         "Will not run: no location on \(names.joined(separator: ", ")). Tap Set Location below."
     }
+    /// A Schedule save refused twice: another phone changed a slot it planned to write, after a fresh read each time.
+    static let schedulesChanged = "Another phone changed the schedules just now. Check the list and save again."
     /// Why a Schedule edit was not written (SchedulePlan.writes), naming the controller. `slots`: how many it has.
     static func planProblem(_ p: PlanProblem, name: (String) -> String, slots: (String) -> Int) -> String {
         switch p {

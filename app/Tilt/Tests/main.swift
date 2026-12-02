@@ -179,9 +179,21 @@ check(wcfg.b[0].name == "Mom\u{2019}s caf\u{E9}", "a blind name as typed, from /
 check(wcfg.name == "Den \"East\"" && wcfg.b.count == wcfg.limits.ports && wcfg.b[2].hid == 1 && wcfg.b[1].fav == -50 && wcfg.par == 0 && wcfg.tzn == "America/Chicago", "the config decodes")
 check(wsched.sched.count == wsched.limits.slots && wsched.sched[2].gid == 4_000_000_000 && wsched.sched[2].off == -15 && wsched.lat == 41.88, "the Schedule slots decode")
 let slotWrite = try String(contentsOf: wireDir.appendingPathComponent("slot_write.txt"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-check(ControllerClient.scheduleCommand(slot: 2, wsched.sched[2]) == slotWrite, "writing slot 2 back is the fixture's command")
-try await fc.setSchedule(slot: 2, wsched.sched[2])
+check(ControllerClient.scheduleCommand(slot: 2, wsched.sched[2], held: .empty) == slotWrite, "writing slot 2's Schedule into it, seen empty, is the fixture's command")
+try await fc.setSchedule(slot: 2, wsched.sched[2], held: .empty)
 check(await fake.sent.last == slotWrite, "the client sends that command")
+// the controller's refusal when the slot holds another Schedule now (#372): its own error, so the store can read again
+struct Answering: ControllerTransport {
+    let answer: Data
+    var host: String { "answering" }
+    func move(to host: String) async {}
+    func call(_ command: String) async throws -> Data { answer }
+}
+let refusedAnswer = try Data(contentsOf: wireDir.appendingPathComponent("slot_refused.json"))
+do { try await ControllerClient(transport: Answering(answer: refusedAnswer)).setSchedule(slot: 2, wsched.sched[2], held: .empty); check(false, "a refused slot write throws") }
+catch { check(error is ScheduleChanged, "the answer in slot_refused.json throws ScheduleChanged (got \(error))") }
+do { try await ControllerClient(transport: Answering(answer: Data(#"{"ok":0,"err":"no such schedule"}"#.utf8))).setSchedule(slot: 9, wsched.sched[2], held: .empty); check(false, "another refusal throws") }
+catch { check(!(error is ScheduleChanged) && error.localizedDescription == "No such schedule", "any other refusal is a TiltError, as before (got \(error))") }
 let oldCfg = Data(#"{"name":"Den","closeUp":1,"sync":0,"tzn":"","b":[],"sched":[]}"#.utf8)
 check((try? JSONDecoder().decode(ControllerConfig.self, from: oldCfg))?.limits == .fallback && (try? JSONDecoder().decode(SchedConfig.self, from: oldCfg))?.limits == .fallback,
       "older firmware without limits: 3 Ports and 8 slots")
@@ -236,7 +248,9 @@ func both(_ slots: [String: [SchedSlot]]) -> [Schedule] { SchedulePlan.schedules
 var rooms: [String: [SchedSlot]] = ["den": emptySlots(), "hall": emptySlots()]
 let wake = Schedule(id: 42, days: 62, kind: 1, minute: 0, offset: 15, tilt: -100, ramp: 10,
                     targets: [BlindTarget(controller: "den", blind: 0), BlindTarget(controller: "den", blind: 2), BlindTarget(controller: "hall", blind: 1)])
-apply(try SchedulePlan.writes(wake, slots: rooms), to: &rooms)
+let wakeWrites = try SchedulePlan.writes(wake, slots: rooms)
+check(wakeWrites.count == 2 && wakeWrites.allSatisfy { $0.held == .empty }, "a new Schedule: each write says its slot held nothing")
+apply(wakeWrites, to: &rooms)
 check(both(rooms) == [wake], "a Schedule saved to two controllers loads back the same")
 check(rooms["den"]![0].mask == 0b101 && rooms["hall"]![0].mask == 0b010 && rooms["hall"]![0].gid == 42, "one slot on each, same gid")
 
@@ -247,13 +261,17 @@ let first = both(legacy), again = both(legacy)
 check(first.count == 1 && first[0].id == again[0].id && first[0].id == SchedulePlan.legacyId(controller: "den", slot: 3), "a gid-0 slot has the same id on every load")
 var edited = first[0]; edited.minute = 450
 let legacyWrites = try SchedulePlan.writes(edited, slots: legacy)
+check(legacyWrites.map(\.held) == [SlotHeld(gid: 0, mask: 1)], "a slot from before ids: the write says it held id 0 and its blinds")
 check(legacyWrites.count == 1 && legacyWrites[0].slot == 3 && legacyWrites[0].value.gid == edited.id, "editing a gid-0 slot rewrites that slot and gives it a gid")
 apply(legacyWrites, to: &legacy)
 check(both(legacy) == [edited] && legacy["den"]!.filter { $0.mask != 0 }.count == 1, "no duplicate after the edit")
 
 // moving a Schedule's blinds to another controller clears the old slot
 var moved = wake; moved.targets = [BlindTarget(controller: "hall", blind: 0)]
-apply(try SchedulePlan.writes(moved, slots: rooms), to: &rooms)
+let movedWrites = try SchedulePlan.writes(moved, slots: rooms)
+check(movedWrites.first { $0.controller == "hall" }?.held == SlotHeld(gid: 42, mask: 0b010), "an edit: the write says the slot held its id")
+check(movedWrites.first { $0.controller == "den" }.map { $0.value == .empty && $0.held == SlotHeld(gid: 42, mask: 0b101) } == true, "a clear says the slot held the Schedule's id")
+apply(movedWrites, to: &rooms)
 check(rooms["den"]!.allSatisfy { $0.mask == 0 } && both(rooms) == [moved], "the old controller's slot is cleared")
 apply(try SchedulePlan.writes(moved, delete: true, slots: rooms), to: &rooms)
 check(both(rooms).isEmpty, "delete clears every slot")
@@ -269,6 +287,16 @@ check((try? SchedulePlan.writes(wake, slots: full))?.first { $0.controller == "h
 // a controller with 2 Ports: a target on a third Port is left out of its mask
 let twoPorts = try SchedulePlan.writes(wake, slots: ["den": emptySlots(), "hall": emptySlots()], ports: ["den": 2])
 check(twoPorts.first { $0.controller == "den" }?.value.mask == 0b001, "the mask follows the controller's Ports")
+// the controller's rule for a write that says what the slot held (firmware logic.h slotWriteAllowed), for the demo room
+let e = SlotHeld.empty
+check(SlotHeld.writeAllowed(now: e, held: e, write: SlotHeld(gid: 7, mask: 1)), "empty seen, empty now: allowed")
+check(!SlotHeld.writeAllowed(now: SlotHeld(gid: 8, mask: 1), held: SlotHeld(gid: 7, mask: 1), write: SlotHeld(gid: 7, mask: 1)), "7 seen, 8 now: refused")
+check(!SlotHeld.writeAllowed(now: e, held: SlotHeld(gid: 7, mask: 1), write: SlotHeld(gid: 8, mask: 1)) && SlotHeld.writeAllowed(now: e, held: SlotHeld(gid: 7, mask: 1), write: e),
+      "7 seen, empty now: refused for a write of 8, allowed for a clear")
+check(!SlotHeld.writeAllowed(now: SlotHeld(gid: 0, mask: 5), held: SlotHeld(gid: 0, mask: 3), write: SlotHeld(gid: 9, mask: 3)) &&
+      SlotHeld.writeAllowed(now: SlotHeld(gid: 0, mask: 3), held: SlotHeld(gid: 0, mask: 3), write: SlotHeld(gid: 9, mask: 3)), "id 0: the blinds must match too")
+check(SlotHeld.writeAllowed(now: SlotHeld(gid: 7, mask: 1), held: SlotHeld(gid: 8, mask: 2), write: SlotHeld(gid: 7, mask: 4)), "a write of 7 onto 7: allowed whatever was seen")
+check(SlotHeld.writeAllowed(now: SlotHeld(gid: 7, mask: 0), held: e, write: SlotHeld(gid: 9, mask: 1)), "an id with mask 0 counts as empty")
 
 // ---- the Light trigger: kinds 3 (when it gets light) and 4 (when it gets dark)
 for kind in [3, 4] {
@@ -330,6 +358,16 @@ check((try? SchedulePlan.writes(dawn, delete: true, slots: mixedSlots, noPlace: 
 check((try? SchedulePlan.writes(dawn, slots: mixedSlots, panels: ["den": 1, "hall": 1], noPlace: ["attic"])) != nil, "no location only on a controller it does not cover: written")
 let demoCfg = try JSONDecoder().decode(SchedConfig.self, from: await Demo.shared.answer(Api.config))
 check(demoCfg.panelSeen && demoCfg.sched.contains { $0.kind == 4 && $0.mask != 0 }, "the demo room has a panel and a light Schedule")
+// the demo room follows the controller's rule for a slot that changed (#372)
+let demoRoom = ControllerClient(transport: Demo())
+let demoBefore = try await demoRoom.schedules().sched
+let five = SchedSlot(on: 1, days: 127, mask: 1, min: 0, tilt: 0, kind: 3, off: 0, ramp: 0, gid: 5)
+do { try await demoRoom.setSchedule(slot: 0, five, held: SlotHeld(gid: 9, mask: 1)); check(false, "the demo refuses a write that expects another Schedule") }
+catch { check(error is ScheduleChanged, "the demo answers the refusal (got \(error))") }
+check(try await demoRoom.schedules().sched == demoBefore, "a refused write changes nothing in the demo room")
+try await demoRoom.setSchedule(slot: 0, five, held: SlotHeld(gid: 1, mask: 7))
+try await demoRoom.setSchedule(slot: 1, five, held: .empty)
+check(try await demoRoom.schedules().sched.prefix(2).map(\.gid) == [5, 5], "writes that saw what the slots hold are taken")
 
 // ---- Scenes on the controllers (Shared/ScenePlan.swift), and their shared wire fixture
 let scData = try Data(contentsOf: wireDir.appendingPathComponent("scenes.json"))
@@ -1313,16 +1351,16 @@ let heldTilt = held.b[0].tilt ?? 0
 await demo.jog(blind: 0, dir: -1, percent: 10)
 check(try await demo.state().b[0].tgt == heldTilt - 8, "one jog moves a blind by 8")
 let slot3 = SchedSlot(on: 1, days: 62, mask: 3, min: 450, tilt: -100, kind: 0, off: 0, ramp: 5, gid: 99)
-try await demo.setSchedule(slot: 3, slot3)
+try await demo.setSchedule(slot: 3, slot3, held: .empty)
 var demoSched = try await demo.schedules()
 check(demoSched.sched[3] == SchedSlot(on: 1, days: 62, mask: 3, min: 450, tilt: -100, kind: 0, off: 0, ramp: 5, gid: 99, fat: 0, fwhy: 0), "a Schedule written to the demo room reads back")
 let lastFire = demoSched.sched[0].fat ?? 0
 var sameSlot0 = demoSched.sched[0]; sameSlot0.ramp = 3
-try await demo.setSchedule(slot: 0, sameSlot0)
+try await demo.setSchedule(slot: 0, sameSlot0, held: SlotHeld(demoSched.sched[0]))
 demoSched = try await demo.schedules()
 check(lastFire > 0 && demoSched.sched[0].fat == lastFire && demoSched.sched[0].ramp == 3, "the same Schedule edited: its last run stays")
 var otherSlot0 = sameSlot0; otherSlot0.gid = 7
-try await demo.setSchedule(slot: 0, otherSlot0)
+try await demo.setSchedule(slot: 0, otherSlot0, held: SlotHeld(sameSlot0))
 check(try await demo.schedules().sched[0].fat == 0, "a new Schedule in a slot: its last run is cleared")
 let demoScene = SceneSlot(gid: 31, ver: 2, name: "Read", sym: "book", mask: 1, t: [40, 0, 0])
 try await demo.setScene(demoScene)
@@ -1432,11 +1470,11 @@ let both2 = Schedule(id: 77, kind: 3, targets: [BlindTarget(controller: "den", b
 let sentBefore = schedLog.all.count
 do { try await store.save(both2, controllers: [denC, dining]); check(false, "a light Schedule on a controller with no location is refused") }
 catch { check(error.localizedDescription == "Dining room blinds has no location, so this Schedule would never run. Tap Set Location, then save again.", "the refusal names the controller (got \(error.localizedDescription))") }
-check(schedLog.all.count == sentBefore, "a refused save sends nothing to any controller")
+check(!schedLog.all.dropFirst(sentBefore).contains { $0.contains("/api/sched") }, "a refused save writes nothing to any controller")
 // turning the old one off works with no location, and is written to the controller that holds it
 try await store.save(sunriseOff, controllers: [denC, dining])
 let offWrites = schedLog.all.dropFirst(sentBefore).filter { $0.contains("/api/sched") }
-check(offWrites == ["dining " + ControllerClient.scheduleCommand(slot: 0, SchedSlot(on: 0, days: 127, mask: 7, min: 480, tilt: 0, kind: 1, off: 0, ramp: 0, gid: 11))], "turning it off writes on=0 to its own slot, and nothing else (got \(offWrites))")
+check(offWrites == ["dining " + ControllerClient.scheduleCommand(slot: 0, SchedSlot(on: 0, days: 127, mask: 7, min: 480, tilt: 0, kind: 1, off: 0, ramp: 0, gid: 11), held: SlotHeld(gid: 11, mask: 7))], "turning it off writes on=0 to its own slot, and nothing else (got \(offWrites))")
 check(schedLog.all.last == "dining " + Api.config, "after a save the store reads the controllers again")
 // the location is set on Dining and taken away on Den: the next load shows both at once, nothing left over
 dining.cfg.value = schedCfg(slot0: sunrise1); denC.cfg.value = schedCfg(rise: 0)
@@ -1466,6 +1504,151 @@ let newWrites = schedLog.all.dropFirst(sentNew).filter { $0.contains("/api/sched
 check(newWrites.count == 2 && newWrites[0].hasPrefix("den /api/sched?i=0&") && newWrites[1].hasPrefix("dining /api/sched?i=1&") && newWrites.allSatisfy { $0.contains("kind=3") && $0.contains("gid=77") },
       "a light Schedule goes to the first free slot on each controller (Dining's slot 0 is taken) (got \(newWrites))")
 check(Schedule().kind == 3 && Schedule().isLight, "a new Schedule starts as a light one (ADR 0007)")
+
+// ---- two phones on one controller, and two saves on one phone (#372): a fake controller that keeps its slots and
+// follows the controller's rule for a write that says what the slot held
+func slotJSON(_ s: SchedSlot) -> String {
+    "{\"on\":\(s.on),\"days\":\(s.days),\"mask\":\(s.mask),\"min\":\(s.min),\"tilt\":\(s.tilt),\"kind\":\(s.kind),\"off\":\(s.off),\"ramp\":\(s.ramp),\"gid\":\(s.gid)}"
+}
+actor SlotBox {
+    private(set) var slots = Array(repeating: SchedSlot.empty, count: 8)
+    private(set) var log: [String] = []
+    private var checks = true            // false: firmware from before #372, which writes whatever it is sent
+    private var refuseAll = false        // answers "schedule changed" to every slot write
+    func set(checks: Bool) { self.checks = checks }
+    func set(refuseAll: Bool) { self.refuseAll = refuseAll }
+    func put(_ i: Int, _ s: SchedSlot) { slots[i] = s }
+    func writes() -> [String] { log.filter { $0.hasPrefix("/api/sched") } }
+    func handle(_ c: String) -> Data {
+        log.append(c)
+        if c == Api.config {
+            return Data("{\"ports\":3,\"slots\":8,\"sched\":[\(slots.map(slotJSON).joined(separator: ","))],\"sun\":[1795780000,1795816000],\"panel\":1}".utf8)
+        }
+        guard c.hasPrefix("/api/sched?") else { return Data(#"{"ok":1}"#.utf8) }
+        var q: [String: String] = [:]
+        for kv in c.dropFirst("/api/sched?".count).split(separator: "&") { let p = kv.split(separator: "=", maxSplits: 1); q[String(p[0])] = p.count > 1 ? String(p[1]) : "" }
+        let n = { (k: String) in Int(q[k] ?? "") ?? 0 }
+        let v = SchedSlot(on: n("on"), days: n("days"), mask: n("mask"), min: n("min"), tilt: n("tilt"), kind: n("kind"), off: n("off"), ramp: n("ramp"), gid: UInt32(q["gid"] ?? "") ?? 0)
+        let i = n("i"), seen = SlotHeld(gid: UInt32(q["wgid"] ?? "") ?? 0, mask: n("wmask"))
+        if refuseAll || (checks && q["wmask"] != nil && !SlotHeld.writeAllowed(now: SlotHeld(slots[i]), held: seen, write: SlotHeld(v))) {
+            return Data(#"{"ok":0,"err":"schedule changed"}"#.utf8)
+        }
+        slots[i] = v
+        return Data(#"{"ok":1}"#.utf8)
+    }
+}
+/// Holds back the first command that reaches it until it is opened, and tells when one has reached it.
+actor Gate {
+    private var used = false, isOpen = false
+    private var held: [CheckedContinuation<Void, Never>] = [], watchers: [CheckedContinuation<Void, Never>] = []
+    func pass() async {
+        if used { return }
+        used = true
+        watchers.forEach { $0.resume() }; watchers = []
+        if !isOpen { await withCheckedContinuation { held.append($0) } }
+    }
+    func reached() async { if !used { await withCheckedContinuation { watchers.append($0) } } }
+    func open() { isOpen = true; held.forEach { $0.resume() }; held = [] }
+}
+/// One phone's way to the box. `gate` holds back this phone's first command that starts with `at`.
+struct BoxLink: ControllerTransport {
+    let box: SlotBox; var gate: Gate? = nil; var at = ""
+    var host: String { "box" }
+    func move(to host: String) async {}
+    func call(_ c: String) async throws -> Data {
+        if let gate, c.hasPrefix(at) { await gate.pass() }
+        return await box.handle(c)
+    }
+}
+@MainActor final class BoxHolder: ScheduleHolder {
+    nonisolated let id = "den"
+    let scheduleName = "Den", client: ControllerClient
+    init(_ link: BoxLink) { client = ControllerClient(transport: link) }
+}
+func lightOn(_ id: UInt32, tilt: Int = 0) -> Schedule { Schedule(id: id, kind: 3, tilt: tilt, targets: [BlindTarget(controller: "den", blind: 0)]) }
+func gids(_ box: SlotBox) async -> [UInt32] { await box.slots.filter { $0.mask != 0 }.map(\.gid).sorted() }
+
+// two phones save a new Schedule from the same read: phone A's write waits until phone B's whole save has run
+do {
+    let box = SlotBox(), gate = Gate()
+    let phoneA = BoxHolder(BoxLink(box: box, gate: gate, at: "/api/sched")), phoneB = BoxHolder(BoxLink(box: box))
+    let storeA = AutomationStore(remember: { _, _ in }), storeB = AutomationStore(remember: { _, _ in })
+    await storeA.load([phoneA]); await storeB.load([phoneB])
+    let saveA = Task { @MainActor in try await storeA.save(lightOn(501), controllers: [phoneA]) }
+    await gate.reached()
+    try await storeB.save(lightOn(502), controllers: [phoneB])
+    await gate.open()
+    let resultA = await saveA.result
+    check((try? resultA.get()) != nil, "phone A's save did not throw (got \(resultA))")
+    check(await gids(box) == [501, 502], "both Schedules are on the controller, in two slots (got \(await gids(box)))")
+    check(Set(storeA.schedules.map(\.id)) == [501, 502], "phone A lists both")
+}
+// phone B deletes X and puts Y in its slot; phone A, on its old list, deletes X, then edits it
+do {
+    let box = SlotBox()
+    let phoneA = BoxHolder(BoxLink(box: box)), phoneB = BoxHolder(BoxLink(box: box))
+    let storeA = AutomationStore(remember: { _, _ in }), storeB = AutomationStore(remember: { _, _ in })
+    try await storeB.save(lightOn(601), controllers: [phoneB])
+    await storeA.load([phoneA])
+    check(storeA.schedules.map(\.id) == [601], "phone A sees X")
+    try await storeB.save(lightOn(601), delete: true, controllers: [phoneB])
+    try await storeB.save(lightOn(602), controllers: [phoneB])
+    check(await box.slots[0].gid == 602, "Y took X's slot")
+    try await storeA.save(lightOn(601), delete: true, controllers: [phoneA])
+    check(await gids(box) == [602], "phone A's delete of X: Y is still there")
+    try await storeA.save(lightOn(601, tilt: 50), controllers: [phoneA])
+    let after = await box.slots
+    check(after[0].gid == 602 && after.contains { $0.gid == 601 && $0.tilt == 50 && $0.mask != 0 }, "phone A's edit of X: Y is still there, X in another slot")
+}
+// two saves started together on one phone: one after the other, each from its own fresh read
+do {
+    let box = SlotBox(), phone = BoxHolder(BoxLink(box: box)), store1 = AutomationStore(remember: { _, _ in })
+    await store1.load([phone])
+    let first = Task { @MainActor in try await store1.save(lightOn(701), controllers: [phone]) }
+    let second = Task { @MainActor in try await store1.save(lightOn(702), controllers: [phone]) }
+    let r1 = await first.result, r2 = await second.result
+    check((try? r1.get()) != nil && (try? r2.get()) != nil, "both saves went through (got \(r1), \(r2))")
+    let writes = await box.writes()
+    check(await gids(box) == [701, 702] && writes.count == 2 && writes[0].hasPrefix("/api/sched?i=0&") && writes[1].hasPrefix("/api/sched?i=1&"),
+          "two slots are used, each write planned from a fresh read (got \(writes))")
+    check(Set(store1.schedules.map(\.id)) == [701, 702], "both Schedules are listed")
+}
+// a save started while a load waits on the controller: it waits for the load, then reads and writes
+do {
+    let box = SlotBox(), gate = Gate()
+    let phone = BoxHolder(BoxLink(box: box, gate: gate, at: Api.config)), store1 = AutomationStore(remember: { _, _ in })
+    let loading = Task { @MainActor in await store1.load([phone]) }
+    await gate.reached()
+    let saving = Task { @MainActor in try await store1.save(lightOn(801), controllers: [phone]) }
+    for _ in 0..<10 { await Task.yield() }
+    await gate.open()
+    await loading.value
+    let r = await saving.result
+    check((try? r.get()) != nil, "no \"did not answer\" for a controller that answers (got \(r))")
+    check(await box.slots[0].gid == 801 && store1.schedules.map(\.id) == [801], "written to the right slot, and listed")
+}
+// a controller that refuses twice: one more try, then plain words, and the list is what the controller holds
+do {
+    let box = SlotBox()
+    await box.put(3, SchedSlot(on: 1, days: 127, mask: 1, min: 0, tilt: 0, kind: 3, off: 0, ramp: 0, gid: 901))
+    await box.set(refuseAll: true)
+    let phone = BoxHolder(BoxLink(box: box)), store1 = AutomationStore(remember: { _, _ in })
+    do { try await store1.save(lightOn(902), controllers: [phone]); check(false, "a save refused twice throws") }
+    catch { check(error.localizedDescription == "Another phone changed the schedules just now. Check the list and save again.", "the plain sentence (got \(error.localizedDescription))") }
+    check(await box.writes().count == 2, "the write was tried twice, no more")
+    check(store1.schedules.map(\.id) == [901], "the list is what the controller holds")
+}
+// a controller from before #372 ignores wgid and wmask: a save writes as before, after one fresh read
+do {
+    let box = SlotBox()
+    await box.set(checks: false)
+    await box.put(0, SchedSlot(on: 1, days: 127, mask: 1, min: 0, tilt: 0, kind: 3, off: 0, ramp: 0, gid: 1001))
+    let phone = BoxHolder(BoxLink(box: box)), store1 = AutomationStore(remember: { _, _ in })
+    try await store1.save(lightOn(1002), controllers: [phone])
+    let log = await box.log
+    check(log.count == 3 && log[0] == Api.config && log[1].hasPrefix("/api/sched?i=1&") && log[2] == Api.config, "a read, the write to the slot free in it, a read (got \(log))")
+    check(await gids(box) == [1001, 1002], "both kept")
+}
 // today's sunrise kept for the sky colors: minutes after midnight, in the phone's own time zone, under Theme's keys
 let sunDefaults = UserDefaults(suiteName: "tilt-tests-sun")!
 sunDefaults.removePersistentDomain(forName: "tilt-tests-sun")

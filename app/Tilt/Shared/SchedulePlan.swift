@@ -53,8 +53,27 @@ struct Schedule: Identifiable, Equatable {
     }
 }
 
-/// One slot write on one controller.
-struct SlotWrite: Equatable { var controller: String; var slot: Int; var value: SchedSlot }
+/// One slot write on one controller. `held`: what the slot held in the read the write was planned from; the controller
+/// refuses the write when it holds something else now (#372).
+struct SlotWrite: Equatable { var controller: String; var slot: Int; var value: SchedSlot; var held: SlotHeld }
+
+/// What a Schedule slot holds: its Schedule id and blinds. Mask 0 is an empty slot, whatever the id; id 0 with blinds is
+/// a slot written before Schedules had ids.
+struct SlotHeld: Equatable {
+    var gid: UInt32 = 0, mask = 0
+    static let empty = SlotHeld()
+    init(gid: UInt32 = 0, mask: Int = 0) { self.gid = gid; self.mask = mask }
+    init(_ s: SchedSlot) { self.init(gid: s.gid, mask: s.mask) }
+    /// The controller's rule for a slot write (firmware logic.h slotWriteAllowed), kept here for the demo room: allowed
+    /// when the slot holds what the phone saw (`held`), already holds the Schedule being written, or is empty for a clear.
+    static func writeAllowed(now: SlotHeld, held: SlotHeld, write: SlotHeld) -> Bool {
+        let nowEmpty = now.mask == 0, heldEmpty = held.mask == 0
+        if nowEmpty && heldEmpty { return true }
+        if !nowEmpty && !heldEmpty && now.gid == held.gid && (now.gid != 0 || now.mask == held.mask) { return true }
+        if !nowEmpty && now.gid != 0 && now.gid == write.gid { return true }
+        return nowEmpty && write.mask == 0
+    }
+}
 
 /// Why a Schedule edit cannot be written. Nothing is written when there is a problem.
 enum PlanProblem: Error, Equatable {
@@ -140,9 +159,9 @@ enum SchedulePlan {
                 guard let i = holding.first ?? mine.firstIndex(where: { $0.mask == 0 }) else { throw .full(controller: c) }
                 clears.removeAll { $0 == i }
                 out.append(SlotWrite(controller: c, slot: i, value: SchedSlot(on: s.on ? 1 : 0, days: s.days, mask: mask, min: s.minute, tilt: s.tilt,
-                                                                           kind: s.kind, off: s.offset, ramp: s.ramp, gid: s.id)))
+                                                                           kind: s.kind, off: s.offset, ramp: s.ramp, gid: s.id), held: SlotHeld(mine[i])))
             }
-            for i in clears { out.append(SlotWrite(controller: c, slot: i, value: SchedSlot.empty)) }
+            for i in clears { out.append(SlotWrite(controller: c, slot: i, value: SchedSlot.empty, held: SlotHeld(mine[i]))) }
         }
         return out
     }

@@ -58,6 +58,9 @@ struct PhoneKey: Decodable, Identifiable, Equatable {
 }
 /// {"ok":1} or {"ok":0,"err":"…"}, sometimes with more.
 struct CommandAnswer: Decodable { let ok: Int; let err: String?; let proof: String?; let prob: String? }
+/// A Schedule slot write refused: the slot holds another Schedule now than this phone saw in it (Api.scheduleChanged).
+/// AutomationStore reads again and tries once more.
+struct ScheduleChanged: Error {}
 
 enum People {
     /// The people a person sees on a controller: the Tilt Hub's own key left out (the app lets it in unseen), this phone
@@ -82,6 +85,7 @@ struct ControllerClient: Sendable {
     /// A command that answers {"ok":…}: throws the controller's reason when it says no.
     @discardableResult private func send(_ command: String) async throws -> CommandAnswer {
         let a: CommandAnswer = try await json(command)
+        if a.ok != 1 && a.err == Api.scheduleChanged { throw ScheduleChanged() }
         if a.ok != 1 { throw TiltError((a.err ?? "That did not work.").capitalizedFirst) }
         return a
     }
@@ -155,11 +159,14 @@ struct ControllerClient: Sendable {
     func setMotorSign(blind: Int, _ sign: Int) async throws { try await set(blind: blind, "sign", "\(sign)") }
 
     // ---- Schedule slots
-    /// The command that writes one Schedule slot (see SchedulePlan for which slot holds what).
-    static func scheduleCommand(slot: Int, _ v: SchedSlot) -> String {
+    /// The command that writes one Schedule slot (see SchedulePlan for which slot holds what). `held`: what the slot
+    /// held when this phone last read it (wgid, wmask); firmware from before #372 ignores them.
+    static func scheduleCommand(slot: Int, _ v: SchedSlot, held: SlotHeld) -> String {
         Api.schedule(slot: slot) + "on=\(v.on)&days=\(v.days)&mask=\(v.mask)&min=\(v.min)&tilt=\(v.tilt)&kind=\(v.kind)&off=\(v.off)&ramp=\(v.ramp)&gid=\(v.gid)"
+            + "&wgid=\(held.gid)&wmask=\(held.mask)"
     }
-    func setSchedule(slot: Int, _ v: SchedSlot) async throws { try await send(Self.scheduleCommand(slot: slot, v)) }
+    /// Throws ScheduleChanged when the slot holds something else now than `held`.
+    func setSchedule(slot: Int, _ v: SchedSlot, held: SlotHeld) async throws { try await send(Self.scheduleCommand(slot: slot, v, held: held)) }
 
     // ---- Scenes (see ScenePlan)
     /// The Scenes' parts this controller keeps; nil when its firmware is older than Scenes on the controller.

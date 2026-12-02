@@ -76,6 +76,13 @@ actor Demo: ControllerTransport {
             if blinds.indices.contains(i) { go(i, tilt(blinds[i], at: now) + d * 8) }
         case "/api/sched":
             if let i = Int(q["i"] ?? ""), slots.indices.contains(i) {
+                // as the controller: a write that saw another Schedule in the slot is refused, and nothing changes (#372)
+                let n = { (v: Any?) in v as? Int ?? Int(v as? String ?? "") ?? 0 }
+                let held = { (gid: Any?, mask: Any?) in SlotHeld(gid: UInt32(truncatingIfNeeded: n(gid)), mask: n(mask)) }
+                if q["wmask"] != nil, !SlotHeld.writeAllowed(now: held(slots[i]["gid"], slots[i]["mask"]), held: held(q["wgid"], q["wmask"]), write: held(q["gid"], q["mask"])) {
+                    out = ["ok": 0, "err": Api.scheduleChanged]
+                    break
+                }
                 // as the controller: another Schedule in the slot (id or kind) has not run yet
                 if slots[i]["gid"] as? Int != Int(q["gid"] ?? "") || slots[i]["kind"] as? Int != Int(q["kind"] ?? "") { slots[i]["fat"] = 0; slots[i]["fwhy"] = 0 }
                 for k in ["on", "days", "mask", "min", "tilt", "kind", "off", "ramp", "gid"] { slots[i][k] = Int(q[k] ?? "") ?? 0 }
