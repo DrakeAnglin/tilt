@@ -73,11 +73,19 @@ with open(lock + ".takeover", "a") as guard:
         os.rename(lock, stale)
     except OSError as e:
         sys.exit("could not move the lock away: %s" % e)
+    if os.environ.get("TILT_LOCK_TRACE"):
+        sys.stderr.write("PYR %d renamed; lock exists=%s\n" % (os.getpid(), os.path.lexists(lock)))
 shutil.rmtree(stale, ignore_errors=True)
+if os.environ.get("TILT_LOCK_TRACE"):
+    sys.stderr.write("PYD %d removed stale; lock exists=%s\n" % (os.getpid(), os.path.lexists(lock)))
 '
 take_over() { python3 -c "$GUARD" take "$LOCK" "$1"; }
 
-until mkdir "$LOCK" 2>/dev/null; do
+make_lock() {
+  if [ -n "${TILT_LOCK_TRACE:-}" ]; then mkdir "$LOCK"; R=$?; echo "MK $$ rc=$R" >&2; return $R; fi
+  mkdir "$LOCK" 2>/dev/null
+}
+until make_lock; do
   if [ ! -d "$LOCK" ]; then
     # No lock folder there: a holder may just have let go, so once more. Fails again: the lock cannot be made here.
     ERR=$(mkdir "$LOCK" 2>&1) && break
