@@ -39,15 +39,17 @@ static void otaFail(Ctrl &k, const char *why) { k.otaSt = OTA_FAILED; cleanName(
 struct OtaSeen { uint32_t logged = 0, lost = 0; };
 static OtaSeen otaSeen;
 // The staged file to controller c, start to end; on a failure, why (otaFail).
+// The place is not handed on while otaFor is c (newPlace, /api/replace), so it is held for the whole update.
 static void otaRun(int c) {
   Ctrl &k = ctrls[c];
+  Held h = heldNow(c);
   uint32_t CH = pieceBytes, WIN = piecesInFlight;               // a controller that keeps its radio on takes big pieces
   std::string ans;
-  if (ctrlCommand(c, "/api/s").empty()) { otaFail(k, "the controller did not answer"); return; }   // fresh boot id
+  if (ctrlCommand(h, "/api/s").empty()) { otaFail(k, "the controller did not answer"); return; }   // fresh boot id
   uint8_t link[32];
   std::string sz = std::to_string(stageSize) + (stageDelta ? ",d" : "") + "@" + std::to_string((long)time(nullptr)), mac = linkOf(c, link) ? links[c].proofNow(link, Proof::HubOta, sz) : "";
   if (mac.empty()) { otaFail(k, "the hub has no key on this controller yet"); return; }
-  int st = ask(c, 'B', sz + "." + mac, ans, 45000);   // an older controller erases its whole slot first
+  int st = ask(h, 'B', sz + "." + mac, ans, 45000);   // an older controller erases its whole slot first
   if (st != 200) { otaFail(k, st == 403 ? "updates are locked (allow them first)" : st ? "the controller refused to start" : "no answer"); return; }
   xQueueReset(otaAcks);
   uint32_t acked = 0, next = 0, misses = 0, t0 = ms(), moved = ms();
@@ -79,7 +81,7 @@ static void otaRun(int c) {
   if (acked < stageSize) { otaFail(k, "the controller stopped answering"); return; }
   k.otaSt = OTA_CHECKING;
   ESP_LOGI(TAG, "%s: %lu bytes sent in %lu s, checking", k.s.id, (unsigned long)stageSize, (unsigned long)((ms() - t0) / 1000));
-  st = ask(c, 'E', "", ans, 15000);
+  st = ask(h, 'E', "", ans, 15000);
   if (st != 200) { cJSON *j = cJSON_Parse(ans.c_str()); const char *e = j ? cJSON_GetStringValue(cJSON_GetObjectItem(j, "err")) : nullptr; otaFail(k, e ? e : "the controller did not take it"); if (j) cJSON_Delete(j); }
   else { k.otaSt = OTA_DONE; k.otaPct = 100; links[c].forgetBoot(); ESP_LOGI(TAG, "%s: update accepted, it restarts", k.s.id); }
 }

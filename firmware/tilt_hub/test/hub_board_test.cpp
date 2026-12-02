@@ -2311,41 +2311,50 @@ static void testAsk() {
   FakeCtl &f = onLink(1, "a0b1c2d3e4f5");
   std::string ans;
   ctrls[1].addrOk = false;
-  CHECK(ask(1, 'B', "x", ans) == 0 && hubhost::sent().empty(), "no address yet: no answer, nothing sent");
+  CHECK(ask(heldNow(1), 'B', "x", ans) == 0 && hubhost::sent().empty(), "no address yet: no answer, nothing sent");
   ctrls[1].addrOk = true;
   f.text = "{\"next\":0}";
   host::advanceMs(5000);
-  CHECK(ask(1, 'B', "123", ans) == 200 && ans == f.text && f.got.back() == "B123", "a request to its address, its answer");
+  CHECK(ask(heldNow(1), 'B', "123", ans) == 200 && ans == f.text && f.got.back() == "B123", "a request to its address, its answer");
   CHECK(hubhost::sent().size() == 1 && sameAddr(hubhost::sent()[0].peer, f.at), "sent once, to that controller");
   CHECK(ctrls[1].seen == ms() && !pendingUsed() && !host::held(ctrls[1].mx) && !host::held(pendMx), "it answered: heard from; the waiting place and the locks are free");
   uint32_t t0 = ms();
   f.quiet = 1;
-  CHECK(ask(1, 'B', "1", ans) == 200 && f.got.size() == 3 && ms() - t0 == 2500, "no answer in 2.5 s: one more try, answered");
+  CHECK(ask(heldNow(1), 'B', "1", ans) == 200 && f.got.size() == 3 && ms() - t0 == 2500, "no answer in 2.5 s: one more try, answered");
   t0 = ms();
   f.quiet = 2;
-  CHECK(ask(1, 'B', "1", ans, 700) == 0 && ms() - t0 == 1400 && !pendingUsed(), "no answer to either try: 0, the waiting place free");
+  CHECK(ask(heldNow(1), 'B', "1", ans, 700) == 0 && ms() - t0 == 1400 && !pendingUsed(), "no answer to either try: 0, the waiting place free");
   f.elsewhere = true;
-  CHECK(ask(1, 'B', "1", ans) == 0, "an answer from another address: not taken");
+  CHECK(ask(heldNow(1), 'B', "1", ans) == 0, "an answer from another address: not taken");
   f.elsewhere = false;
   f.otherSeq = true;
-  CHECK(ask(1, 'B', "1", ans) == 0, "an answer to another request: not taken");
+  CHECK(ask(heldNow(1), 'B', "1", ans) == 0, "an answer to another request: not taken");
   f.otherSeq = false;
   f.text = std::string(2500, 'z');
   f.piece = 1000;
-  CHECK(ask(1, 'B', "1", ans) == 200 && ans == f.text, "a long answer in pieces: joined");
+  CHECK(ask(heldNow(1), 'B', "1", ans) == 200 && ans == f.text, "a long answer in pieces: joined");
   f.elsewhere = true;
-  CHECK(ask(1, 'B', "1", ans) == 0, "pieces from another address: not taken");
+  CHECK(ask(heldNow(1), 'B', "1", ans) == 0, "pieces from another address: not taken");
   f.elsewhere = false;
   for (auto &p : pend) p.used = true;
   size_t sends = hubhost::sent().size();
-  CHECK(ask(1, 'B', "1", ans) == 0 && hubhost::sent().size() == sends && !host::held(ctrls[1].mx), "every waiting place in use: no answer, nothing sent");
+  CHECK(ask(heldNow(1), 'B', "1", ans) == 0 && hubhost::sent().size() == sends && !host::held(ctrls[1].mx), "every waiting place in use: no answer, nothing sent");
   for (auto &p : pend) p.used = false;
   nextSeq = 0xffff;
   f.piece = 0;
   f.text = "{}";
-  CHECK(ask(1, 'B', "1", ans) == 200 && nextSeq == 1, "the sequence number never comes round to 0");
+  CHECK(ask(heldNow(1), 'B', "1", ans) == 200 && nextSeq == 1, "the sequence number never comes round to 0");
   // A piece or an answer nobody waits for changes nothing.
   CHECK(take(f.at, dgEncode(DG_PIECES, 7, std::string("\0\2ab", 4))).empty() && take(f.at, dgEncode('b', 7, "200")).empty(), "pieces and answers nobody waits for: nothing");
+  // A held place (hub_store.h): the request goes only to the controller it was made for (#355).
+  Held h = heldNow(1);
+  CHECK(h.c == 1 && !strcmp(h.id, "a0b1c2d3e4f5") && heldOf("a0b1c2d3e4f5").c == 1, "held: the place and its id");
+  CHECK(heldNow(3).c < 0 && heldOf("ffffffffffff").c < 0 && ask(heldNow(3), 'B', "1", ans) == 0, "an empty place, an unknown id: no place, no answer");
+  size_t before = hubhost::sent().size();
+  xSemaphoreTake(stateMx, portMAX_DELAY);
+  strlcpy(ctrls[1].s.id, "0011223344ff", sizeof ctrls[1].s.id);   // another controller in the place now
+  xSemaphoreGive(stateMx);
+  CHECK(ask(h, 'B', "1", ans) == 0 && hubhost::sent().size() == before && !host::held(ctrls[1].mx), "the place changed hands: status 0, no datagram sent");
 }
 
 static void testAskToJoin() {
@@ -2421,7 +2430,7 @@ static void testCommands() {
   links[0].forgetBoot();
   f.quiet = 2;
   CHECK(ctrlCommand(0, "/api/s").empty(), "no answer to the hello: nothing");
-  HubSeam seam(0);
+  HubSeam seam(heldNow(0));
   CHECK(seam.clockMs() / 1000 == (uint64_t)time(nullptr), "the counter's clock: the wall clock, in ms");
   // The proofs on the hub's own messages, over the boot id it knows.
   uint8_t link[32];
@@ -4098,6 +4107,173 @@ static void testReplaceDuringUpdate() {
   otaFor = -1;
 }
 
+// ---- a place that changes hands during a wait (hub_store.h Held, #355): what the hub started for one controller
+// never lands on another that took the same place. "Meanwhile" is a replace that empties place 0 (OLD's), and when
+// `taken`, a third controller's push that takes it. It runs when the hub sends a request of the given type.
+static const char *const OLD = "a0b1c2d3e4f5", *const NEW = "0011223344ff", *const THIRD = "0a0b0c0d0e0f";
+static const int THIRD_FAKE = 2;                 // the third controller's fake (its place is 0, its fake is fakes[2])
+static void handOn(bool taken) {
+  ctrls[1].justMet.openFor(uptimeMs(), 900000);
+  CHECK(replaceJson(OLD, NEW) == "{\"ok\":1}" && !ctrls[0].used, "meanwhile: a replace empties place 0");
+  if (!taken) return;
+  FakeCtl &t = fakes[THIRD_FAKE];
+  t = FakeCtl();
+  t.on = true; t.at = addrAt(0x0d10); t.id = THIRD;
+  for (int i = 0; i < 32; i++) t.key[i] = (uint8_t)(0x90 + i);
+  for (int i = 0; i < 8; i++) t.cid[i] = (uint8_t)(0xe0 + i);
+  take(t.at, pushOf(THIRD));
+  CHECK(findCtrl(THIRD) == 0, "and a third controller's push takes it");
+}
+static void meanwhile(char type, bool taken) {
+  hubhost::onSend([type, taken](const hubhost::Dgram &d) {
+    Datagram g;
+    if (dgParse(d.bytes.data(), d.bytes.size(), g) && g.type == type) { hubhost::onSend(fakeHears); handOn(taken); }
+    fakeHears(d);
+  });
+}
+static bool zeros(const uint8_t *b, size_t n) { for (size_t i = 0; i < n; i++) if (b[i]) return false; return true; }
+
+// The hub's Join request: an answer for a place that changed hands is dropped, in memory and in flash.
+static void testJoinPlaceChanged() {
+  for (int taken = 0; taken < 2; taken++) {
+    firstStart();
+    FakeCtl &f = onLink(0, OLD);
+    ctrls[0].s.keyState = KEY_NONE;
+    memset(ctrls[0].s.key, 0, 32);
+    memset(ctrls[0].s.cid, 0, 8);
+    f.realJoin = true;
+    onLink(1, NEW);
+    SemaphoreHandle_t mx = ctrls[0].mx;
+    meanwhile(DG_ASK, taken);
+    askToJoin(0);
+    CHECK(askGot.size() > 1 && !host::held(stateMx), "the Join request went out; the state lock free");
+    if (taken) {
+      Saved s = flashSaved(0);
+      CHECK(findCtrl(THIRD) == 0 && ctrls[0].s.keyState == KEY_NONE && zeros(ctrls[0].s.key, 32) && zeros(ctrls[0].s.cid, 8),
+            "taken meanwhile: the new controller's place has no key, no client id, nothing asked");
+      CHECK(!strcmp(s.id, THIRD) && s.keyState == KEY_NONE && zeros(s.key, 32) && zeros(s.cid, 8), "and none in flash");
+      CHECK(host::lastLog() == std::string("W hub: ") + OLD + ": its place changed hands, the key is dropped", "logged with the old id");
+    } else {
+      std::string why = notClean(0, mx, false);
+      CHECK(why.empty() && !ctrls[0].used, ("only emptied meanwhile: the place still clean (" + why + ")").c_str());
+    }
+  }
+}
+
+// A backup asked for before the place changed hands: saved under the old controller's id and name, never another's.
+static void testBackupPlaceChanged() {
+  for (int taken = 0; taken < 2; taken++) {
+    firstStart();
+    host::setWallClock(1795319000);
+    onLink(0, OLD);
+    strlcpy(ctrls[0].name, "Den", sizeof ctrls[0].name);
+    ctrls[0].cv = 77;
+    onLink(1, NEW);
+    ctrlAnswer = "{\"d\":\"0102ab\",\"cv\":77}";
+    meanwhile(DG_COMMAND, taken);
+    takeBackup(0);
+    BackupMeta m = {};
+    std::vector<uint8_t> meta = host::flashBlob("hub", "bm0");
+    if (meta.size() == sizeof m) memcpy(&m, meta.data(), sizeof m);
+    CHECK(ctrlGot == "/api/backup" && !strcmp(m.id, OLD) && !strcmp(m.name, "Den") && m.cv == 77 && backupCv(OLD) == 77,
+          taken ? "taken meanwhile: the backup saved under the old controller's id and name" : "emptied meanwhile: saved under the old id and name");
+    bool noId = false;
+    for (int i = 0; i < MAX_BACKUPS; i++) {
+      char key[16]; snprintf(key, sizeof key, "bm%d", i);
+      std::vector<uint8_t> b = host::flashBlob("hub", key);
+      noId = noId || (b.size() == sizeof m && !b[0]);
+    }
+    CHECK(!noId && backupSlot(THIRD, false) < 0, "no backup with no id, none under the new controller's id");
+  }
+}
+
+// The alert topic asked before the place changed hands: kept for no other controller.
+static void testTopicPlaceChanged() {
+  cloudFirstStart();
+  ctrlAt(0, OLD, "Den");
+  onLink(1, NEW);
+  host::advanceMs(100000);
+  ctrls[0].seen = ms();
+  ctrls[1].seen = 0;
+  ctrlAnswer = "{\"topic\":\"0102030405060708090a0b0c0d0e0f10\"}";
+  meanwhile(DG_COMMAND, true);
+  care();
+  CHECK(ctrlGot == "/api/s" && findCtrl(THIRD) == 0, "the topic asked; the place taken meanwhile");
+  bool kept = false;
+  for (auto &m : memos) if ((!strcmp(m.id, THIRD) || !m.id[0]) && topicKnown(m)) kept = true;
+  CHECK(!kept, "no topic in the new controller's memo, nor in a memo with no id");
+  CHECK(host::lastLog().find("alert topic known") == std::string::npos, "no \"alert topic known\" line");
+}
+
+// A command whose place changed hands before it was sent: not sent, the new controller's key and proofs untouched.
+static void testCommandPlaceChanged() {
+  firstStart();
+  onLink(0, OLD);
+  onLink(1, NEW);
+  ctrlAnswer = "{\"ok\":1}";
+  hubhost::onSend([](const hubhost::Dgram &d) {   // the hello first: the place changes hands before the command
+    Datagram g;
+    if (dgParse(d.bytes.data(), d.bytes.size(), g) && g.type == DG_HELLO) {
+      hubhost::onSend(fakeHears);
+      handOn(true);
+      FakeCtl &t = fakes[THIRD_FAKE];
+      xSemaphoreTake(stateMx, portMAX_DELAY);
+      ctrls[0].s.keyState = KEY_ASKED;
+      memcpy(ctrls[0].s.key, t.key, 32); memcpy(ctrls[0].s.cid, t.cid, 8);
+      proofs[0] = {1, 5};
+      xSemaphoreGive(stateMx);
+    }
+    fakeHears(d);
+  });
+  std::string r = ctrlCommand(0, "/api/s");
+  FakeCtl &t = fakes[THIRD_FAKE];
+  CHECK(r.empty() && t.got.empty(), "the place changed hands before the command went out: the new controller hears nothing, the call answers \"\"");
+  CHECK(ctrls[0].s.keyState == KEY_ASKED && !memcmp(ctrls[0].s.key, t.key, 32) && proofs[0].on == 1 && proofs[0].bn == 5,
+        "its waiting key and its proofs untouched");
+  const uint8_t thirdBoot[4] = {0xa1, 0xb2, 0xc3, 0xd4};   // from its push (pushOf)
+  CHECK(bootIs(0, thirdBoot), "the link keeps the new controller's own boot id, not the old one's from the hello");
+}
+
+// The relay: a place that changed hands while the phone's body was read is gone, as an unknown id is.
+static void testRelayPlaceChanged() {
+  firstStart();
+  onLink(0, OLD);
+  onLink(1, NEW);
+  httpd_req_t r = reqOf(HTTP_POST, std::string("/c/") + OLD + "/x/ask", "{\"pub\":\"x\"}");
+  r.duringRead = [] { handOn(true); };
+  CHECK(hRelay(&r) == ESP_OK && r.status == "410 Gone" && field(r.sent, "err") == "not on this hub", "taken while the body was read: 410");
+  CHECK(fakes[THIRD_FAKE].got.empty(), "the new controller hears nothing");
+}
+
+// A move from Home waits in the queue: it goes to whoever has the tile when it runs.
+static void testHomeMovePlaceChanged() {
+  homeStart();
+  plugIn(0, OLD, 1, 2);
+  show(0);
+  plugIn(1, NEW, 1, 2);
+  show(1);
+  uint16_t ep = ctrls[0].s.ep[1];
+  homeAsked(ep, 3000);
+  handOn(false);
+  CHECK(ctrls[1].s.ep[1] == ep, "a replace moved the tile to the new controller");
+  ctrlCalls = 0;
+  CHECK(movePass(0) && ctrlCalls == 1 && ctrlSlot == 1 && ctrlGot == "/api/home?b=1&lift=3000", "the move goes to the new controller, for the same blind");
+
+  homeStart();
+  plugIn(0, OLD, 1, 2);
+  show(0);
+  ep = ctrls[0].s.ep[1];
+  homeAsked(ep, 3000);
+  matterChip().lock();                           // the tile setting changed (applyStatus): Matter's lock, then stateMx
+  xSemaphoreTake(stateMx, portMAX_DELAY);
+  dropTile(ctrls[0], 1);
+  xSemaphoreGive(stateMx);
+  matterChip().unlock();
+  ctrlCalls = 0;
+  size_t sent = hubhost::sent().size();
+  CHECK(movePass(0) && ctrlCalls == 0 && hubhost::sent().size() == sent, "the tile gone before the move runs: no command");
+}
+
 // The web server: its settings and routes, and every route sent a request.
 static void testRoutes() {
   firstStart();
@@ -4379,6 +4555,12 @@ int main(int argc, char **argv) {
   testHelloFullHub();
   testNoPlaceWhileUpdating();
   testReplaceDuringUpdate();
+  testJoinPlaceChanged();
+  testBackupPlaceChanged();
+  testTopicPlaceChanged();
+  testCommandPlaceChanged();
+  testRelayPlaceChanged();
+  testHomeMovePlaceChanged();
   testRoutes();
   testStatusLight();
   testBootButton();

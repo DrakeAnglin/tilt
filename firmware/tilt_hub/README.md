@@ -101,7 +101,9 @@ the test program includes them too. What no test runs (`coverage-exclude.txt`): 
 `hub_chip_*.h` files, chip calls only.
 
 - `hub.cpp`: the includes, the task loops, Thread's start, the erase at a factory reset, `app_main` (the start order).
-- `hub_store.h`: what the hub keeps about each controller, in memory and in flash.
+- `hub_store.h`: what the hub keeps about each controller, in memory and in flash, and the held place (`Held`): a
+  request, a backup, a topic or a key the hub waited for lands only on the controller it was for, even if a replace
+  handed its place on meanwhile.
 - `hub_pair.h`: the hub's people: keys, setup code, the hub's id, pairing (on `hub_people.h`; the key exchange is the controller's `tilt_pair.h`).
 - `hub_alerts.h`: when the hub tells Owners (on `alert_rules.h`), and `cloud.h`, which it includes: push alerts
   through iCloud (one pass of the iCloud task is `cloudPass()`; its loop is in `hub.cpp`).

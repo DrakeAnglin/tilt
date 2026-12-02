@@ -73,8 +73,9 @@ static esp_err_t hRelay(httpd_req_t *r) {
   size_t q = path.find('?');
   if (q != std::string::npos) path.resize(q);
   xSemaphoreTake(stateMx, portMAX_DELAY);
-  int c = findCtrl(id);
+  Held held = heldAt(findCtrl(id));              // the request goes only to this controller (hub_store.h Held)
   xSemaphoreGive(stateMx);
+  int c = held.c;
   // Unknown here: gone (reset, or the hub was reset); the app offers to remove it. Known but not heard from since the
   // hub started: not answering yet.
   if (c < 0) { httpd_resp_set_status(r, "410 Gone"); return httpd_resp_sendstr(r, "{\"err\":\"not on this hub\"}"); }
@@ -95,15 +96,15 @@ static esp_err_t hRelay(httpd_req_t *r) {
     size_t got = 0;
     while (got < body.size()) { int n = httpd_req_recv(r, &body[got], body.size() - got); if (n == HTTPD_SOCK_ERR_TIMEOUT) continue; if (n <= 0) return ESP_FAIL; got += n; }
   }
-  if (type == 'H') {                             // the hello from memory, while it is still the same start of the controller
-    xSemaphoreTake(stateMx, portMAX_DELAY);
-    Ctrl &k = ctrls[c];
-    std::string h = (!k.hello.empty() && !strcmp(k.helloBoot, k.pushBoot) && ms() - k.seen < 1200000) ? k.hello : "";
-    xSemaphoreGive(stateMx);
-    if (!h.empty()) { httpd_resp_set_type(r, "application/json"); httpd_resp_set_hdr(r, "Cache-Control", "no-store"); return httpd_resp_send(r, h.data(), h.size()); }
-  }
+  xSemaphoreTake(stateMx, portMAX_DELAY);
+  bool still = stillHeld(held);                  // its place may have changed hands while the body was read
+  Ctrl &k = ctrls[c];                            // the hello from memory, while it is still the same start of the controller
+  std::string h = still && type == 'H' && !k.hello.empty() && !strcmp(k.helloBoot, k.pushBoot) && ms() - k.seen < 1200000 ? k.hello : "";
+  xSemaphoreGive(stateMx);
+  if (!still) { httpd_resp_set_status(r, "410 Gone"); return httpd_resp_sendstr(r, "{\"err\":\"not on this hub\"}"); }
+  if (!h.empty()) { httpd_resp_set_type(r, "application/json"); httpd_resp_set_hdr(r, "Cache-Control", "no-store"); return httpd_resp_send(r, h.data(), h.size()); }
   std::string ans;
-  int st = ask(c, type, body, ans, type == 'A' || type == 'R' ? 4000 : 2500);
+  int st = ask(held, type, body, ans, type == 'A' || type == 'R' ? 4000 : 2500);
   httpd_resp_set_status(r, reason(st));
   if (!st) return httpd_resp_sendstr(r, "{\"err\":\"the controller did not answer through the hub\"}");
   httpd_resp_set_type(r, st == 200 && type == 'X' ? "application/octet-stream" : "application/json");
