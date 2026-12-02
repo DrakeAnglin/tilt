@@ -116,13 +116,20 @@ extension XCUIApplication {
     /// the button's own action (Close All, the Scene) and opens no menu (#340): look, hold again, 3 tries. A lost hold
     /// on Close All starts a move, and Stop takes the bar's place until it ends, so each try waits for it to be back.
     func hold(_ e: XCUIElement, _ what: String, opens choice: XCUIElement) {
+        // 5 tries, each hold longer than the one before, each on a button that has stopped moving: on the runner three
+        // 2 s holds all came as taps once, with the button on screen (#355).
         let pressable = NSPredicate(format: "exists == true AND hittable == true")
-        for n in 0..<3 {
+        for n in 0..<5 {
             if choice.exists { return }
             if n > 0 { again(what) }
             wait(e, what)
             _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: pressable, object: e)], timeout: 60)
-            e.press(forDuration: 2)
+            _ = soon(10) {
+                let first = (try? e.snapshot())?.frame
+                Thread.sleep(forTimeInterval: 0.2)
+                return first != nil && first == (try? e.snapshot())?.frame
+            }
+            e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 2 + Double(n))
             if choice.waitForExistence(timeout: 10) { return }
         }
         XCTFail("the hold menu never opened: \(what); buttons: \(shown)")
@@ -153,12 +160,14 @@ extension XCUIApplication {
         // in front ("EEvening Glow", #355). So each try puts the cursor at the end, deletes more than any name here,
         // and waits for the value to read right before it tries again.
         let want = text.trimmingCharacters(in: .newlines)
-        let right = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", want), object: field)
         for _ in 0..<3 {
             field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()    // the cursor at the end
             let old = (field.value as? String) ?? ""
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: max(old.count, 60) + 2) + text)
-            if text.hasSuffix("\n") || XCTWaiter().wait(for: [right], timeout: 5) == .completed { return }
+            if text.hasSuffix("\n") { return }
+            // A new expectation for each wait: one is waited on only once.
+            let right = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", want), object: field)
+            if XCTWaiter().wait(for: [right], timeout: 5) == .completed { return }
         }
         XCTFail("\(what) reads \(field.value ?? "nothing"), not \(text)")
     }
