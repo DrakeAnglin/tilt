@@ -981,14 +981,18 @@ class LockTest(unittest.TestCase):
                 os.chmod(ro, stat.S_IRWXU)
 
     def test_a_pid_that_cannot_be_written_lets_go_and_stops(self):
-        # umask 0777: the lock folder is made with no rights in it, so the pid cannot be written.
-        import subprocess, tempfile
-        here = os.path.dirname(os.path.abspath(__file__))
+        # A stand-in mv that fails: the pid, written aside, cannot be renamed in. (Not umask 0777: the python3 steps
+        # would then write coverage data no one can read.)
+        import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             lock = os.path.join(tmp, 'lock')
             ran = os.path.join(tmp, 'ran')
-            r = subprocess.run(['sh', '-c', 'umask 0777; exec "$0" "$@"', os.path.join(here, 'lock.sh'), lock, 'touch', ran],
-                               env=dict(os.environ, TILT_LOCK_POLL='1'), capture_output=True, text=True, timeout=20)
+            bin_dir = os.path.join(tmp, 'bin')
+            os.makedirs(bin_dir)
+            with open(os.path.join(bin_dir, 'mv'), 'w') as f:
+                f.write('#!/bin/sh\necho "mv: no" >&2; exit 1\n')
+            os.chmod(os.path.join(bin_dir, 'mv'), 0o755)
+            r = self.run_lock(lock, 'touch', ran, timeout=20, env=dict(os.environ, PATH=bin_dir + os.pathsep + os.environ['PATH']))
             self.assertEqual(r.returncode, 74, r.stderr)
             self.assertIn('could not write the pid', r.stderr)
             self.assertFalse(os.path.exists(lock))
