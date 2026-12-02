@@ -23,8 +23,9 @@ on:
 
 concurrency:
   # One release at a time. Dry runs have their own group, so they never replace a release that is waiting.
+  # A newer push stops a pull request's old dry run; a release started by hand (group app-release-main) is never cancelled.
   group: app-release-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

@@ -305,9 +305,10 @@ jobs:
     if: always()
     needs: [changes, firmware, tools, app, app-coverage, hub-build, controller-build, coverage]
     runs-on: ubuntu-latest
-    timeout-minutes: 350      # the App release dry run alone may take 120, after waiting for an earlier one
+    timeout-minutes: 350      # the App release dry run alone may take 120, plus the wait for a Mac
     permissions:
       actions: read
+      pull-requests: read
     steps:
       - name: Every job here
         env:
@@ -317,22 +318,34 @@ jobs:
           for R in $RESULTS; do
             case "$R" in success|skipped) ;; *) exit 1 ;; esac
           done
-      # !cancelled(): a newer push cancels this run, and the wait must stop with it.
+      # Only when every job here passed: after a failure the verdict is known, and waiting only holds the next run.
+      # A newer push cancels this run, but this job starts after the cancel when it waits on cancelled jobs, and then
+      # never sees cancelled(). So the loop checks itself, every round, that this commit is still the pull request's head.
       - name: Every other workflow on this commit
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ success() && github.event_name == 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
           while :; do
-            # The newest run of each other workflow, one per line: name, status, conclusion.
-            if RUNS=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$HEAD&event=pull_request&per_page=100" \
-                --jq '[.workflow_runs[] | select(.path != ".github/workflows/ci.yml")] | group_by(.workflow_id)[]
-                      | max_by(.run_number) | "\(.name): \(.status) \(.conclusion)"'); then
-              echo "${RUNS:-no other workflow on this commit}"
-              if ! echo "$RUNS" | grep -qE ': (queued|in_progress|waiting|requested|pending) '; then break; fi
+            # A failed call is tried again next round: never taken as still the head, never as replaced.
+            if NOW=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha); then
+              if [ "$NOW" != "$HEAD" ]; then
+                echo "::error::a newer push replaced this commit (the pull request's head is now $NOW)"
+                exit 1
+              fi
+              # The newest run of each other workflow, one per line: name, status, conclusion.
+              if RUNS=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$HEAD&event=pull_request&per_page=100" \
+                  --jq '[.workflow_runs[] | select(.path != ".github/workflows/ci.yml")] | group_by(.workflow_id)[]
+                        | max_by(.run_number) | "\(.name): \(.status) \(.conclusion)"'); then
+                echo "${RUNS:-no other workflow on this commit}"
+                if ! echo "$RUNS" | grep -qE ': (queued|in_progress|waiting|requested|pending) '; then break; fi
+              else
+                echo "could not list the runs; trying again"
+              fi
             else
-              echo "could not list the runs; trying again"
+              echo "could not read the pull request's head commit; trying again"
             fi
             sleep 30
           done
