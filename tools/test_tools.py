@@ -1530,7 +1530,9 @@ class CloudKitKey(unittest.TestCase):
     def test_header_holds_both_ids_and_the_key(self):
         import json, re
         self.quietly(self.ck.new)
-        self.assertIn('wrote', self.quietly(self.ck.header, 'DEVID', 'PRODID'))
+        said = self.quietly(self.ck.header, 'DEVID', 'PRODID')
+        self.assertIn('wrote', said)
+        self.assertIn('tools/flash_hub.sh <hub address>', said)
         with open(self.ck.HEADER) as f:
             h = f.read()
         self.assertIn('#define CLOUD_KEY_ID "DEVID"', h)
@@ -2922,6 +2924,10 @@ class DeviceIdentity(unittest.TestCase):
                     self.assertIn(usage, r.stderr)
                     self.assertIn('TILT_HUB', r.stderr)
                     self.assertNotIn('building', r.stdout)
+        r = self.run_flash('flash.sh', [], '192.0.2.7')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('usage: tools/flash.sh <controller id> <hub address>   (or set $TILT_HUB)', r.stderr)
+        self.assertNotIn('building', r.stdout)
 
     def test_flash_scripts_take_the_hub_address_from_the_argument_or_tilt_hub(self):
         import shutil

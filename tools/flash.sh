@@ -22,7 +22,7 @@ EOF
   --usb) P=${2:?usage: tools/flash.sh --usb <port>}; shift 2
     exec "$PY" "$(dirname "$0")/device_identity.py" flash controller --port "$P" "$@";;
 esac
-ID=${1:?usage: tools/flash.sh <controller id> [hub address]}
+ID=${1:?usage: tools/flash.sh <controller id> <hub address>   (or set \$TILT_HUB)}
 HUB=${2:-${TILT_HUB:-}}; [ -n "$HUB" ] || { echo "usage: tools/flash.sh <controller id> <hub address>   (or set \$TILT_HUB)" >&2; exit 1; }
 cd "$(dirname "$0")/../firmware/blinds_matter"
 ask() { "$PY" ../../tools/blinds_client.py --ip "$HUB/c/$ID" ${TILT_AS:+--as "$TILT_AS"} get "$1"; }
