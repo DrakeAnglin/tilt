@@ -65,10 +65,10 @@ def params(ports=PORTS):
         # at end B the gap is 1.8: the board is lowered flat, 1.5 toward end B, then slid home into end wall A's openings
         end_gap_b=0.3,
         neck=(14.0, 33.0, 3.0),       # the neck: bx from, to; length
-        tab_len=30.7,                 # the end section: a 6 mm strip of small parts, then the two jacks
+        tab_len=31.6,                 # the end section: a 6 mm strip of small parts, then the two jacks
         # RJ12 Amphenol 87180-066LF: 13.25 W x 11.5 H, 16.77 deep; its front 0.1 inside the wall's outer face
         # (flush to the eye, and never proud whatever the parts' tolerances)
-        rj_w=13.25, rj_h=11.5, rj_d=16.77, rj_recess=0.1, rj_bx=(13.5, 13.5, 33.5), rj_mouth_w=9.65, rj_mouth=(1.73, 8.50),
+        rj_w=13.25, rj_h=11.5, rj_d=16.77, rj_back=1.23, rj_recess=0.1, rj_bx=(13.5, 13.5, 33.5), rj_mouth_w=9.65, rj_mouth=(1.73, 8.50),
         jack_clear=0.2, jack_clear_top=0.25, jack_clear_bot=0.15, rj_tail=2.1,
         # every opening is tight for its outer 0.8 mm (two lines of a 0.4 nozzle) and 0.5 wider behind that, inside the
         # wall: it looks tight, and a part a little out of square still goes in
@@ -177,12 +177,14 @@ def board_holes(c=None):
 
 
 def jacks(c=None):
-    """[(port, y center, x front, x back, +1 toward end B / -1 toward end A)]."""
+    """[(port, y center, x front, x back, +1 toward end B / -1 toward end A)]. The body is rj_d from its front to its
+    pin 1 row and rj_back more behind that row (18.0 mm in all, Amphenol's drawing C-BMJ-0082)."""
     c = c or C
-    out = [(1, K(c['rj_bx'][0], 0, c)[1], c['rj_recess'], c['rj_recess'] + c['rj_d'], -1)]
+    deep = c['rj_d'] + c['rj_back']
+    out = [(1, K(c['rj_bx'][0], 0, c)[1], c['rj_recess'], c['rj_recess'] + deep, -1)]
     if c['ports'] > 1:
         for p in (2, 3):
-            out.append((p, K(c['rj_bx'][p - 1], 0, c)[1], c['L'] - c['rj_recess'], c['L'] - c['rj_recess'] - c['rj_d'], 1))
+            out.append((p, K(c['rj_bx'][p - 1], 0, c)[1], c['L'] - c['rj_recess'], c['L'] - c['rj_recess'] - deep, 1))
     return out
 
 
@@ -264,7 +266,7 @@ def comps(c=None):
     ml = c['main_len']
     # --- behind port 1's jack and on between the ESP's two sockets (soldered before the sockets), in rows across:
     # port 1's static capacitors and series resistors first, a capacitor and a resistor to a row
-    y = 15.9
+    y = 16.5
     for k, (cn, rn) in enumerate(zip(JACK_C, JACK_R)):
         out += [_p('P1 %s' % cn, 3.7, y + ROW * k, CK, 'x', 'cap'), _p('P1 %s' % rn, 10.9, y + ROW * k, along='x')]
     # the charger with its parts, 4 mm from either socket, with room for a via beside its legs
@@ -351,7 +353,7 @@ def keepouts(c=None):
     px = c['pcb_x']
     for p, y, xf, xr, s in jacks(c):
         a, b = sorted((xf, xr))
-        out.append(('RJ12 %d' % p, y - c['pcb_y'] - c['rj_w'] / 2, y - c['pcb_y'] + c['rj_w'] / 2, a - px - (0.0 if s < 0 else 0.6), b - px + (0.6 if s < 0 else 0.0)))
+        out.append(('RJ12 %d' % p, y - c['pcb_y'] - c['rj_w'] / 2, y - c['pcb_y'] + c['rj_w'] / 2, a - px, b - px))
     sx, sw, sl, sh = c['sol']
     f0 = c['sol_in'] - px
     out.append(('DC jack', sx - sw / 2, sx + sw / 2, f0, f0 + sl + 0.4))

@@ -44,12 +44,14 @@ FOOTPRINTS = {
         'Fuse_Bourns_MF-R110', 'Bourns MF-R110 resettable fuse, radial, leads 5.1 mm apart',
         (-1.9, -1.5, 7.0, 1.5), [('1', 0, 0, (2.0, 2.0), 1.0), ('2', 5.1, 0, (2.0, 2.0), 1.0)]),
     # Same Sky PJ-007 (pj-007.pdf, recommended PCB layout): origin at the middle of its face, body 5.0 x 11.1 behind
-    # it; slots 1.5 x 1.0: 2 (sleeve) 6.0 back, 3 (sleeve switch) 8.3 back and 2.8 to the side, 1 (center pin) 10.9 back
+    # it; 2 (sleeve) 6.0 back, 3 (sleeve switch) 8.3 back and 2.8 to the side (seen from above with the face away from
+    # you: the left), 1 (center pin) 10.9 back. The maker draws slots 1.5 x 1.0 for the 1.0 x 0.4 tabs; these are round
+    # 1.3 mm holes, which take the tabs as well and which every board house drills without a question
     'BarrelJack_SameSky_PJ-007': footprint(
         'BarrelJack_SameSky_PJ-007', 'Same Sky (CUI) PJ-007 DC jack for a 3.5 x 1.35 mm plug; origin at its face',
         (-2.5, 0, 2.5, 11.1),
-        [('1', 0, 10.9, (2.6, 2.0), (1.5, 1.0), 'oval'), ('2', 0, 6.0, (2.6, 2.0), (1.5, 1.0), 'oval'),
-         ('3', -2.8, 8.3, (2.0, 2.6), (1.0, 1.5), 'oval')],
+        [('1', 0, 10.9, (2.6, 2.0), 1.3, 'oval'), ('2', 0, 6.0, (2.6, 2.0), 1.3, 'oval'),
+         ('3', -2.8, 8.3, (2.0, 2.6), 1.3, 'oval')],
         [_line('F.SilkS', -2.6, 0.1, -2.6, 5.0), _line('F.SilkS', 2.6, 0.1, 2.6, 5.0)]),
 }
 # Keystone 590 (leaf, -) and 596 (button, +), catalog M65 p. 11 and p. 35: the plate stands on the "L" line; the base

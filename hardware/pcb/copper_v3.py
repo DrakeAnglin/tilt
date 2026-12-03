@@ -20,6 +20,7 @@ PCB = os.path.join(HERE, 'controller-v3', 'controller-v3.kicad_pcb')
 # motors' current
 WIDTH = {'VBAT': 0.6, 'CELL+': 0.8, 'CELL_F': 0.8, 'GND': 0.3, 'DCIN': 0.4, 'VPROT': 0.4, 'CHG_IN': 0.4,
          '+3V3': 0.4, '+3V3_T': 0.4, 'VBAT_T': 0.6, 'P1_VBAT': 0.5, 'P2_VBAT': 0.5, 'P3_VBAT': 0.5}
+POWER_VIA = 1.0                 # a via on any of these nets but ground is at least this wide
 TOKEN = re.compile(r'\(|\)|"(?:[^"\\]|\\.)*"|[^\s()]+')
 
 
@@ -155,6 +156,47 @@ def broken(copper, saw_at=None):
 def thin(copper, widths=WIDTH, default=0.2):
     """Nets with a track narrower than asked for."""
     return sorted({t['net'] for t in copper['tracks'] if t['w'] < widths.get(t['net'], default) - 0.001})
+
+
+def fills(path=PCB):
+    """The copper fills as KiCad stored them: [(net, layer, [(x, y), ...])], one per piece."""
+    with open(path) as f:
+        top = parse(f.read())
+    out = []
+    for n in top:
+        if n[0] == 'zone':
+            net = (get(n, 'net_name') or get(n, 'net') or [None, ''])[-1]
+            for f in n:
+                if isinstance(f, list) and f[0] == 'filled_polygon':
+                    out.append((net, get(f, 'layer')[1], [(float(q[1]), float(q[2])) for q in get(f, 'pts')[1:] if q[0] == 'xy']))
+    return out
+
+
+def fill_crossings(pieces, y):
+    """Where fill crosses the line y: [(net, layer, x from, x to)], from each piece's outline."""
+    out = []
+    for net, layer, pts in pieces:
+        xs = sorted(a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) for a, b in zip(pts, pts[1:] + pts[:1])
+                    if min(a[1], b[1]) <= y < max(a[1], b[1]))
+        out += [(net, layer, round(xs[k], 3), round(xs[k + 1], 3)) for k in range(0, len(xs) - 1, 2)]
+    return sorted(out, key=lambda q: (q[1], q[2]))
+
+
+def small_vias(copper, widths=WIDTH, least=POWER_VIA):
+    """Power nets with a via smaller than a power net's via (its barrel would be the line's narrowest point)."""
+    return sorted({v['net'] for v in copper['vias'] if v['net'] in widths and v['net'] != 'GND' and 2 * v['r'] < least - 0.001})
+
+
+def crossing(copper, y):
+    """What crosses the line y: [(net, layer, x, width)] for tracks, sorted by x; vias within their own radius of it too
+    (layer '*')."""
+    out = []
+    for t in copper['tracks']:
+        if min(t['y0'], t['y1']) <= y < max(t['y0'], t['y1']):
+            k = (y - t['y0']) / (t['y1'] - t['y0'])
+            out.append((t['net'], t['layer'], round(t['x0'] + k * (t['x1'] - t['x0']), 3), t['w']))
+    out += [(v['net'], '*', v['x'], 2 * v['r']) for v in copper['vias'] if abs(v['y'] - y) < v['r']]
+    return sorted(out, key=lambda q: q[2])
 
 
 def main():
