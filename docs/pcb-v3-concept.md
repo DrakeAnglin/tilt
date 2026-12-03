@@ -213,7 +213,8 @@ joined to the board by a 19 mm neck with a printed **cut line**.
   1 mm of bare board between lanes on a side, and ground as broad strips. No via and no other copper within 1 mm
   of the line, so a burr from the saw has nothing near to bridge to. The line is printed on both sides.
 - **For two blinds:** keep the section, fit one port's parts. Same box as three.
-- **A factory-built board** can be ordered in either outline: with the section, or without it.
+- **A factory-built board** for one blind is built with the section left empty, and sawn off the same way
+  (see [The factory files](#the-factory-files)). There is one outline and one set of Gerbers.
 - **The board can tell whether the section is there.** The enable pins of ports 2 and 3 (GPIO5 and GPIO1) each run
   across the neck to a 100 kΩ pull-up on the section. With the pin's own pull-down switched on, the pin reads about
   1 V if its port is there and 0 V if the section is sawn off (or that port's parts are left out). So the firmware
@@ -699,8 +700,57 @@ holes apart. `order.json` beside it has what the order form asks for:
 | Anything special | none: no slots, no cut-outs beyond the outline, no gold, no impedance |
 
 They are made by `board_v3.py --order`, which refuses if the board has any fault. The reviewer's own export from
-the same file had the same holes, size by size. **Nothing is ordered yet,** and these are for the hand-soldered
-board; the files for a factory-built one (parts list and placement for the assembler) are not made.
+the same file had the same holes, size by size. **Nothing is ordered yet.** The same files serve the
+hand-soldered board and the factory-built one.
+
+## The factory files
+
+For having the board built instead of soldering it by hand. It is the same board and the same Gerbers; the
+assembler (JLCPCB's form) also needs a parts list with its catalog numbers and a placement file. Both are in
+`hardware/pcb/controller-v3/factory/`, made by `hardware/pcb/factory_v3.py` from the board file and the parts list:
+
+| File | For |
+|---|---|
+| `bom-3-ports.csv`, `cpl-3-ports.csv` | the whole board: 95 parts of 40 kinds, 244 solder joints |
+| `bom-1-port.csv`, `cpl-1-port.csv` | one blind: the end section is left empty (67 parts, 178 joints) and sawn off afterwards |
+| `factory.json` | the board file's checksum and the counts above |
+
+**Still by hand, on a factory-built board:**
+
+- **The two cell contacts.** Each has its middle leg clipped off before it goes in; an assembler will not do that.
+- **The charge light.** Which LED shows through the roof is a first-print check, so it is not bought in bulk yet.
+- **The two wire links** (three blinds only), and **bending the temperature sensor's bead** over to the cell.
+- The ESP board and the cell plug in, as always.
+
+**What the catalog had on 2026-12-03**, for five boards: 36 of the 40 kinds. Short were:
+
+| Part | In stock | Way out |
+|---|---|---|
+| Cell fuse, Bourns MF-RG400 | 2 | have the assembler order it in, or send your own |
+| 69.8 kΩ 1 % resistor | 0 (two makers) | the same |
+| 6.8 Ω 2 W resistor, Vishay PR02 | 0 | a stand-in is in stock: a 2 W metal-film part, 4.5 × 11 mm, which the footprint takes |
+| Reset button, C&K PTS645VL39-2 | 2 | a stand-in is in stock: the same body with twice the push (2.6 N) |
+
+`python3 hardware/pcb/factory_v3.py --stock 5` asks the catalog again; stock moves daily. The stand-ins are named in
+the tool, not in the parts list: the list has the exact part until someone chooses otherwise.
+
+**What it would cost,** five boards with three ports, from the assembler's price page on the same day: parts about
+$20 a board, soldering about $3.40 a board (207 hand-fitted joints), about $13 an order for setup, and a fee of
+about $3 for each kind of part that is not in the assembler's basic set. Whether through-hole kinds pay that fee
+could not be confirmed, so the sum is **about $28 to $50 a board**, before the bare boards, shipping and duty. The
+hand-soldered board is about $16 to $18 in parts.
+
+**Not proven, and to settle with the assembler before an order:**
+
+- **Will they stand resistors on end?** 39 resistors and two diodes stand with one leg bent over. JLCPCB fits
+  through-hole parts by hand, but no page of theirs says they bend legs this way. Ask first.
+- **The turn of the nine surface-mount parts.** The assembler's idea of "not turned" differs from KiCad's for some
+  packages. The placement file adds the usual correction (180° for the small three- to six-leg packages, 270° for
+  the eight-leg one). The check is the assembler's own placement picture at order time: pin 1 of U1, U2, Q4 and
+  the six small transistors.
+- **The 22 µF ceramic capacitor's body** against its footprint (7.0 × 3.5 mm) is not checked.
+- The four TO-92 parts come with straight legs; the footprint wants the middle leg bent back.
+- Prices and fees are from one day's catalog and price page.
 
 ## What gets made before any order
 

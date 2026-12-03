@@ -1,0 +1,30 @@
+{
+ "board file sha256": "835246699b99a4ceedfcbd6de91e9b8cdbee56d6cc189b4758ea184b2cd71c39",
+ "assembly side": "top only",
+ "3 ports": {
+  "parts": 95,
+  "kinds of part": 40,
+  "surface-mount parts": 9,
+  "through-hole parts": 86,
+  "solder joints": 244,
+  "through-hole joints": 207
+ },
+ "1 port": {
+  "parts": 67,
+  "kinds of part": 40,
+  "surface-mount parts": 7,
+  "through-hole parts": 60,
+  "solder joints": 178,
+  "through-hole joints": 147
+ },
+ "fitted by hand afterwards": {
+  "BT1": "the + contact: its middle leg is clipped off first",
+  "BT2": "the - contact: its middle leg is clipped off first",
+  "D5": "the charge light: which LED shows through the roof is a first-print check",
+  "W1": "wire link, only for three blinds",
+  "W2": "wire link, only for three blinds"
+ },
+ "also by hand": [
+  "bend the bead over to the cell by hand"
+ ]
+}
