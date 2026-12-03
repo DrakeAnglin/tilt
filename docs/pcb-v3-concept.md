@@ -296,6 +296,15 @@ The controller carries the reservoir for motor starts: the 470 µF on battery +.
   1.3 mA it would have used up a weak panel's whole charge. A second light for "power is there" is left out for
   the same reason: with one panel in a dim window it would take most of what the panel gives. The app shows the
   battery level and whether it is charging.
+- **The charge light shines through the box's roof.** A small tube hangs from the roof down over the light (bore
+  3.6 mm for the 3 mm light, its mouth 4.5 mm above the board and widened to lead the light in), and over the tube
+  the roof is left 0.4 mm thick: two printed layers, the first ones on the bed, since the housing is printed
+  top-down. There is no hole in the box; in white plastic the spot glows while the cell charges. The light stays an
+  ordinary 3 mm one soldered flat on the board, and goes into the tube as the board goes into the housing.
+  It is in the roof because that is where the light already stands: the rail is open at the top, and an end wall
+  would have meant moving the light and laying the copper again. **At 60 µA an old-style light will not show
+  through plastic:** fit a clear, high-brightness one (green or white, 5000 mcd or more at 20 mA). How well it shows
+  is a first-print check; if it is too dim, the 22 kΩ resistor can come down for boxes that only ever see a charger.
 - **No clock crystal.** A 32 kHz crystal needs the two ESP pins that the jack's sense line and port 3 use, and the
   SuperMini has no place for one. The time for schedules comes from the hub. A clock chip would need two pins and
   only the two spare ones are left. To look at again if a later board carries the bare ESP chip.
@@ -393,7 +402,8 @@ Numbers are from the datasheet named, read 2026-11-27. "Stock" parts are already
 | Port fuse ×3 | Bourns **MF-R110** (radial) | [mfr.pdf](https://www.bourns.com/docs/Product-Datasheets/mfr.pdf) | holds 1.1 A (0.75 A at 60 °C), 30 V; 0.27 Ω at most after a trip; 8.9 × 3.0 × 14.0 mm |
 | 6.8 Ω resistor ×3 | Vishay **PR02** 2 W, copper leads | [pr010203.pdf](https://www.vishay.com/docs/28729/pr010203.pdf) | body 3.9 × 10 mm; 2 W only with copper leads |
 | 470 µF, JST-XH header, sockets | | stock | as v2.2 |
-| Resistors, capacitors, lights | from the kits | | |
+| Resistors, capacitors | from the kits | | |
+| Charge light | a clear, high-brightness 3 mm LED, green or white (5000 mcd or more at 20 mA) | | it runs at 60 µA and shines through the box's roof: a kit's tinted LED will not show |
 
 To buy new for v3: the charger, regulator, three transistors, the input's AO4805, two TL431s and 2N3906, three more AO3401A and a 2N3904 for the cell guard, cell contacts, the two
 kinds of fuse, the 12 V zener, the 2 W resistors, DC jack, button, sensor, and a 5 V charger or a USB-to-barrel cable. The resistors and capacitors are kit parts, but for the 1 % ones (41.2 k, 69.8 k, two 30.1 k, 237 k) and the 10 and 22 µF ceramics. DigiKey's live stock was not checked. The 6.2 V zeners on hand are not used.
@@ -462,7 +472,7 @@ It is not a print file yet.
 ![the board, from above](renders/pcb-v3-fit-3port-board-top.png)
 ![end A](renders/pcb-v3-fit-3port-end-a.png)
 ![end B](renders/pcb-v3-fit-3port-end-b.png)
-![the housing from below: corner posts, the cell's cradle, solid plastic behind both contacts](renders/pcb-v3-fit-1port-housing.png)
+![the housing from below: corner posts, the cell's cradle, solid plastic behind both contacts, the charge light's tube](renders/pcb-v3-fit-1port-housing.png)
 ![the board and the cell in the housing, from below](renders/pcb-v3-fit-1port-housing-board.png)
 ![housing lifted](renders/pcb-v3-fit-3port-exploded.png)
 ![the floor tray, with the cell's lower trough](renders/pcb-v3-fit-3port-tray.png)
@@ -532,7 +542,8 @@ This run was started by an outside review of the board, which found that **the j
 its back**: the study took the jack's body to end at its rear pins, and it runs 1.23 mm past them (18.0 mm deep,
 Amphenol's drawings 87180 and C-BMJ-0082). Six capacitors touched the jacks' backs by 0.35 mm. The mock-up is now
 18.0 mm deep, port 1's parts sit 0.6 mm further back, and the end section is 0.9 mm longer (the three-port box went
-from 137.8 to 138.7 mm; the one-port box is unchanged). The pictures above are from before that change.
+from 137.8 to 138.7 mm; the one-port box is unchanged). The pictures above show the box as it is now, with the
+charge light's tube in the housing.
 
 An outside reviewer went through rev 5's model twice. The first round found a lid 0.3 mm thick under the groove, a
 contact's base hanging off the board, footprints drawn as part bodies and not as solder pads, and thin wall at
@@ -540,7 +551,7 @@ end A. All are fixed above. The second round agreed, once two parts that had dro
 
 Not proven by this study: the contacts on two legs (sample test), the ESP board's exact size, the RJ12 jack's pegs
 with 1.8 mm of overhang (its hole pattern does match Amphenol's drawing). To check on the first print:
-the housing printed top-down (the rod groove is then an arch over the bed), the tongue's fit, the corner posts'
+how the charge light shows through the roof, the housing printed top-down (the rod groove is then an arch over the bed), the tongue's fit, the corner posts'
 inserts, and how the cell goes in between the contacts from the floor side. The outside review above was of
 rev 5's study; this box has not had one yet.
 
@@ -562,13 +573,18 @@ adds the fills, the vias and the print. Pictures: [top](../hardware/pcb/controll
 - **A power line's via is a big one** (1.0 mm with a 0.5 mm hole: its barrel is about as much copper as a 0.9 mm
   track). The routing program sometimes thins a track to 0.15 mm, or uses a small via, to get a line through: such
   a routing is thrown away.
-- **Ground** has a fill on both sides, 239 vias that join the two fills into one sheet, and its own track to every
+- **Ground** has a fill on both sides, 246 vias that join the two fills into one sheet, and its own track to every
   pad with a 1 mm ribbon of fill along it. A piece of fill that joins nothing is taken out. No ground via under the
-  DC jack or the reset button.
+  DC jack or the reset button, and no copper at all on the top under the two cell contacts' metal bases.
+- **No part of ground hangs on one via.** Where ground would fall apart without some via, two more are set beside
+  it. One track (HOLD) is moved by hand to the board's edge at the notch corner, where the routing program had run
+  it beside ground's only track there and left ground 0.3 mm wide.
 - **At the saw line** the crossings are laid by hand (see decision 7).
 - **The print:** each part's name where there is room clear of every pad and of every other part's outline, the
-  ports' names, the ESP's USB end, the cut line, and the test and spare holes' names on the underside. 25 names
-  have no room (most of the standing resistors by the ESP and on the end section): the
+  ports' names, the ESP's USB end, a − by the cell lead's plug (J5) at its ground pin, the cut line, and the test
+  and spare holes' names on the underside. All of it is 0.8 mm high or more with 0.15 mm lines, which the cheapest
+  board services still print cleanly. 38 names have no room at that size (most of the standing resistors, the
+  small transistors and three chips): the
   [placement map](../hardware/pcb/controller-v3/placement.svg) shows every part with its name.
 - **The DC jack's three holes are round, 1.3 mm.** The maker draws slots 1.5 × 1.0 mm for its 1.0 × 0.4 mm tabs.
   Round holes take the tabs as well and every board house drills them without a question.
@@ -591,6 +607,12 @@ adds the fills, the vias and the print. Pictures: [top](../hardware/pcb/controll
   ground's fill crosses, in its strips; no via within 1 mm.
 - **Both jacks' hole patterns against their makers' drawings** (Same Sky PJ-007, Amphenol 87180): terminal places,
   which side the DC jack's third terminal is on, the RJ12's pin order and pegs. They match.
+- **Each ground via taken out in turn** (all 246): ground stays whole every time. A power line's via is checked
+  the same way and those that stand alone are listed below.
+- **Under the contacts' bases:** no fill, no via and no track on the top (in the tests, since a rebuilt board
+  once lost its keep-outs there).
+- **The order files are this board's:** they carry the board file's checksum, and a test fails if the board has
+  changed since they were made.
 
 **An outside reviewer went through the board twice**, measuring it from the file. Round one, on the first copper:
 no part names on the board, ground fill in 66 pieces with 17 joined to nothing, power lines hanging on single small
@@ -608,29 +630,84 @@ above (the TO-92s now have their middle leg bent back: 0.5 mm between pads). Rou
 | Ground, ports 2 and 3 back to the cell | 46 mΩ | 37 mΩ |
 | Loop, cell to regulator and back | 150 mΩ | 67 mΩ |
 
-Three motors stalled at once now lose 0.07 V in the cell's line (0.18 V before). The reviewer's figures are from
-the copper before the last changes (the parts behind the jacks moved 0.6 mm and the copper was laid again), so
-they are a guide, not a measurement of the file as it is.
+Three motors stalled at once now lose 0.07 V in the cell's line (0.18 V before). The reviewer's figures in this
+table are from the copper before round two's last changes; round three measured the final copper (below).
+
+**Round three, on the finished copper, said: do not order.** Ground for the far half of the board (ports 2 and 3,
+the regulator, the 470 µF) reached the cell through two small vias one after the other: take either out and
+ground was in two pieces. The check "ground whole on its fills alone" had passed, because it never asked what
+the fills hung on. The reviewer also found the print too small for the cheapest services (0.7 mm with 0.11 mm
+lines), no + or − at the cell lead's plug, contact holes with no margin (1.3 mm, now 1.4), and 11 tracks of no
+length. Keeping one strip of the back copper for ground alone was tried first and did not route (16 runs, each
+left 2 to 6 connections open). So the tracks stayed, vias were added, and one track was moved. The reviewer
+measured the board twice more. The first of those found that remaking the board had lost the keep-outs under the
+contacts' bases (ground and four ground vias lay under the + contact's base) and that ground was still 0.3 mm
+wide at the notch corner; both are fixed and tested. **The last answer: no must-fix items, order it.** Measured
+on that file (copper only, 1 oz):
+
+| Path | Round three's start | Final |
+|---|---|---|
+| Cell + to its fuse | 12 mΩ | 12 mΩ |
+| Fuse to the cell guard | 11 | 11 |
+| Guard to the regulator | 15 | 15 |
+| Guard to port 1's fuse | 30 | 29 |
+| Guard to ports 2 and 3's fuses | 26 and 28 | 25 and 27 |
+| Ground, port 1 back to the cell | 12 | 12 |
+| Ground, ports 2 and 3 back to the cell | 52 and 53 | 46 and 47 |
+| Ground, regulator back to the cell | 63 | 57 |
+
+The power-line rows of the final column are from the look before the last (the tracks did not change after it);
+the ground rows are from the last. A stalled motor on port 2 or 3 loses 0.10 V in the ground (0.20 V with both
+stalled) and about 0.23 V round the whole loop. After the reviewer's last look only the underside's hole names
+were set again (three printed over pads); tracks, vias and fills are the same, compared item by item.
 
 **Known, and left as it is**
 
-- **Eleven of the twelve power-line vias stand alone** (one on the cell's line): there was room for a second via
-  beside only one. Each is the big kind, and the board house tests every board for open lines.
-- **The charger chip has little copper to shed heat into:** a 5 mm square of ground on both sides at its ground
-  pin, joined by one via. At 5 V into an empty cell it will throttle itself and charge slower than 540 mA. It does
-  no harm; it is in the bench tests.
-- **Ground is thin across the middle of the board** (about 3 mm of copper in strips, between the ESP and the cell
-  guard). Ports 2 and 3's motors return through it: 37 mΩ, 0.08 V at 2.2 A.
-- KiCad warns of print over a pad in three places (U3's outline; the fab leaves it off there), of part outlines
-  that cross each other in the print, and of three copper slivers.
+- **Six power-line vias stand alone:** the cell's (13.8, 94.4), two on the charger's output to the cell
+  (15.9, 45.4 and 19.4, 48.3), the jack's (24.0, 20.8) and two on the charger's input (20.9, 9.7 and 10.1, 51.0).
+  The line's own copper has no room for a second via on both sides there. Each is the big kind (1.0 / 0.5 mm, as
+  much copper as a 1 mm track), and the board house tests every board for open lines. Six others now have a
+  second via beside them.
+- **Ground is thin across the middle of the board.** Past the ESP it is whole down to 0.3 mm of copper but not
+  down to 0.4: the thinnest stretch is a track about 0.3 to 0.4 mm wide for 5 mm, carrying at most two thirds of
+  ports 2 and 3's current, and warming under 10 °C with both stalled. Ground from ports 2 and 3 back to the cell
+  is 46 mΩ.
+- **The charger chip has little copper to shed heat into:** about 8 mm² of ground on top and 24 mm² on the back at
+  its ground pin, joined by one via. At 5 V into an empty cell it will throttle itself and charge slower than
+  540 mA. It does no harm; it is in the bench tests.
+- **The 3.3 V output capacitor is 38 mΩ of copper from the regulator,** though 8 mm away. The regulator needs
+  1 µF within reach and has 22 µF; left.
+- **Only a − at the cell lead's plug,** 4 mm from its pin: there was no room for a + by the other pin.
+- KiCad's warnings: print over print in 54 places and over 3 pads (the fab leaves it off there), the DC jack's
+  outline at the board's edge, 3 copper slivers.
+- Each time the board is finished, KiCad fills the power lines a little differently where two of them meet, so a
+  second via may come or go. The file in the repo is the one that was reviewed; finishing it again makes a board
+  that passes the same checks but is not the same to the last via.
 
-Not done yet: a third review round on the board as it is now, and the order files.
+## The order files
+
+`hardware/pcb/controller-v3/controller-v3-gerbers.zip` is what a board house needs (the same files lie unpacked in
+`gerbers/`): both coppers, both solder masks, both prints, the outline, and the drill files, plated and unplated
+holes apart. `order.json` beside it has what the order form asks for:
+
+| | |
+|---|---|
+| Size | 47.0 × 134.9 mm, 2 layers, 1.6 mm, 1 oz copper |
+| Smallest track and gap | 0.2 mm and 0.2 mm |
+| Smallest hole | 0.3 mm (87 of them); 574 plated holes in all, 12 not plated |
+| Vias | covered by solder mask |
+| Anything special | none: no slots, no cut-outs beyond the outline, no gold, no impedance |
+
+They are made by `board_v3.py --order`, which refuses if the board has any fault. The reviewer's own export from
+the same file had the same holes, size by size. **Nothing is ordered yet,** and these are for the hand-soldered
+board; the files for a factory-built one (parts list and placement for the assembler) are not made.
 
 ## What gets made before any order
 
 1. Schematic and KiCad board, generated like v2 (`hardware/pcb`), DRC and ERC clean, with a 3D model of the board
    and its parts, to the outline of the fit study.
 2. The fit study run again with that 3D model in place of the mock-up, in both lengths (done), and the print files.
+   The board's order files are made (see [The order files](#the-order-files)).
 3. Pictures of the board and of the board in the box.
 4. A printed box and a printed dummy board, tried in a real headrail.
 5. An outside review of the schematic, the board and the fit, as was done for this design (three rounds, by a

@@ -232,6 +232,25 @@ class ControllerV3Fit(unittest.TestCase):
             self.assertGreater(f['jack_top_to_opening'], 0.2)
             self.assertAlmostEqual(f['jack_sill_to_seam'], 0.15)           # floor tray and housing meet at the jacks' sills
 
+    def test_the_charge_light_shines_through_the_roof(self):
+        for ports in (1, 3):
+            c = V3.params(ports)
+            f = V3.facts(c)['light']
+            self.assertAlmostEqual(f['skin'], 0.4)                 # two printed layers left over the bore: no hole outside
+            self.assertGreaterEqual(f['dome_inside_tube'], 1.5)    # the light's dome stands inside the tube
+            self.assertGreaterEqual(f['gap_round_dome'], 0.25)     # a light soldered a little off still goes in
+            self.assertTrue(f['flat_roof'])                        # clear of the rod groove's channel and the corner fill
+            bx, by, r, low = V3.light_tube(c)
+            self.assertEqual((round(bx, 2), round(by, 2)), (11.9, 66.5))    # D5's center on the real board
+            self.assertEqual(V3.layout_problems(c), [])
+            # a part taller than the tube's mouth, moved under the tube's wall, is found
+            real = V3.comps
+            try:
+                V3.comps = lambda cc=None: real(cc) + [('R test', bx + r - 0.5, bx + r + 2.6, by - 1.5, by + 1.5, 9.5, 'stand')]
+                self.assertTrue(any('tube' in p for p in V3.layout_problems(c)))
+            finally:
+                V3.comps = real
+
     def test_fronts_are_flush(self):
         f = V3.facts(V3.params(3))['fronts_behind_wall_face']
         for k in ('RJ12', 'DC jack'):                                      # flush: a hair inside the face, never proud
@@ -606,11 +625,40 @@ class ControllerV3Copper(unittest.TestCase):
         # and both sides carry ground across: the port 2 and 3 motors' way back
         self.assertGreater(sum(x1 - x0 for net, ly, x0, x1 in fill), 12.0)
 
+    def test_no_copper_under_the_cell_contacts_bases(self):
+        # each contact's metal base lies flat on the board's top; the + one is the cell's + ahead of the fuse. The
+        # third outside review found ground fill and four ground vias under it after a board was made again
+        K, c = self.K, V3.params(3)
+        fills = K.fills()
+        for ref in ('BT1', 'BT2'):
+            legs = [q for q in self.c['pads'] if q['ref'] == ref]
+            self.assertEqual(len(legs), 2)
+            xm, ym = sum(q['x'] for q in legs) / 2, sum(q['y'] for q in legs) / 2
+            away = 1 if ref == 'BT1' else -1                       # the base lies on the side away from the cell
+            y0, y1 = sorted((ym - away * c['ct_leg_back'], ym + away * (c['ct_base'] - c['ct_leg_back'])))
+            rect = (xm - c['ct_w'] / 2, y0, xm + c['ct_w'] / 2, y1)
+            found = [q for q in K.under(self.c, fills, rect) if not (q[0] == 'fill' and q[1] == legs[0]['net'] and
+                     min(math.hypot(q[2] - g['x'], q[3] - g['y']) for g in legs) < 2.0)]      # the legs' own pads may have their net's fill at them
+            self.assertEqual(found, [], ref)
+        # the check finds a via, a track and fill
+        sq = [('GND', 'F.Cu', [(0, 0), (10, 0), (10, 10), (0, 10)])]
+        self.assertEqual(K.under(dict(vias=[dict(net='GND', x=5, y=5, r=0.4)], tracks=[]), [], (4, 4, 6, 6)), [('via', 'GND', 5, 5)])
+        self.assertEqual(K.under(dict(vias=[], tracks=[dict(net='A', layer='F.Cu', x0=0, y0=5, x1=9, y1=5, w=0.2)]), [], (4, 4, 6, 6)), [('track', 'A', 0, 5)])
+        self.assertEqual(K.under(dict(vias=[], tracks=[dict(net='A', layer='B.Cu', x0=0, y0=5, x1=9, y1=5, w=0.2)]), [], (4, 4, 6, 6)), [])
+        self.assertEqual(len(K.under(dict(vias=[], tracks=[]), sq, (4, 4, 6, 6), step=0.5)), 9)
+        self.assertEqual(K.under(dict(vias=[], tracks=[]), sq, (14, 4, 16, 6)), [])
+
     def test_a_power_lines_via_is_a_big_one(self):
         self.assertEqual(self.K.small_vias(self.c), [])
         via = dict(net='VBAT', x=0, y=0, r=0.3)
         self.assertEqual(self.K.small_vias(dict(vias=[via, dict(via, net='GND'), dict(via, net='P1_ADC')])), ['VBAT'])
         self.assertEqual(self.K.small_vias(dict(vias=[dict(via, r=0.5)])), [])
+        # a second via beside a full-size one may be the 0.8 mm kind; alone, or smaller, or far off, it may not
+        big = dict(via, r=0.5)
+        self.assertEqual(self.K.small_vias(dict(vias=[big, dict(via, x=1.5, r=0.4)])), [])
+        self.assertEqual(self.K.small_vias(dict(vias=[big, dict(via, x=1.5, r=0.3)])), ['VBAT'])
+        self.assertEqual(self.K.small_vias(dict(vias=[big, dict(via, x=5.0, r=0.4)])), ['VBAT'])
+        self.assertEqual(self.K.small_vias(dict(vias=[dict(big, net='CELL+'), dict(via, x=1.5, r=0.4)])), ['VBAT'])
 
     def test_power_lines_are_widened_with_fill(self):
         # every power line has fill of its own on top of its track, and no fill lies loose with a net it has no pad of
@@ -678,6 +726,30 @@ class ControllerV3Copper(unittest.TestCase):
         self.assertEqual(K.groups(board, 100.3)['B'], [['R9-1']])                              # net B just loses its far pad
         self.assertEqual(K.thin(dict(tracks=[track(0, 0, 1, 0, net='VBAT', w=0.5), track(0, 0, 1, 0, w=0.15)])), ['A', 'VBAT'])
         self.assertEqual(K.thin(dict(tracks=[track(0, 0, 1, 0, net='VBAT', w=0.6), track(0, 0, 1, 0)])), [])
+
+    def test_the_order_files_are_this_boards(self):
+        import hashlib, json, zipfile
+        d = os.path.join(_HERE, '..', '..', 'pcb', 'controller-v3')
+        rec = json.load(open(os.path.join(d, 'order.json')))
+        # made from the board file as it is now: a board changed after its Gerbers were made fails here
+        self.assertEqual(rec['board file sha256'], hashlib.sha256(open(os.path.join(d, 'controller-v3.kicad_pcb'), 'rb').read()).hexdigest())
+        need = ['controller-v3-' + n for n in ('F_Cu.gtl', 'B_Cu.gbl', 'F_Mask.gts', 'B_Mask.gbs', 'F_Silkscreen.gto',
+                                                'B_Silkscreen.gbo', 'Edge_Cuts.gm1', 'PTH.drl', 'NPTH.drl')]
+        with zipfile.ZipFile(os.path.join(d, 'controller-v3-gerbers.zip')) as z:
+            names = z.namelist()
+            for n in need:
+                self.assertIn(n, names)
+                self.assertEqual(z.read(n), open(os.path.join(d, 'gerbers', n), 'rb').read(), n)
+            drl = z.read('controller-v3-PTH.drl').decode()
+        self.assertEqual(rec['size mm'], [47.0, 134.9])
+        # every via in the board file is a hole in the plated drill file
+        board = self.K.read(os.path.join(d, 'controller-v3.kicad_pcb'))
+        hits = sum(1 for ln in drl.splitlines() if ln.startswith('X'))
+        plated = sum(n for k, n in rec['holes'].items() if not k.endswith('not plated'))
+        self.assertEqual(hits, plated)
+        self.assertGreater(plated, len(board['vias']))
+        self.assertGreaterEqual(rec['smallest hole mm'], 0.3)
+        self.assertGreaterEqual(rec['smallest track mm'], 0.2)
 
     def test_reading_a_board_file(self):
         import tempfile

@@ -14,8 +14,8 @@
     "min_copper_edge_clearance": 0.5,
     "min_hole_to_hole": 0.5,
     "min_hole_clearance": 0.25,
-    "min_text_height": 0.6,
-    "min_text_thickness": 0.08
+    "min_text_height": 0.8,
+    "min_text_thickness": 0.15
    },
    "rule_severities": {
     "courtyards_overlap": "ignore",

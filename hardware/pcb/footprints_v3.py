@@ -55,12 +55,13 @@ FOOTPRINTS = {
         [_line('F.SilkS', -2.6, 0.1, -2.6, 5.0), _line('F.SilkS', 2.6, 0.1, 2.6, 5.0)]),
 }
 # Keystone 590 (leaf, -) and 596 (button, +), catalog M65 p. 11 and p. 35: the plate stands on the "L" line; the base
-# is 6.3 deep behind it and 9.1 wide; two legs 3.0 behind the line, 8.9 apart, in dia 1.3 holes. The third leg, on
+# is 6.3 deep behind it and 9.1 wide; two legs 3.0 behind the line, 8.9 apart, in dia 1.4 holes (the catalog's 1.3 and
+# 0.1 for the board house's plating). The third leg, on
 # the line itself, is clipped off: the board is cut away there for the cell. Origin: on the line, at the cell's axis.
 for _name, _what, _mark in (('Keystone_590_TwoLegs', 'leaf spring contact (cell -)', '-'), ('Keystone_596_TwoLegs', 'button contact (cell +)', '+')):
     FOOTPRINTS[_name] = footprint(
         _name, 'Keystone %s %s, middle leg clipped; origin on the plate, base behind it' % (_name[9:12], _what),
-        (-4.55, -6.3, 4.55, 0), [('1', -4.45, -3.0, (2.4, 2.4), 1.3), ('1', 4.45, -3.0, (2.4, 2.4), 1.3)],
+        (-4.55, -6.3, 4.55, 0), [('1', -4.45, -3.0, (2.4, 2.4), 1.4), ('1', 4.45, -3.0, (2.4, 2.4), 1.4)],
         [_line('F.SilkS', -4.55, -0.2, 4.55, -0.2, 0.2),
          '  (fp_text user "%s" (at 0 -3.0 0) (layer "F.SilkS") (effects (font (size 1.6 1.6) (thickness 0.25))))' % _mark])
 
