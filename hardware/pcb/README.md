@@ -136,6 +136,8 @@ $PY hardware/pcb/board_v3.py --check    # the saved board: DRC, the copper check
 $PY hardware/pcb/board_v3.py --pictures # both sides in 3D and the placement map
 $PY hardware/pcb/board_v3.py --step     # the board's 3D model, for the fit study (tools/fusion_controller_v3.py)
 $PY hardware/pcb/board_v3.py --order    # the check, then Gerbers, drill files, their zip and order.json
+python3 hardware/pcb/factory_v3.py      # the assembler's parts list and placement file (controller-v3/factory/); no KiCad needed
+python3 hardware/pcb/factory_v3.py --stock 5   # ask the assembler's catalog what it has today, for 5 boards
 python3 hardware/pcb/copper_v3.py
 ```
 
@@ -146,4 +148,6 @@ through the board three times and measured the last changes twice more; what was
 [controller-v3/controller-v3-gerbers.zip](controller-v3/controller-v3-gerbers.zip), with
 [order.json](controller-v3/order.json) for the order form; a test fails if the board has changed since they were
 made. Finishing the board again changes it a little (KiCad's fills are not the same twice): make the order files
-again after any finish, and have the copper looked at again.
+again after any finish, and have the copper looked at again. For a factory-built board, the assembler's parts
+list and placement file are in [controller-v3/factory/](controller-v3/factory/); what they leave to do by hand and
+what is not proven is in [the concept](../../docs/pcb-v3-concept.md#the-factory-files).

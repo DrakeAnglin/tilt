@@ -775,5 +775,161 @@ class ControllerV3Copper(unittest.TestCase):
                 self.K.read(path)
 
 
+class ControllerV3Factory(unittest.TestCase):
+    """The assembler's files (hardware/pcb/factory_v3.py)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import sys
+        sys.path.insert(0, os.path.join(_HERE, '..', '..', 'pcb'))
+        import copper_v3
+        import factory_v3
+        cls.F, cls.K = factory_v3, copper_v3
+        cls.P = factory_v3.footprints()
+
+    @staticmethod
+    def text(path, mode='r'):
+        with open(path, mode) as f:
+            return f.read()
+
+    def test_the_files_in_the_repo_are_this_boards(self):
+        import hashlib, json
+        made = self.F.files(self.P)
+        self.assertEqual(sorted(made), ['bom-1-port.csv', 'bom-3-ports.csv', 'cpl-1-port.csv', 'cpl-3-ports.csv', 'factory.json'])
+        for name, text in made.items():
+            self.assertEqual(self.text(os.path.join(self.F.OUT, name)), text, name)
+        rec = json.loads(made['factory.json'])
+        self.assertEqual(rec['board file sha256'], hashlib.sha256(self.text(self.F.PCB, 'rb')).hexdigest())
+        # the same board the Gerbers were made from
+        order = json.loads(self.text(os.path.join(self.F.OUT, '..', 'order.json')))
+        self.assertEqual(rec['board file sha256'], order['board file sha256'])
+        self.assertEqual(rec['3 ports']['surface-mount parts'], 9)
+        self.assertEqual(rec['1 port']['surface-mount parts'], 7)                 # two sensor switches are on the end section
+        self.assertEqual(rec['3 ports']['solder joints'] - rec['3 ports']['through-hole joints'], 6 * 3 + 8 + 5 + 6)
+
+    def test_every_part_is_fitted_by_the_assembler_by_hand_or_is_a_hole(self):
+        F = self.F
+        fitted = [p['ref'] for p in F.fitted(3, self.P)]
+        holes = [p['ref'] for p in NET.PARTS if p['ref'].startswith(F.NOT_PARTS)]
+        self.assertEqual(sorted(fitted + list(F.BY_HAND) + holes), sorted(p['ref'] for p in NET.PARTS))
+        self.assertEqual(sorted(holes), ['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'J10', 'J9'])
+        for ref in F.BY_HAND:
+            self.assertIn(ref, NET.BY_REF)
+        # the parts list: each fitted part once, in a row whose footprint is its own
+        for ports in (3, 1):
+            rows = F.bom_rows(ports, self.P)
+            named = [r for row in rows for r in row[1].split(',')]
+            self.assertEqual(sorted(named), sorted(p['ref'] for p in F.fitted(ports, self.P)))
+            for what, refs, fp, code in rows:
+                self.assertRegex(code, r'^C\d+$')
+                self.assertTrue(what)
+                for r in refs.split(','):
+                    self.assertEqual(self.P[r]['fp'], fp)
+            self.assertEqual(len({r[3] for r in rows}), len(rows))                # one row for a catalog number
+
+    def test_one_port_leaves_the_end_section_empty(self):
+        F, saw = self.F, NET.C['main_len']
+        one, three = [p['ref'] for p in F.fitted(1, self.P)], [p['ref'] for p in F.fitted(3, self.P)]
+        gone = sorted(set(three) - set(one))
+        self.assertTrue(all(self.P[r]['y'] > saw for r in gone))
+        self.assertTrue(all(self.P[r]['y'] < saw for r in one))
+        self.assertEqual(len(gone), 2 * 14)                                       # ports 2 and 3, 14 parts each
+        for n in (2, 3):
+            for ref in NET.PORT[n].values():
+                self.assertIn(ref, gone)
+        for ref in NET.PORT[1].values():
+            self.assertIn(ref, one)
+
+    def test_the_placement_file_puts_each_part_on_its_pads(self):
+        F = self.F
+        board = self.K.read(F.PCB)
+        rows = {r[0]: r for r in F.cpl_rows(3, self.P)}
+        self.assertEqual(F.CPL_HEAD, ['Designator', 'Mid X', 'Mid Y', 'Layer', 'Rotation'])
+        poly = NET.outline_polygon()
+        xs, ys = [q[0] for q in poly], [q[1] for q in poly]
+        for ref, (_, x, y, layer, rot) in rows.items():
+            self.assertTrue(x.endswith('mm') and y.endswith('mm'))
+            x, y = float(x[:-2]), -float(y[:-2])                                  # the Gerbers' y runs up the page
+            self.assertEqual(layer, 'Top')
+            self.assertTrue(min(xs) < x < max(xs) and min(ys) < y < max(ys), ref)
+            pads = [q for q in board['pads'] if q['ref'] == ref]
+            if len(pads) == 2 and self.P[ref]['joints'] == 2:                                                    # a two-legged part: midway between its legs
+                self.assertAlmostEqual(x, sum(q['x'] for q in pads) / 2, places=3)
+                self.assertAlmostEqual(y, sum(q['y'] for q in pads) / 2, places=3)
+            self.assertTrue(0 <= float(rot) < 360)
+        # a surface-mount part's middle is its footprint's own origin
+        for ref in ('U1', 'U2', 'Q1', 'Q4'):
+            self.assertAlmostEqual(float(rows[ref][1][:-2]), board['places'][ref][0], places=3)
+            self.assertAlmostEqual(-float(rows[ref][2][:-2]), board['places'][ref][1], places=3)
+        # the assembler's turn is added to KiCad's angle for the surface-mount packages only
+        self.assertEqual(float(rows['Q4'][4]), (self.P['Q4']['rot'] + 270) % 360)
+        self.assertEqual(float(rows['U1'][4]), (self.P['U1']['rot'] + 180) % 360)
+        self.assertEqual(float(rows['R1'][4]), self.P['R1']['rot'] % 360)
+
+    def test_reading_footprints(self):
+        import tempfile
+        text = ('(kicad_pcb (footprint "Lib:R_V" (layer "F.Cu") (at 10 20 90) (property "Reference" "R1")'
+                ' (pad "1" thru_hole circle (at 0 0 90) (size 1.6 1.8)) (pad "2" thru_hole circle (at 2.54 0 90) (size 1 1))'
+                ' (pad "" np_thru_hole circle (at 9 9) (size 2 2)))'
+                ' (footprint "SOT-23" (layer "B.Cu") (at 5 6) (property "Reference" "Q1")'
+                ' (pad "1" smd rect (at -1 -0.95) (size 1 1)) (pad "2" smd rect (at -1 0.95) (size 1 1)) (pad "3" smd rect (at 1 0) (size 1 1)))'
+                ' (footprint "MountingHole:M3" (layer "F.Cu") (at 3 3) (property "Reference" "H1") (pad "" np_thru_hole circle (at 0 0) (size 3 3))))')
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'b.kicad_pcb')
+            with open(path, 'w') as f:
+                f.write(text)
+            p = self.F.footprints(path)
+        self.assertEqual(p['R1'], dict(fp='R_V', rot=90.0, layer='F.Cu', joints=2, smd=False, x=10.0, y=p['R1']['y']))
+        self.assertAlmostEqual(p['R1']['y'], 20 - 1.27)                           # turned a quarter: the second leg is up the screen
+        self.assertEqual(p['Q1'], dict(fp='SOT-23', rot=0.0, layer='B.Cu', joints=3, smd=True, x=5.0, y=6.0))
+        self.assertEqual(p['H1'], dict(fp='M3', rot=0.0, layer='F.Cu', joints=0, smd=False, x=3.0, y=3.0))
+
+    def test_the_catalog(self):
+        F = self.F
+        self.assertEqual(F.catalog('1.0k'), F.catalog('1k'))
+        self.assertEqual(F.catalog('RJ12 port 2 (Amphenol 87180-066LF)')[1], 'C599113')
+        self.assertEqual(F.catalog('ESP32-C6 SuperMini socket (TX row)')[1], 'C2897373')
+        with self.assertRaises(KeyError):
+            F.catalog('a part nobody listed')
+        codes = [c for _, c, _, _ in F.CATALOG.values()]
+        self.assertEqual(len(codes), len(set(codes)))
+        for what, code, alt, note in F.CATALOG.values():
+            self.assertRegex(code, r'^C\d+$')
+            self.assertRegex(alt, r'^(C\d+)?$')
+            self.assertNotEqual(code, alt)
+            if alt:
+                self.assertIn('stand-in', note)
+        self.assertEqual(F.as_csv(['a', 'b'], [['1,2', 'x']]), 'a,b\n"1,2",x\n')
+
+    def test_the_stock_check(self):
+        F = self.F
+        asked = []
+
+        def fetch(code):
+            asked.append(code)
+            return {'C15127': (3, 0.1), 'C2154032': None, 'C1741681': (0, 0.5), 'C479352': (600, 0.05)}.get(code, (10 ** 6, 0.01))
+        rows, cost = F.stock(5, 3, fetch, self.P)
+        by = {r[0]: r for r in rows}
+        self.assertEqual(len(rows), len(F.bom_rows(3, self.P)))
+        self.assertEqual(by['C15127'][2:], (30, 3, 0.1, '', None))                # six a board, five boards; no stand-in
+        self.assertEqual(by['C2154032'][2:], (5, None, 0.0, '', None))            # a number the catalog does not know
+        self.assertEqual(by['C1741681'][2:], (15, 0, 0.5, 'C479352', 600))        # short: its stand-in is asked too
+        self.assertNotIn('C2798198', asked)                                       # in stock: the stand-in is not asked
+        self.assertAlmostEqual(cost, round(sum(r[4] * r[2] / 5 for r in rows), 2))
+        lines = F.stock_report(rows, cost, 5)
+        self.assertEqual(len(lines), 4)
+        self.assertTrue(any('need 30, has 3' in ln for ln in lines))
+        self.assertTrue(any('no such number' in ln for ln in lines))
+        self.assertTrue(any('stand-in C479352 has 600' in ln for ln in lines))
+        self.assertIn('%d of %d kinds are in stock for 5 boards' % (len(rows) - 3, len(rows)), lines[-1])
+
+    def test_writing(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            names = self.F.write(os.path.join(d, 'factory'))
+            self.assertEqual(names, sorted(os.listdir(os.path.join(d, 'factory'))))
+            self.assertEqual(self.text(os.path.join(d, 'factory', 'cpl-1-port.csv')), self.F.files(self.P)['cpl-1-port.csv'])
+
+
 if __name__ == '__main__':
     unittest.main()
