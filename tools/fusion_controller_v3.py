@@ -10,7 +10,8 @@ import math
 import os
 
 PORTS = 3
-SHOTS = True
+SHOTS = False
+REAL = True       # also bring in the KiCad board's own 3D model (kicad-cli makes it) and check its real shapes
 
 # REPO, app, ui, adsk and load_script are set by fusion.py exec
 KIT = load_script(os.path.join(REPO, 'hardware/mechanical/fusion/fusion_kit.py'))
@@ -269,6 +270,167 @@ def path_check():
 path = path_check()
 layout = M.layout_problems(C)
 
+# ------------------------------------------------------------------ the real board
+# The KiCad board's own 3D model (the board with its holes, and KiCad's model of every part that has one), put where
+# the mock-up stands. The mock-up takes each part at the size of its solder pads; this takes its real shape. Checked:
+# the board's outline against the mock-up's, the screws through its holes, every real part against the housing, the
+# floor tray, the screws, the cell and the parts KiCad has no model for, real parts against each other (KiCad's own
+# courtyard rules are off for this board), nothing outside the box, nothing across the saw line. Pin headers are
+# left out: the test and spare holes are empty.
+PCB = os.path.join(REPO, 'hardware/pcb/controller-v3/controller-v3.kicad_pcb')
+NO_MODEL = ('RJ12', 'DC jack', 'ESP32-C6 board', '18650 cell', 'Cell contact', 'F cell fuse', 'P1 fuse', 'P2 fuse', 'P3 fuse')
+SKIP_REAL = ('PinHeader',)
+real, real_occ = {}, None
+
+
+def real_board():
+    import tempfile
+    out = {'problems': [], 'notes': []}
+    # made outside Fusion (kicad-cli started from inside Fusion never returns): board_v3.py --step
+    step = os.path.join(tempfile.gettempdir(), 'tilt-controller-v3.step')
+    if not os.path.exists(step) or os.path.getmtime(step) < os.path.getmtime(PCB):
+        out['problems'].append('the board\'s 3D model is missing or older than the board: run board_v3.py --step with KiCad\'s Python first')
+        return out, None
+    out['parts with no 3D model in KiCad (the mock-up stands in)'] = open(step + '.txt').read().split()
+    K3 = load_script(os.path.join(REPO, 'hardware/pcb/copper_v3.py'))
+    pads = [(q['ref'], q['x'], q['y']) for q in K3.read(PCB)['pads']]
+    before = root.occurrences.count
+    app.importManager.importToTarget(app.importManager.createSTEPImportOptions(step), root)
+    top = root.occurrences.item(before)
+    # KiCad's model: x across the board, y = minus the board's length, z up from the board's underside, in mm
+    T = adsk.core.Matrix3D.create()
+    T.setWithArray([0, -1, 0, C['pcb_x'] / 10, 1, 0, 0, C['pcb_y'] / 10, 0, 0, 1, C['zb'] / 10, 0, 0, 0, 1])
+    saw = C['pcb_x'] + C['main_len']
+    keep = bx(-50, saw, -200, 200, -50, 100)
+    items, board, crossing = [], None, []
+    subs = top.childOccurrences
+    for i in range(subs.count):
+        o = subs.item(i)
+        bodies = []
+        leaves = [o] + [o.childOccurrences.item(k) for k in range(o.childOccurrences.count)]
+        for lf in leaves:
+            for k in range(lf.bRepBodies.count):
+                src = lf.bRepBodies.item(k)
+                b = tbm.copy(src)
+                if abs(b.boundingBox.minPoint.x - src.boundingBox.minPoint.x) > 1e-4 or abs(b.boundingBox.minPoint.y - src.boundingBox.minPoint.y) > 1e-4:
+                    tbm.transform(b, lf.transform2)          # the copy came back in the part's own frame
+                bodies.append(b)
+        if not bodies:
+            continue
+        body = uni(*bodies) if len(bodies) > 1 else bodies[0]
+        q = body.boundingBox
+        kx, ky = (q.minPoint.x + q.maxPoint.x) * 5, -(q.minPoint.y + q.maxPoint.y) * 5
+        tbm.transform(body, T)
+        model = o.component.name.split(' (')[0]
+        if model.endswith('_PCB'):
+            name = 'Real board'
+        else:
+            ref = min(pads, key=lambda q: (q[1] - kx) ** 2 + (q[2] - ky) ** 2)[0]          # the part whose pad is nearest its middle
+            name = 'Real %s (%s)' % (ref, model)
+        if PORTS == 1:
+            q = body.boundingBox
+            if q.minPoint.x * 10 >= saw - 0.01:
+                continue                                      # on the end section: sawn off
+            if q.maxPoint.x * 10 > saw + 0.01 and name != 'Real board':
+                crossing.append(name)
+            tbm.booleanOperation(body, tbm.copy(keep), B.IntersectionBooleanType)
+        if name == 'Real board':
+            board = body
+        elif not model.startswith(SKIP_REAL):
+            items.append((name, body))
+    if board is None:
+        out['problems'].append('no board in the 3D model')
+        return out, top
+    # also on a three-port board no part may stand across the saw line: a one-blind build saws there
+    for nm, b in items:
+        q = b.boundingBox
+        if PORTS == 3 and q.minPoint.x * 10 < saw - 0.01 and q.maxPoint.x * 10 > saw + 0.01:
+            crossing.append(nm)
+    mock = groups['Board'][0][1]
+    over = tbm.copy(board)
+    tbm.booleanOperation(over, tbm.copy(mock), B.DifferenceBooleanType)
+    for hx, hy in (M.K(*h, c=C) for h in M.board_holes(C)):        # the screw holes are compared by the screws, below:
+        if over.faces.count:                                       # the board's are 3.2 mm, the mock-up's wider
+            tbm.booleanOperation(over, cyl((hx, hy, C['zb'] - 1), (hx, hy, C['zt'] + 1), 1.9), B.DifferenceBooleanType)
+    over_v = over.volume * 1000 if over.faces.count else 0.0
+    qb, qm = board.boundingBox, mock.boundingBox
+    size = [round(v * 10, 2) for v in (qb.maxPoint.x - qb.minPoint.x, qb.maxPoint.y - qb.minPoint.y, qb.maxPoint.z - qb.minPoint.z)]
+    off = max(abs(a - b) * 10 for a, b in ((qb.minPoint.x, qm.minPoint.x), (qb.maxPoint.x, qm.maxPoint.x), (qb.minPoint.y, qm.minPoint.y), (qb.maxPoint.y, qm.maxPoint.y)))
+    out['real board (mm)'] = size
+    out['real board outside the mock-up board (mm3)'] = round(over_v, 3)
+    out['real board edges against the mock-up (mm, worst)'] = round(off, 3)
+    if over_v > 0.05 or off > 0.05:
+        q = over.boundingBox
+        out['problems'].append('the real board is not the mock-up board: %.2f mm3 outside it (X %.1f-%.1f Y %.1f-%.1f), edges off by %.2f mm' % (
+            over_v, q.minPoint.x * 10, q.maxPoint.x * 10, q.minPoint.y * 10, q.maxPoint.y * 10, off))
+
+    def where(cc):
+        q = cc.boundingBox
+        return '%.2f mm3 at X %.1f-%.1f Y %.1f-%.1f Z %.1f-%.1f' % (cc.volume * 1000, q.minPoint.x * 10, q.maxPoint.x * 10, q.minPoint.y * 10,
+                                                                   q.maxPoint.y * 10, q.minPoint.z * 10, q.maxPoint.z * 10)
+
+    hit = []
+    for g, nm, b in own:
+        if g == 'Screws':
+            cc = vol(b, board)
+            if cc:
+                hit.append('%s / Real board: %s' % (nm, where(cc)))
+    against = [(nm, b) for g, nm, b in own if g in ('Tray', 'Lid', 'Screws') or (g == 'Parts' and nm.startswith(NO_MODEL))]
+    for nm, b in items:
+        for onm, ob in against:
+            cc = vol(b, ob)
+            if cc:
+                hit.append('%s / %s: %s' % (nm, onm, where(cc)))
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            cc = vol(items[i][1], items[j][1])
+            if cc:
+                hit.append('%s / %s: %s' % (items[i][0], items[j][0], where(cc)))
+    out['real parts checked'] = len(items)
+    out['interference'] = hit or 'none'
+    if hit:
+        out['problems'].append('real shapes collide: %d pairs' % len(hit))
+    poke = KIT.stays_inside(tbm, items + [('Real board', board)], outline)
+    out['pokes out of the box'] = poke or 'none'
+    if poke:
+        out['problems'].append('real shapes poke out of the box: %d' % len(poke))
+    if crossing:
+        out['problems'].append('across the saw line: ' + ', '.join(sorted(set(crossing))))
+    # room: how far each real part can move up before it meets the housing, and down before it meets the floor tray
+    lid, tray = groups['Lid'][0][1], groups['Tray'][0][1]
+
+    def first_touch(b, other, sign):
+        for dz in (0.2, 0.4, 0.6, 0.8, 1.0):
+            t = adsk.core.Matrix3D.create()
+            t.translation = adsk.core.Vector3D.create(0, 0, sign * dz / 10)
+            cpy = tbm.copy(b)
+            tbm.transform(cpy, t)
+            if vol(cpy, other):
+                return dz
+        return None
+
+    tight = []
+    for nm, b in items:
+        up, down = first_touch(b, lid, 1), first_touch(b, tray, -1)
+        if up:
+            tight.append('%s: housing within %.1f above' % (nm, up))
+        if down:
+            tight.append('%s: floor tray within %.1f below' % (nm, down))
+    out['real parts within 1 mm of the housing above or the tray below'] = tight or 'none'
+    # below, KiCad's models have their legs at full length; a builder clips them. Only the room above is a failure
+    close = [t for t in tight if 'within 0.2 above' in t]
+    if close:
+        out['problems'].append('real shapes with under 0.2 mm of room above: %d' % len(close))
+    real['items'] = items
+    real['board'] = board
+    top.transform2 = T
+    return out, top
+
+
+real_report = None
+if REAL:
+    real_report, real_occ = real_board()
+
 # ------------------------------------------------------------------ components
 APPEAR = {'Tray': 'Plastic - Matte (White)', 'Lid': 'Plastic - Matte (White)', 'Parts': 'Plastic - Matte (Black)', 'Board': 'Plastic - Matte (Green)',
           'Screws': 'Steel - Satin', 'Rail': 'Plastic - Matte (White)', 'Plugs': 'Plastic - Matte (Gray)', 'Pads': 'Plastic - Matte (Black)'}
@@ -328,7 +490,7 @@ if SHOTS:
     def vis(hide=()):
         for i in range(root.occurrences.count):
             o = root.occurrences.item(i)
-            o.isLightBulbOn = not any(h in o.component.name for h in hide)
+            o.isLightBulbOn = not any(h in o.component.name for h in hide) and o is not real_occ and 'controller-v3' not in o.component.name
             for j in range(o.component.bRepBodies.count):
                 b = o.component.bRepBodies.item(j)
                 if b.name.startswith('Rail'):
@@ -378,9 +540,10 @@ failures = ((['interference: %d pairs' % len(hits)] if hits else []) + (['pokes 
             + (['the rod touches the box'] if rod_hit else []) + ([] if path.startswith('ok') else ['board cannot be put in: ' + path])
             + (['a printed part is in %s pieces' % lumps] if max(lumps.values()) > 1 else [])
             + (['leaf squeeze out of range: %s' % sq] if min(sq.values()) < 0.8 or max(sq.values()) > 3.4 else [])
-            + (['parts layout: %d problems' % len(layout)] if layout else []))
+            + (['parts layout: %d problems' % len(layout)] if layout else [])
+            + (['real board: ' + q for q in real_report['problems']] if real_report else []))
 result = {'ok': not failures, 'failures': failures, 'ports': PORTS, 'box': 'L %.1f x W %.1f x H %.1f' % (L, C['out_hi'] - C['room_out'], C['height']),
           'interference': hits or 'none', 'pokes out of the box': pokes or 'none', 'rod clears the groove': not rod_hit,
           'putting the board in': path, 'pieces per printed part': lumps, 'parts layout': layout or 'ok',
           'fronts inside the wall face (mm; minus = proud)': fronts, 'bodies checked': len(own),
-          'room above (mm, first contact with the lid)': gaps, 'facts': M.facts(C), 'pictures': res}
+          'room above (mm, first contact with the lid)': gaps, 'facts': M.facts(C), 'real board': real_report or 'not checked', 'pictures': res}

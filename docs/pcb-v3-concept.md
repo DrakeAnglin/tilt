@@ -21,7 +21,8 @@ charger, one DC jack for a charger or solar, the ESP32-C6 and the ports. No wire
 
 ![the board with all its parts](renders/pcb-v3-fit-3port-board.png)
 
-A mock-up from the [fit study](#fit-study-the-board-in-the-box): the real board is not drawn yet.
+A mock-up from the [fit study](#fit-study-the-board-in-the-box). The real board is drawn now: see
+[The copper](#the-copper) and its [placement map](../hardware/pcb/controller-v3/placement.svg).
 
 | | v2.2 today | v3 |
 |---|---|---|
@@ -34,7 +35,7 @@ A mock-up from the [fit study](#fit-study-the-board-in-the-box): the real board 
 | One blind | same long board | cut the end section off: 34 mm shorter, and nothing on the board is left empty |
 | Charger or solar | cannot tell | one sense line on the jack: a steady 5 V is a charger |
 | Soldering | about 45 through-hole parts + a crimped harness | about 98 parts for three ports (about 68 for one). All have wire legs except nine small chips that are not made that way ([decision 1](#1-hand-soldered-with-ordinary-through-hole-parts)) |
-| Box | 157.4 × 51.8 × 23.0 mm | 137.8 × 51.8 × 23.0 mm, or 104.1 mm long for one blind. Same width and height; the rod groove is where the v2.2 box has it flat on the rail's floor, measured from the rail (on pads v3 keeps 1.8 mm under the rod's corners, v2.2 does not) |
+| Box | 157.4 × 51.8 × 23.0 mm | 138.7 × 51.8 × 23.0 mm, or 104.1 mm long for one blind. Same width and height; the rod groove is where the v2.2 box has it flat on the rail's floor, measured from the rail (on pads v3 keeps 1.8 mm under the rod's corners, v2.2 does not) |
 | Cost per board, 3 ports, no ESP or cell | about $21 | about $16–18 |
 
 ## Decisions and why
@@ -49,7 +50,7 @@ the 6.8 Ω resistors, the 470 µF and the sockets.
   (5 legs), six small transistors of one kind (3 legs each: three sensor switches and the cell guard's three) and
   the input switches (8 legs, 1.27 mm apart, the easiest). A fine tip, flux and tweezers. Their legs are 0.95 mm
   apart.
-- **What it costs in size:** the box is 104.1 mm for one blind and 137.8 mm for three. With 0805 chips and USB-C
+- **What it costs in size:** the box is 104.1 mm for one blind and 138.7 mm for three. With 0805 chips and USB-C
   (rev 5) it was 96.4 and 114.5 mm. v2.2 is 157.4 mm.
 - **Order:** the parts between the ESP's two sockets go on first and are tested before the sockets are soldered.
 - **Fuses are through-hole too:** Bourns says not to hand-solder its surface-mount resettable fuses.
@@ -203,12 +204,14 @@ joined to the board by a 19 mm neck with a printed **cut line**.
 - **Everything ports 2 and 3 need is on that section:** their jacks, fuses, sensor switches, 6.8 Ω resistors and
   small parts. A board with the section sawn off has no empty places.
 - **For one blind:** cut the neck with a small saw and file the edge. The board is then 100.3 mm instead of
-  134.0 mm, and goes in the short box.
+  134.9 mm, and goes in the short box.
 - **No live copper at the sawn edge.** The section's battery line and 3.3 V line each come through a wire link on
   the main board (W1, W2). They are fitted only when the section is kept. What else crosses the neck is ground
   and eight signal lines from ESP pins that a one-blind build does not use.
 - The section's end corners have their own two screws, so a cord pushed into its jacks does not lever on the neck.
-  The copper stays 0.5 mm back from the cut line.
+- **What the saw meets** is laid by hand, not by the routing program: each line straight across in its own lane,
+  1 mm of bare board between lanes on a side, and ground as broad strips. No via and no other copper within 1 mm
+  of the line, so a burr from the saw has nothing near to bridge to. The line is printed on both sides.
 - **For two blinds:** keep the section, fit one port's parts. Same box as three.
 - **A factory-built board** can be ordered in either outline: with the section, or without it.
 - **The board can tell whether the section is there.** The enable pins of ports 2 and 3 (GPIO5 and GPIO1) each run
@@ -504,7 +507,7 @@ It is not a print file yet.
 
 | Check, both lengths | Result |
 |---|---|
-| Box | 137.8 mm (3 ports) or 104.1 mm (1 port) × 51.8 × 23.0 mm, on 2 mm pads. v2.2 is 157.4 mm long |
+| Box | 138.7 mm (3 ports) or 104.1 mm (1 port) × 51.8 × 23.0 mm, on 2 mm pads. v2.2 is 157.4 mm long |
 | Every part has a place | 93 small parts and places (65 for one port) plus the connectors: none off the board, none overlapping, none too tall for the room above it |
 | Parts against each other, the floor tray and the housing | no collisions (129 bodies; 97 for one port) |
 | Nothing outside the box's outside shape | none |
@@ -517,13 +520,26 @@ It is not a print file yet.
 | Printed parts | housing and floor tray are each one piece |
 | A cable in the ESP's own USB, board out of the housing | clear path |
 
+**With the real board.** The study is now run a second way as well: KiCad's 3D model of the finished board (the
+board with its holes, and KiCad's own model of every part that has one, 90 parts) is put where the mock-up stands,
+in both lengths. Result: the board's outline is the mock-up's, the screws pass its holes, no real part touches the
+housing, the floor tray, a screw, the cell or another part, nothing is outside the box, and no part stands across
+the saw line. KiCad has no model for the RJ12 jacks and the 4 A fuse, and none exists for the DC jack, the contacts,
+the 1.1 A fuses and the ESP board: for those the mock-up stands in. Legs are drawn at full length below the board
+(the reset button's reach the tray's floor): they are clipped after soldering, to 2 mm.
+
+This run was started by an outside review of the board, which found that **the jack mock-up was 1.2 mm short at
+its back**: the study took the jack's body to end at its rear pins, and it runs 1.23 mm past them (18.0 mm deep,
+Amphenol's drawings 87180 and C-BMJ-0082). Six capacitors touched the jacks' backs by 0.35 mm. The mock-up is now
+18.0 mm deep, port 1's parts sit 0.6 mm further back, and the end section is 0.9 mm longer (the three-port box went
+from 137.8 to 138.7 mm; the one-port box is unchanged). The pictures above are from before that change.
+
 An outside reviewer went through rev 5's model twice. The first round found a lid 0.3 mm thick under the groove, a
 contact's base hanging off the board, footprints drawn as part bodies and not as solder pads, and thin wall at
 end A. All are fixed above. The second round agreed, once two parts that had dropped off the list were back.
 
 Not proven by this study: the contacts on two legs (sample test), the ESP board's exact size, the RJ12 jack's pegs
-with 1.8 mm of overhang. The copper is now laid with every part at the study's place (see "The copper" below),
-so no place had to move. To check on the first print:
+with 1.8 mm of overhang (its hole pattern does match Amphenol's drawing). To check on the first print:
 the housing printed top-down (the rod groove is then an arch over the bed), the tongue's fit, the corner posts'
 inserts, and how the cell goes in between the contacts from the floor side. The outside review above was of
 rev 5's study; this box has not had one yet.
@@ -531,31 +547,90 @@ rev 5's study; this box has not had one yet.
 ## The copper
 
 The board file is `hardware/pcb/controller-v3/controller-v3.kicad_pcb`, two copper sides, every part at the fit
-study's place. A free routing program (Freerouting) lays the tracks; `hardware/pcb/board_v3.py` runs it.
+study's place. A free routing program (Freerouting) lays the tracks; `hardware/pcb/board_v3.py` runs it and then
+adds the fills, the vias and the print. Pictures: [top](../hardware/pcb/controller-v3/render-top.png),
+[underside](../hardware/pcb/controller-v3/render-bottom.png),
+[placement map](../hardware/pcb/controller-v3/placement.svg).
 
-- **KiCad's check:** 0 errors, nothing left unjoined, the board matches the schematic.
-- **A second check that shares no code with KiCad** (`hardware/pcb/copper_v3.py`, part of the tests): it reads the
-  file and follows every net from pad to pad along the tracks. All 62 nets are whole, ground too without counting
-  its fills.
-- **Sawn off:** the same check with everything past 100.3 mm taken away. The main board's 48 nets are still whole.
-  This found a real fault in one routing: a spare-pin line ran out over the end section and back, and the saw
-  would have cut it. Such a routing is now thrown away.
-- **Across the saw line:** ground, the eight signal lines of ports 2 and 3, and the two lines the wire links feed.
-  Nothing else.
-- **Widths:** the cell's line 0.8 mm, the battery line 0.6, each port's battery line 0.5, charger and 3.3 V lines
-  0.4, signals 0.2. The routing program sometimes thins a track to 0.15 mm to get it through; that is turned off,
-  and a routing with a thinned track is thrown away. Tracks keep 0.5 mm from the board's edge and 2 mm from a
-  screw's center.
-- Ground has a fill on both sides. Where the fill reaches a ground pad by one spoke only, the pad is joined to
-  it solid; every ground pad has its own track as well.
+**How it is laid**
 
-Not done yet: an outside review of the board, the fit study with the real board's 3D model, and the order files.
+- **Tracks first, as wide as will go through everywhere:** the cell's line 0.8 mm, the battery line 0.6, each
+  port's battery line 0.5, charger and 3.3 V lines 0.4, signals 0.2. Wider tracks (1.5 mm for the cell) were tried:
+  the routing program could not join everything on a board this full.
+- **Then each power line is widened with fill** wherever nothing is in the way: the cell's line to 3 mm, the
+  battery line to 2.4, the ports' to 1.6, the others to 1.2. The track is the line's least, not its size.
+- **A power line's via is a big one** (1.0 mm with a 0.5 mm hole: its barrel is about as much copper as a 0.9 mm
+  track). The routing program sometimes thins a track to 0.15 mm, or uses a small via, to get a line through: such
+  a routing is thrown away.
+- **Ground** has a fill on both sides, 239 vias that join the two fills into one sheet, and its own track to every
+  pad with a 1 mm ribbon of fill along it. A piece of fill that joins nothing is taken out. No ground via under the
+  DC jack or the reset button.
+- **At the saw line** the crossings are laid by hand (see decision 7).
+- **The print:** each part's name where there is room clear of every pad and of every other part's outline, the
+  ports' names, the ESP's USB end, the cut line, and the test and spare holes' names on the underside. 25 names
+  have no room (most of the standing resistors by the ESP and on the end section): the
+  [placement map](../hardware/pcb/controller-v3/placement.svg) shows every part with its name.
+- **The DC jack's three holes are round, 1.3 mm.** The maker draws slots 1.5 × 1.0 mm for its 1.0 × 0.4 mm tabs.
+  Round holes take the tabs as well and every board house drills them without a question.
+- Vias are covered by solder mask on both sides, so solder does not run into one beside a chip's pad.
+
+**The checks**
+
+- **KiCad's check: 0 errors**, nothing left unjoined, the board matches the schematic. The rules it holds the
+  board to are in the project file (copper to copper 0.2 mm, to the edge 0.5, hole to hole 0.5, smallest via
+  0.6 / 0.3, ring 0.15). Before this they were set in code, never reached the check, and it ran on KiCad's
+  defaults: the outside review found that. The two courtyard rules are off (the parts stand closer than boxes
+  round them allow); the parts' real shapes are the fit study's check.
+- **A second check that shares no code with KiCad** (`hardware/pcb/copper_v3.py`, in the tests): it reads the file
+  and follows every net from pad to pad along the tracks. All 62 nets are whole, ground too without its fills.
+- **Sawn off:** the same with everything past 100.3 mm taken away. The main board's 48 nets are still whole. This
+  once found a spare-pin line that ran out over the end section and back; such a routing is thrown away.
+- **Ground on its fills alone:** with every ground track deleted from a copy of the board, KiCad still finds every
+  ground pad joined, through the fills and their vias.
+- **At the saw line:** 11 tracks cross, each once, straight, 1.0 mm or more from the next copper on its side; only
+  ground's fill crosses, in its strips; no via within 1 mm.
+- **Both jacks' hole patterns against their makers' drawings** (Same Sky PJ-007, Amphenol 87180): terminal places,
+  which side the DC jack's third terminal is on, the RJ12's pin order and pegs. They match.
+
+**An outside reviewer went through the board twice**, measuring it from the file. Round one, on the first copper:
+no part names on the board, ground fill in 66 pieces with 17 joined to nothing, power lines hanging on single small
+vias, 150 to 200 mΩ of copper from the cell to a load, the check running on default rules, fill and tracks 0.25 mm
+apart at the saw line, TO-92 pads 0.2 mm apart, and capacitors against the jacks' backs. All of that is changed
+above (the TO-92s now have their middle leg bent back: 0.5 mm between pads). Round two measured the result:
+
+| Path, copper only | First copper | Now |
+|---|---|---|
+| Cell + to its fuse | 36 mΩ | 10 mΩ |
+| Fuse to the cell guard | 19 mΩ | 12 mΩ |
+| Guard to the regulator | 54 mΩ | 12 mΩ |
+| Guard to port 1's fuse | 23 mΩ | 19 mΩ |
+| Battery line to ports 2 and 3's fuses | 82 and 71 mΩ | 26 and 28 mΩ |
+| Ground, ports 2 and 3 back to the cell | 46 mΩ | 37 mΩ |
+| Loop, cell to regulator and back | 150 mΩ | 67 mΩ |
+
+Three motors stalled at once now lose 0.07 V in the cell's line (0.18 V before). The reviewer's figures are from
+the copper before the last changes (the parts behind the jacks moved 0.6 mm and the copper was laid again), so
+they are a guide, not a measurement of the file as it is.
+
+**Known, and left as it is**
+
+- **Eleven of the twelve power-line vias stand alone** (one on the cell's line): there was room for a second via
+  beside only one. Each is the big kind, and the board house tests every board for open lines.
+- **The charger chip has little copper to shed heat into:** a 5 mm square of ground on both sides at its ground
+  pin, joined by one via. At 5 V into an empty cell it will throttle itself and charge slower than 540 mA. It does
+  no harm; it is in the bench tests.
+- **Ground is thin across the middle of the board** (about 3 mm of copper in strips, between the ESP and the cell
+  guard). Ports 2 and 3's motors return through it: 37 mΩ, 0.08 V at 2.2 A.
+- KiCad warns of print over a pad in three places (U3's outline; the fab leaves it off there), of part outlines
+  that cross each other in the print, and of three copper slivers.
+
+Not done yet: a third review round on the board as it is now, and the order files.
 
 ## What gets made before any order
 
 1. Schematic and KiCad board, generated like v2 (`hardware/pcb`), DRC and ERC clean, with a 3D model of the board
    and its parts, to the outline of the fit study.
-2. The fit study run again with that 3D model in place of the mock-up, in both lengths, and the print files.
+2. The fit study run again with that 3D model in place of the mock-up, in both lengths (done), and the print files.
 3. Pictures of the board and of the board in the box.
 4. A printed box and a printed dummy board, tried in a real headrail.
 5. An outside review of the schematic, the board and the fit, as was done for this design (three rounds, by a

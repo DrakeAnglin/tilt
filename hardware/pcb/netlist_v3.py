@@ -35,7 +35,7 @@ FP = {
     'LED': 'LED_THT:LED_D3.0mm',
     'DV': 'Diode_THT:D_DO-41_SOD81_P2.54mm_Vertical_CathodeUp',
     'ZV': 'Diode_THT:D_DO-35_SOD27_P2.54mm_Vertical_CathodeUp',
-    'TO92': 'Package_TO_SOT_THT:TO-92_Inline',
+    'TO92': 'Package_TO_SOT_THT:TO-92',             # middle leg bent back 1.27: 0.5 mm between pads (legs in a line: 0.2)
     'SOIC8': 'Package_SO:SOIC-8_3.9x4.9mm_P1.27mm',
     'SOT23': 'Package_TO_SOT_SMD:SOT-23',
     'SOT23-5': 'Package_TO_SOT_SMD:SOT-23-5_HandSoldering',

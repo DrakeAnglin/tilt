@@ -201,7 +201,12 @@ class ControllerV3Fit(unittest.TestCase):
         self.assertGreaterEqual(c['pad_in'][1], 9.5)
 
     def test_lengths(self):
-        self.assertAlmostEqual(V3.params(3)['L'], 137.8, places=1)
+        self.assertAlmostEqual(V3.params(3)['L'], 138.7, places=1)
+        # the RJ12 jack is 18.0 deep, 1.23 of it behind its pin 1 row (Amphenol's drawing 87180): the parts behind a
+        # jack are checked against that, not against the pin row
+        c = V3.params(3)
+        self.assertAlmostEqual(c['rj_d'] + c['rj_back'], 18.0)
+        self.assertEqual({round(abs(xr - xf), 2) for _, _, xf, xr, _ in V3.jacks(c)}, {18.0})
         self.assertAlmostEqual(V3.params(1)['L'], 104.1, places=1)
         self.assertLess(V3.params(3)['L'], V2.C['L'])
 
@@ -572,11 +577,49 @@ class ControllerV3Copper(unittest.TestCase):
         # ground, the eight signal lines of ports 2 and 3, and the two lines that the wire links feed (links left out
         # for one blind): nothing that is live on a one-blind board reaches the sawn edge
         end = NET.C['main_len']
-        cross = {t['net'] for t in self.c['tracks'] if min(t['y0'], t['y1']) <= end < max(t['y0'], t['y1'])}
+        cross = self.K.crossing(self.c, end)
         signals = {'P%d_%s' % (k, s) for k in (2, 3) for s in ('ADC', 'EN_E', 'IN1_E', 'IN2_E')}
-        self.assertEqual(cross, signals | {'GND', 'VBAT_T', '+3V3_T'})
+        self.assertEqual({q[0] for q in cross}, signals | {'GND', 'VBAT_T', '+3V3_T'})
+        self.assertEqual(len(cross), 11)                                           # each once
         past = {t['net'] for t in self.c['tracks'] if max(t['y0'], t['y1']) > end} | {v['net'] for v in self.c['vias'] if v['y'] > end}
         self.assertLessEqual(past, {q['net'] for q in self.c['pads'] if q['y'] > end})   # no other net strays onto the end section
+
+    def test_the_saw_meets_lanes_a_millimeter_apart(self):
+        # what the saw cuts was laid by hand: each line straight across, 1 mm of bare board to the next copper on its
+        # side (track or fill), no via within 1 mm of the line. A burr has nothing near to bridge to
+        end = NET.C['main_len']
+        for t in self.c['tracks']:
+            if min(t['y0'], t['y1']) <= end < max(t['y0'], t['y1']):
+                self.assertEqual(t['x0'], t['x1'], t['net'])
+                self.assertLessEqual(min(t['y0'], t['y1']), end - 1.0)
+                self.assertGreaterEqual(max(t['y0'], t['y1']), end + 1.0)
+        self.assertEqual([v for v in self.c['vias'] if abs(v['y'] - end) < v['r'] + 1.0], [])
+        fill = self.K.fill_crossings(self.K.fills(), end)
+        self.assertEqual({q[0] for q in fill}, {'GND'})                            # only ground's fill crosses, in its strips
+        for layer in ('F.Cu', 'B.Cu'):
+            spans = sorted([(x - w / 2, x + w / 2, net) for net, ly, x, w in self.K.crossing(self.c, end) if ly == layer]
+                           + [(x0, x1, net) for net, ly, x0, x1 in fill if ly == layer])
+            self.assertGreaterEqual(len(spans), 2)
+            for (a0, a1, na), (b0, b1, nb) in zip(spans, spans[1:]):
+                if not na == nb == 'GND':                                          # ground beside ground is one piece
+                    self.assertGreaterEqual(round(b0 - a1, 3), 1.0, (layer, na, nb))
+        # and both sides carry ground across: the port 2 and 3 motors' way back
+        self.assertGreater(sum(x1 - x0 for net, ly, x0, x1 in fill), 12.0)
+
+    def test_a_power_lines_via_is_a_big_one(self):
+        self.assertEqual(self.K.small_vias(self.c), [])
+        via = dict(net='VBAT', x=0, y=0, r=0.3)
+        self.assertEqual(self.K.small_vias(dict(vias=[via, dict(via, net='GND'), dict(via, net='P1_ADC')])), ['VBAT'])
+        self.assertEqual(self.K.small_vias(dict(vias=[dict(via, r=0.5)])), [])
+
+    def test_power_lines_are_widened_with_fill(self):
+        # every power line has fill of its own on top of its track, and no fill lies loose with a net it has no pad of
+        fills = self.K.fills()
+        nets = {net for net, layer, pts in fills}
+        self.assertLessEqual({'CELL+', 'CELL_F', 'VBAT', 'VBAT_T', 'P1_VBAT', 'P2_VBAT', 'P3_VBAT', 'GND'}, nets)
+        self.assertLessEqual(nets, {q['net'] for q in self.c['pads']})
+        self.assertEqual(self.K.fill_crossings([('A', 'F.Cu', [(0, 0), (4, 0), (4, 4), (0, 4)])], 2), [('A', 'F.Cu', 0.0, 4.0)])
+        self.assertEqual(self.K.fill_crossings([('A', 'F.Cu', [(0, 0), (4, 0), (4, 4), (0, 4)])], 5), [])
 
     def test_tracks_keep_off_the_boards_edge(self):
         edge = NET.outline_polygon()

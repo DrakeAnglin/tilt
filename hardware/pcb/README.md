@@ -114,22 +114,30 @@ Design proposal: [docs/pcb-v3-concept.md](../../docs/pcb-v3-concept.md). Nothing
   dividers and the cell guard (a cell the right way, backwards, backwards with a charger in, and one whose own
   protection has opened). All pass.
 - [board_v3.py](board_v3.py) places the parts, lays the copper and writes
-  [controller-v3/controller-v3.kicad_pcb](controller-v3/controller-v3.kicad_pcb). The copper is laid by
+  [controller-v3/controller-v3.kicad_pcb](controller-v3/controller-v3.kicad_pcb). The tracks are laid by
   [Freerouting](https://freerouting.org) 2.6.0, a free routing program (it needs Java: `brew install openjdk`, and
-  the jar in `~/.local/share/freerouting/`). Several runs are made side by side and the first with no fault is
-  kept. KiCad's DRC: 0 errors, 0 unconnected, schematic ↔ board parity 0. The two courtyard rules are off for this
-  board (the parts stand closer than boxes round them allow); whether the parts' real shapes clear each other is
-  the fit study's check.
+  the jar in `~/.local/share/freerouting/`). Four runs are made side by side, each with its own seed, and the first
+  with no fault is kept (about ten minutes a batch). Then: the hand-laid lanes at the saw line, fill along every
+  power line, the two ground fills and the vias that join them, and the print. KiCad's DRC: 0 errors, 0
+  unconnected, schematic ↔ board parity 0, with the rules in `controller-v3.kicad_pro` (written by this script;
+  KiCad overwrites that file with defaults when a board is saved from Python, so it is written again before every
+  check). The two courtyard rules are off for this board; the parts' real shapes are the fit study's check.
 - [copper_v3.py](copper_v3.py) reads the board file without KiCad and checks the copper a second way: every pad
-  joined to its net by tracks alone (the ground fills not counted), no track thinner than asked for, and **the main
-  board still whole with the end section sawn off**. KiCad cannot answer that last one. It runs in the tests.
+  joined to its net by tracks alone, no track thinner than asked for, no small via on a power line, what crosses
+  the saw line, and **the main board still whole with the end section sawn off**. It runs in the tests.
 
 ```bash
 PY=/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/3.9/bin/python3
 python3 hardware/pcb/footprints_v3.py && python3 hardware/pcb/schematic_v3.py
-$PY hardware/pcb/board_v3.py            # a few minutes; --check only checks the saved board
+$PY hardware/pcb/board_v3.py            # lays the copper: ten minutes or more
+$PY hardware/pcb/board_v3.py --finish   # the last copper again: only fills, vias and print
+$PY hardware/pcb/board_v3.py --check    # the saved board: DRC, the copper checks, ground on its fills alone
+$PY hardware/pcb/board_v3.py --pictures # both sides in 3D and the placement map
+$PY hardware/pcb/board_v3.py --step     # the board's 3D model, for the fit study (tools/fusion_controller_v3.py)
 python3 hardware/pcb/copper_v3.py
 ```
 
-Pictures: [top](controller-v3/render-top.png), [underside](controller-v3/render-bottom.png). No Gerbers yet: they
-are made at order time, after the outside review of the board and the fit study with the real board in the box.
+Pictures: [top](controller-v3/render-top.png), [underside](controller-v3/render-bottom.png),
+[placement map](controller-v3/placement.svg) (every part's outline with its name). An outside reviewer has been
+through the board twice; what was found and changed is in
+[docs/pcb-v3-concept.md](../../docs/pcb-v3-concept.md#the-copper). No Gerbers yet: they are made at order time.
