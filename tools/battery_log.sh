@@ -1,7 +1,6 @@
 #!/bin/bash
-# Log a controller's resting cell voltage every 15 minutes, to compare Thread with Wi-Fi over a day or more.
-#   tools/battery_log.sh <address> [minutes]      address: the controller (192.168.50.135) or through a hub
-#                                                  (192.168.50.122/c/<id>)
+# Log a controller's resting cell voltage every 15 minutes, over a day or more.
+#   tools/battery_log.sh <address> [minutes]      address: the controller through the Tilt Hub, <hub>/c/<id>
 #   AS=<identity> picks the paired identity in blinds_client.py (default dining-owner).
 # Writes ~/.tilt/battery-log.csv: time, network, resting volts, percent, input volts, motor seconds so far.
 # Leave it running (nohup tools/battery_log.sh ... &). Each reading wakes the controller for a moment.
