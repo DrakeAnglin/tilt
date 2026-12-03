@@ -47,7 +47,7 @@ def header(key_id, prod_id):
     with open(HEADER, "w") as f:
         f.write("// The Tilt Hub's iCloud key (push alerts). Made by tools/cloudkit_key.py; never commit it.\n#pragma once\n")
         f.write(f'#define CLOUD_KEY_ID "{key_id}"\n#define CLOUD_KEY_ID_PROD "{prod_id}"\n#define CLOUD_KEY_HEX "{d}"\n')
-    print(f"wrote {os.path.normpath(HEADER)}: build and update the hub (tools/flash_hub.sh)")
+    print(f"wrote {os.path.normpath(HEADER)}: build and update the hub (tools/flash_hub.sh <hub address>)")
 
 
 def post(env, op, body):

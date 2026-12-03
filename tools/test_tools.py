@@ -1300,7 +1300,7 @@ class BlindsClientTalks(unittest.TestCase):
         from unittest import mock
         for args, env in [(['hello', '--ip', '192.0.2.9'], None), (['hello', '--ip', '192.0.2.9/x'], None),
                           (['hello', '--ip', '192.0.2.9/c/'], None), (['hello', '--ip', '192.0.2.9/hub/c/ab'], None),
-                          (['hello'], ''), (['get', '/api/s'], '192.168.50.135')]:
+                          (['hello'], ''), (['get', '/api/s'], '192.0.2.135')]:
             with self.subTest(args=args, env=env), mock.patch.object(blinds_client, 'IP', env), \
                     self.assertRaises(SystemExit) as e:
                 blinds_client.main(list(args))
@@ -1530,7 +1530,9 @@ class CloudKitKey(unittest.TestCase):
     def test_header_holds_both_ids_and_the_key(self):
         import json, re
         self.quietly(self.ck.new)
-        self.assertIn('wrote', self.quietly(self.ck.header, 'DEVID', 'PRODID'))
+        said = self.quietly(self.ck.header, 'DEVID', 'PRODID')
+        self.assertIn('wrote', said)
+        self.assertIn('tools/flash_hub.sh <hub address>', said)
         with open(self.ck.HEADER) as f:
             h = f.read()
         self.assertIn('#define CLOUD_KEY_ID "DEVID"', h)
@@ -2901,6 +2903,70 @@ class DeviceIdentity(unittest.TestCase):
             self.assertIn('--usb', r.stdout)
             self.assertIn('--new-identity', r.stdout)
             self.assertNotIn('building', r.stdout)
+
+    FLASH_CASES = (('flash_hub.sh', [], 'tilt_hub', 'usage: tools/flash_hub.sh <hub address>'),
+                   ('flash.sh', ['ab12'], 'blinds_matter', 'usage: tools/flash.sh <controller id> <hub address>'))
+
+    def run_flash(self, script, args, hub=None, here=HERE):
+        env = {k: v for k, v in os.environ.items() if k != 'TILT_HUB'}
+        env['PY'] = '/nonexistent'
+        if hub is not None:
+            env['TILT_HUB'] = hub
+        return subprocess.run(['bash', os.path.join(here, script)] + args, capture_output=True, text=True, env=env,
+                              timeout=30)
+
+    def test_flash_scripts_with_no_hub_address_stop_with_a_usage_line(self):
+        for script, args, _, usage in self.FLASH_CASES:
+            for hub in (None, ''):
+                with self.subTest(script=script, hub=hub):
+                    r = self.run_flash(script, args, hub)
+                    self.assertEqual(r.returncode, 1)
+                    self.assertIn(usage, r.stderr)
+                    self.assertIn('TILT_HUB', r.stderr)
+                    self.assertNotIn('building', r.stdout)
+        r = self.run_flash('flash.sh', [], '192.0.2.7')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('usage: tools/flash.sh <controller id> <hub address>   (or set $TILT_HUB)', r.stderr)
+        self.assertNotIn('building', r.stdout)
+
+    def test_flash_scripts_take_the_hub_address_from_the_argument_or_tilt_hub(self):
+        import shutil
+        for script, args, fw, _ in self.FLASH_CASES:
+            with tempfile.TemporaryDirectory() as tmp:
+                os.makedirs(os.path.join(tmp, 'tools'))
+                os.makedirs(os.path.join(tmp, 'firmware', fw))
+                shutil.copy(os.path.join(HERE, script), os.path.join(tmp, 'tools'))
+                build = os.path.join(tmp, 'firmware', fw, 'build.sh')
+                with open(build, 'w') as f:
+                    f.write('#!/bin/bash\nexit 1\n')
+                os.chmod(build, 0o755)
+                for extra, hub in ((['192.0.2.7'], None), ([], '192.0.2.7')):
+                    with self.subTest(script=script, hub=hub):
+                        r = self.run_flash(script, args + extra, hub, os.path.join(tmp, 'tools'))
+                        self.assertIn('building', r.stdout)
+                        self.assertNotIn('usage:', r.stderr)
+
+    def test_flash_scripts_help_names_the_hub_address_and_no_fixed_one(self):
+        import re
+        for script, _, _, _ in self.FLASH_CASES:
+            r = self.run_flash(script, ['--help'])
+            self.assertIn('<hub address>', r.stdout, script)
+            self.assertIn('TILT_HUB', r.stdout, script)
+            self.assertNotRegex(r.stdout, r'\b\d+\.\d+\.\d+\.\d+\b', script)
+
+    def test_no_tool_carries_one_houses_address_or_identity(self):
+        import glob
+        import re
+        private = re.compile(r'\b(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)\b')
+        files = [p for p in glob.glob(os.path.join(HERE, '*.sh')) + glob.glob(os.path.join(HERE, '*.py'))
+                 if not os.path.basename(p).startswith('test_')]
+        self.assertTrue(files)
+        for path in files:
+            with open(path, encoding='utf-8') as f:
+                text = f.read()
+            with self.subTest(path=os.path.basename(path)):
+                self.assertIsNone(private.search(text))
+                self.assertNotIn('dining-owner', text)
 
     def test_hub_factory_reset_keeps_both_codes_on_the_label(self):
         import re

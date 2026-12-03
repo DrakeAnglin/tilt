@@ -185,7 +185,7 @@ into the hub's flash at its next start. A public release build carries no key; e
    **Tokens & Keys** > **Server-to-Server Keys** > **+**, paste the public key, save, and copy the **Key ID**. Keys
    are per environment: do it once in **Development** and once in **Production** (the same public key both times).
 3. `tools/cloudkit_key.py header <Development Key ID> <Production Key ID>`, then update the hub:
-   `tools/flash_hub.sh`.
+   `tools/flash_hub.sh <hub address>`.
 4. Try it: `tools/cloudkit_key.py test <topic>` from the Mac, or `/api/testalert` on the hub.
 5. Once, by hand, in Development: record type **Alert** with fields `topic`, `kind`, `name`,
    `detail` (String), `port`, `n` (Int(64)), `at` (Date/Time), and a **Queryable** index on `topic` (the phones'
@@ -204,8 +204,10 @@ into the hub's flash at its next start. A public release build carries no key; e
 ### Update the hub from the Mac (no cable)
 
 ```bash
-tools/flash_hub.sh
+tools/flash_hub.sh <hub address>
 ```
+
+`$TILT_HUB` can hold the hub's address instead.
 
 Raise `PROJECT_VER` in `CMakeLists.txt` first. The hub has two firmware slots: the signed file goes into the spare
 one over Wi-Fi (owner-allowed, signature and version checked), the hub restarts on it on trial and keeps it once Wi-Fi
@@ -216,13 +218,15 @@ go back to, it stays on the new one, still on trial. The spare slot is also wher
 ### Update a controller from the Mac
 
 ```bash
-tools/flash.sh <controller id>
+tools/flash.sh <controller id> <hub address>
 ```
+
+`$TILT_HUB` can hold the hub's address instead.
 
 Builds, signs and sends it through the hub: a patch when `~/.tilt/fw/` has the image the controller runs (about a
 minute), else the whole file (`FULL=1` forces that; about 7 minutes). The tool needs owner keys, once:
 `blinds_client.py --ip <hub>/hub --as hub-owner ask` and `blinds_client.py --ip <hub>/c/<id> --as <name> ask`, each
-let in as an owner from the app; then `TILT_AS=<name> tools/flash.sh <id>`.
+let in as an owner from the app; then `TILT_AS=<name> tools/flash.sh <id> <hub address>`.
 
 ### Known limits
 
