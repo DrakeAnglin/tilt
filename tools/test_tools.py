@@ -1204,14 +1204,15 @@ class BlindsClient(unittest.TestCase):
 
 
 class FakeController:
-    """A controller on the other end of blinds_client.http: its own P-256 key, /x/hello, /x/ask and /x (no /x/pair:
-    a controller takes its first Owner over Bluetooth only, sec.h), sealing and opening the way link_vectors.py does (apart from blinds_client's code)."""
+    """A controller on the other end of blinds_client.http: its own P-256 key, /x/hello, /x/ask and /x,
+    no /x/pair (a controller takes its first Owner over Bluetooth only, sec.h). Its Join answer has no "code" (the
+    hub's does: set hub). Sealing and opening the way link_vectors.py does (apart from blinds_client's code)."""
 
     def __init__(self):
         from cryptography.hazmat.primitives.asymmetric import ec
         self.priv = ec.generate_private_key(ec.SECP256R1())
         self.boot, self.cid, self.key = bytes.fromhex('a1b2c3d4'), bytes.fromhex('0102030405060708'), None
-        self.last_ctr, self.refuse, self.wrong_check, self.conflicts = 0, None, False, 0
+        self.last_ctr, self.refuse, self.wrong_check, self.conflicts, self.hub = 0, None, False, 0, False
         self.paths, self.frames, self.bodies, self.seen = [], [], [], []
 
     def http(self, path, data=None):
@@ -1233,7 +1234,10 @@ class FakeController:
             self.key = link_vectors.derive_key(shared, None, cpub, dpub)
             check = hmac.new(self.key, b'confirm', hashlib.sha256).hexdigest()[:16]
             r = {'pub': base64.b64encode(dpub).decode(), 'cid': self.cid.hex(), 'check': '0' * 16 if self.wrong_check else check,
-                 'owner': False, 'wait': 1, 'code': '4821'}
+                 'owner': False, 'wait': 1}
+            if self.hub:                         # hub_pair.h: askCode(key), the 4 digits as text
+                h = hmac.new(self.key, b'code', hashlib.sha256).digest()
+                r['code'] = self.sent_code = '%04d' % (((h[0] << 8) | h[1]) % 10000)
             return 200, json.dumps(r).encode()
         if path == '/x':
             self.frames.append(data)
@@ -1361,10 +1365,21 @@ class BlindsClientTalks(unittest.TestCase):
         self.assertEqual(str(e.exception), 'join request refused: 403 full')
         self.assertEqual(blinds_client.load(), {})
 
-    def test_ask_posts_to_ask_and_prints_the_wait_code(self):
+    def test_the_join_code_matches_the_firmware_and_the_app(self):
+        # askCode in tilt_pair.h, Secure.swift's code: the vector pair_test.cpp and the app's test pin
+        self.assertEqual(blinds_client.join_code(bytes(range(32))), '1585')
+
+    def test_ask_to_a_controller_prints_the_code_from_the_key(self):
+        # a controller's Join answer has no "code" (sec.h pairAnswer(..., nullptr)); the Owner checks these 4 digits
         said = self.quietly(blinds_client.main, ['ask', 'Den'])
-        self.assertEqual(said, 'asked to join as Den: an owner lets it in (code 4821)\n')
+        self.assertEqual(said, 'asked to join as Den: an owner lets it in (code %s)\n' % blinds_client.join_code(self.c.key))
+        self.assertNotIn('?', said)
         self.assertEqual(self.c.paths, ['/x/ask'])
+
+    def test_ask_to_the_hub_prints_the_code_the_hub_sent(self):
+        self.c.hub = True
+        said = self.quietly(blinds_client.main, ['ask', 'Den'])
+        self.assertEqual(said, 'asked to join as Den: an owner lets it in (code %s)\n' % self.c.sent_code)
 
     def test_call_opens_the_answer(self):
         self.quietly(blinds_client.ask, 'Mac')

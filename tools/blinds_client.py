@@ -58,6 +58,13 @@ def confirm(key):
     return hmac.new(key, b'confirm', hashlib.sha256).hexdigest()[:16]
 
 
+def join_code(key):
+    """The 4 digits both phones show for a Join request, made from the key (askCode in tilt_pair.h). A controller's
+    answer has no "code", so it is made here, for the hub as for a controller."""
+    h = hmac.new(key, b'code', hashlib.sha256).digest()
+    return '%04d' % (((h[0] << 8) | h[1]) % 10000)
+
+
 def seal(key, cid, boot, ctr, cmd):
     """A command packet: cid (8) + nonce (boot 4 + counter 8) + AES-GCM of the command."""
     nonce = boot + struct.pack('>Q', ctr)
@@ -79,9 +86,9 @@ def ask(name):
     r = json.loads(raw); dpub = base64.b64decode(r['pub'])
     shared = priv.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), dpub))
     key = derive_key(shared, None, cpub, dpub)
-    if confirm(key) != r['check']: raise SystemExit('the controller derived a different key: not trusted')
+    if confirm(key) != r['check']: raise SystemExit('the other end derived a different key: not trusted')
     d = load(); d[WHO] = {'cid': r['cid'], 'key': key.hex(), 'ctr': 0}; save(d)
-    print('asked to join as %s: an owner lets it in (code %s)' % (name, r.get('code') or '?'))
+    print('asked to join as %s: an owner lets it in (code %s)' % (name, join_code(key)))
 
 
 def call(cmd, raw_out=False, replay=None):
