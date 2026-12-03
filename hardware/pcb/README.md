@@ -131,13 +131,19 @@ PY=/Applications/KiCad/KiCad.app/Contents/Frameworks/Python.framework/Versions/3
 python3 hardware/pcb/footprints_v3.py && python3 hardware/pcb/schematic_v3.py
 $PY hardware/pcb/board_v3.py            # lays the copper: ten minutes or more
 $PY hardware/pcb/board_v3.py --finish   # the last copper again: only fills, vias and print
+$PY hardware/pcb/board_v3.py --finish --saved   # the same from the saved board's own tracks (the routing result is kept in the temp folder only)
 $PY hardware/pcb/board_v3.py --check    # the saved board: DRC, the copper checks, ground on its fills alone
 $PY hardware/pcb/board_v3.py --pictures # both sides in 3D and the placement map
 $PY hardware/pcb/board_v3.py --step     # the board's 3D model, for the fit study (tools/fusion_controller_v3.py)
+$PY hardware/pcb/board_v3.py --order    # the check, then Gerbers, drill files, their zip and order.json
 python3 hardware/pcb/copper_v3.py
 ```
 
 Pictures: [top](controller-v3/render-top.png), [underside](controller-v3/render-bottom.png),
 [placement map](controller-v3/placement.svg) (every part's outline with its name). An outside reviewer has been
-through the board twice; what was found and changed is in
-[docs/pcb-v3-concept.md](../../docs/pcb-v3-concept.md#the-copper). No Gerbers yet: they are made at order time.
+through the board three times and measured the last changes twice more; what was found and changed is in
+[docs/pcb-v3-concept.md](../../docs/pcb-v3-concept.md#the-copper). The order files are
+[controller-v3/controller-v3-gerbers.zip](controller-v3/controller-v3-gerbers.zip), with
+[order.json](controller-v3/order.json) for the order form; a test fails if the board has changed since they were
+made. Finishing the board again changes it a little (KiCad's fills are not the same twice): make the order files
+again after any finish, and have the copper looked at again.

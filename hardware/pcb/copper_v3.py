@@ -182,9 +182,47 @@ def fill_crossings(pieces, y):
     return sorted(out, key=lambda q: (q[1], q[2]))
 
 
-def small_vias(copper, widths=WIDTH, least=POWER_VIA):
-    """Power nets with a via smaller than a power net's via (its barrel would be the line's narrowest point)."""
-    return sorted({v['net'] for v in copper['vias'] if v['net'] in widths and v['net'] != 'GND' and 2 * v['r'] < least - 0.001})
+def small_vias(copper, widths=WIDTH, least=POWER_VIA, second=0.8, near=3.0):
+    """Power nets with a via smaller than a power net's via (its barrel would be the line's narrowest point). A second
+    via beside a full-size one of the same net (within `near` mm) may be the `second` size: it only adds copper."""
+    big = [v for v in copper['vias'] if 2 * v['r'] >= least - 0.001]
+    out = set()
+    for v in copper['vias']:
+        if v['net'] in widths and v['net'] != 'GND' and 2 * v['r'] < least - 0.001:
+            twin = 2 * v['r'] >= second - 0.001 and any(q['net'] == v['net'] and math.hypot(q['x'] - v['x'], q['y'] - v['y']) <= near for q in big)
+            if not twin:
+                out.add(v['net'])
+    return sorted(out)
+
+
+def _inside(x, y, pts):
+    hit = False
+    for (xa, ya), (xb, yb) in zip(pts, pts[1:] + pts[:1]):
+        if (ya > y) != (yb > y) and x < xa + (y - ya) * (xb - xa) / (yb - ya):
+            hit = not hit
+    return hit
+
+
+def under(copper, pieces, rect, layer='F.Cu', step=0.25):
+    """Copper on one side inside a rectangle (x0, y0, x1, y1): fill (probed every `step` mm), vias and tracks, as
+    [(what, net, x, y)]. The cell contacts' metal bases lie flat on the board's top: nothing may be under them."""
+    x0, y0, x1, y1 = rect
+    out = [('via', v['net'], v['x'], v['y']) for v in copper['vias'] if x0 - v['r'] < v['x'] < x1 + v['r'] and y0 - v['r'] < v['y'] < y1 + v['r']]
+    edges = [dict(x0=a[0], y0=a[1], x1=b[0], y1=b[1], w=0) for a, b in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0)))]
+    for t in copper['tracks']:
+        if t['layer'] == layer and ((x0 < t['x0'] < x1 and y0 < t['y0'] < y1) or (x0 < t['x1'] < x1 and y0 < t['y1'] < y1)
+                                    or any(tracks_touch(t, e) for e in edges)):
+            out.append(('track', t['net'], t['x0'], t['y0']))
+    polys = [(net, pts) for net, ly, pts in pieces if ly == layer and min(q[0] for q in pts) < x1 and max(q[0] for q in pts) > x0
+             and min(q[1] for q in pts) < y1 and max(q[1] for q in pts) > y0]
+    nx, ny = int((x1 - x0) / step), int((y1 - y0) / step)
+    for i in range(1, nx):
+        for j in range(1, ny):
+            x, y = x0 + (x1 - x0) * i / nx, y0 + (y1 - y0) * j / ny
+            for net, pts in polys:
+                if _inside(x, y, pts):
+                    out.append(('fill', net, round(x, 2), round(y, 2)))
+    return out
 
 
 def crossing(copper, y):

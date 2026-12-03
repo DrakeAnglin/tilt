@@ -105,6 +105,10 @@ def params(ports=PORTS):
         # MF-R110 (1.1 A, 30 V): 3.0 thick, 8.9 wide, 14.0 high at most. For the cell a Bourns MF-RG400 (4 A, 16 V,
         # 2.8 A at 60 C): 9.9 wide, 3.0 thick, 12.8 high at most
         fuse=(3.0, 8.9, 14.0), fuse_cell=(10.5, 3.6, 12.8),
+        # the charge light shines through the roof: a tube hangs from the roof down over the 3 mm light (bore 3.6, wall
+        # 0.7, its mouth 4.5 above the board and widened by 0.5 to lead the light in), and the roof over the bore is
+        # left 0.4 thick (two layers, the first ones on the bed: the housing is printed top-down). No hole outside
+        light_bore=3.6, light_wall=0.7, light_skin=0.4, light_low=4.5, light_lead=0.5,
     )
     c['floor_z'] = c['pad_t']
     c['top'] = c['floor_z'] + c['height']
@@ -200,6 +204,14 @@ def leaf_squeeze(cell_len, c=None):
     c = c or C
     free_tip = c['ct_x'][0] + c['ct_t'] / 2 + c['leaf_reach']
     return free_tip - (c['bat_x1'] - cell_len)
+
+
+def light_tube(c=None):
+    """The charge light's tube in the housing: (bx, by) of its axis (the light's center), its outer radius, and the
+    height of its mouth above the board."""
+    c = c or C
+    _, x0, x1, y0, y1, _, _ = next(p for p in comps(c) if p[0] == 'Charge light')
+    return (x0 + x1) / 2, (y0 + y1) / 2, c['light_bore'] / 2 + c['light_wall'], c['light_low']
 
 
 def room_under_lid(y, c=None):
@@ -312,7 +324,7 @@ def comps(c=None):
     out += [_p('D battery line clamp BAT43', 15.2, e1 + 31.0 + ROW * 4, DV, 'x', 'stand'),
             ('Temperature sensor NTC', 24.5, 26.6, e1 + 23.7, e1 + 28.3, 6.0, 'box'),  # its bead is bent over to touch the cell
             ('JST-XH header', 0.6, 9.1, e1 + 18.2, e1 + 25.1, 7.0, 'box'),             # its plug stands 10 high
-            _p('Charge light', 9.4, e1 + 18.2, LED3, 'x', 'box'), _p('R bleed', 9.4, e1 + 23.0, along='x'),
+            _p('Charge light', 9.4, e1 + 18.2, LED3, 'x', 'led'), _p('R bleed', 9.4, e1 + 23.0, along='x'),
             ('C 470uF', 0.5, 9.1, e1 + 26.8, e1 + 35.4, 11.5, 'radial'),
             ('F cell fuse MF-RG400', 9.3, 9.3 + ct_, e1 + 26.8, e1 + 26.8 + cl, ch, 'box'),
             # the regulator with its two capacitors and its on/off resistor, at end B's room-side corner
@@ -412,6 +424,7 @@ def layout_problems(c=None):
     er0, er1 = c['esp_bx'] - c['esp_w'] / 2, c['esp_bx'] + c['esp_w'] / 2
     pw, ph, pl = c['esp_plug']
     plug_low = c['esp_z0'] + c['esp_t'] + 1.6 - ph / 2 - c['zt']             # underside of a cable plugged into the ESP
+    tube = light_tube(c)
     for i, a in enumerate(cs):
         nm, x0, x1, y0, y1, h, _ = a
         if not on_board(x0, x1, y0, y1, c):
@@ -425,6 +438,9 @@ def layout_problems(c=None):
             room = min(room, plug_low - 0.5)                                  # under a cable in the ESP's USB-C
         if h > room:
             bad.append('%s is %.1f high, room %.1f' % (nm, h, room))
+        if nm != 'Charge light' and h > tube[3] - 0.5 and math.hypot(
+                tube[0] - min(max(tube[0], x0), x1), tube[1] - min(max(tube[1], y0), y1)) < tube[2] - 1e-9:
+            bad.append('%s is under the charge light\'s tube' % nm)
     for i, a in enumerate(ks):                                                # the big parts against each other
         for b in ks[i + 1:]:
             if a[0][:7] != b[0][:7] and _hit(a, b):
@@ -469,6 +485,15 @@ def facts(c=None):
     # the DC plug's room: between port 1's opening and the reset pin hole
     f['dc_plug_max_dia'] = round(2 * min(ys['DC jack'] - ys['jack 1'] - hw['jack 1'], ys['button'] - hw['button'] - ys['DC jack']) - 0.4, 1)
     f['groove'] = (c['groove_y'], round(c['groove_floor'], 2), c['groove_r'], c['groove_t'])
+    # the charge light's tube: the roof left over it, the light's dome inside the tube, the gap round the dome (dia 3.0),
+    # and the flat roof it needs (clear of the groove's channel and of the corner fill)
+    lbx, lby, lr, low = light_tube(c)
+    led_h = next(p for p in comps(c) if p[0] == 'Charge light')[5]
+    ly = c['pcb_y'] + lbx
+    f['light'] = {'skin': c['light_skin'], 'dome_inside_tube': round(led_h - low, 2), 'gap_round_dome': round((c['light_bore'] - 3.0) / 2, 2),
+                  'tube_dia': round(2 * lr, 2), 'tube_len': round(zl - zt - low, 2),
+                  'flat_roof': all(abs(room_under_lid(ly + d, c) - (zl - zt)) < 1e-9 for d in (-lr, 0.0, lr)),
+                  'dome_to_skin': round(c['top'] - c['light_skin'] - zt - led_h, 2)}
     return f
 
 
@@ -632,6 +657,13 @@ def build(bx, cyl, cone, uni, cut, rbox, obox, c=None):
             if py > gy and abs(px - xb) < 12.0:
                 lid = uni(lid, bx(min(px, xb), max(px, xb), by + c['ct_w'] / 2 + 0.3, ihi + 0.01, zt + 2.0, zl + 0.01))
     lid = cut(lid, groove(0, -1, L + 1))
+    # the charge light's tube, from the roof down over the light, and its bore up to 0.4 under the roof's top face
+    lbx, lby, lr, low = light_tube(c)
+    lx, ly = K(lbx, lby, c)
+    br = c['light_bore'] / 2
+    lid = uni(lid, cyl((lx, ly, zt + low), (lx, ly, zl + 0.01), lr))
+    lid = cut(lid, cyl((lx, ly, zt + low - 1), (lx, ly, c['top'] - c['light_skin']), br),
+              cone((lx, ly, zt + low - 0.01), br + c['light_lead'], (lx, ly, zt + low + 2 * c['light_lead']), br))
     lid = beveled(lid)
     out['Lid'] = [('Housing', lid)]
 
@@ -713,6 +745,9 @@ def build(bx, cyl, cone, uni, cut, rbox, obox, c=None):
                        cyl((a_[0], a_[1], zt), (a_[0], a_[1], zt + h - 0.3), 0.3),
                        cyl((b_[0], b_[1], zt), (b_[0], b_[1], zt + h - 0.3), 0.3),
                        cyl((a_[0], a_[1], zt + h - 0.3), (b_[0], b_[1], zt + h - 0.3), 0.3))
+        elif shape == 'led':                                                # a 3 mm light: its flange (dia 3.8, 1 high), then its round body
+            xm, ym = (xa + xb) / 2, (ya + yb_) / 2
+            body = uni(cyl((xm, ym, zt), (xm, ym, zt + 1.0), 1.9), cyl((xm, ym, zt), (xm, ym, zt + h), 1.5))
         elif shape == 'cap':                                                # a small capacitor standing on its two legs
             lx = (xb - xa) > (yb_ - ya)
             ix, iy = (max((xb - xa - 4.0) / 2, 0.1), 0.1) if lx else (0.1, max((yb_ - ya - 4.0) / 2, 0.1))

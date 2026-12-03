@@ -6,6 +6,7 @@ ground fills, silkscreen. Run with KiCad's Python (after footprints_v3.py and sc
 Coordinates in mm: x across from the room-side edge, y along from end A (port 1, the reset button, the DC jack), seen
 from the parts' side. All parts are on the top. Nearly all are through-hole, so their legs join both copper sides.
 """
+import hashlib
 import json
 import math
 import os
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 import pcbnew
 
@@ -316,6 +318,7 @@ def stitch(board, held, skip=()):
                 v.SetWidth(MM(SVIA))
             v.SetDrill(MM(SVIA_HOLE))
             v.SetNet(gnd)
+            v.SetLocked(True)                   # a via added here, not by the routing program (routed_from_saved)
             board.Add(v)
             n += 1
     return n
@@ -388,32 +391,36 @@ def twin_vias(board):
         if net not in POWER:
             continue
         if net not in room:
-            room[net] = []
+            room[net] = {PVIA: [], SVIA: []}
             for layer in (pcbnew.F_Cu, pcbnew.B_Cu):
-                r = pcbnew.SHAPE_POLY_SET()
-                for z in board.Zones():
-                    if not z.GetIsRuleArea() and z.IsOnLayer(layer) and z.GetNetname() == net:
-                        r.Append(z.GetFilledPolysList(layer))
-                r.Simplify()
-                r.Deflate(MM(PVIA / 2 + 0.1), pcbnew.CORNER_STRATEGY_ROUND_ALL_CORNERS, MM(0.01))
-                room[net].append(r)
+                for size in room[net]:
+                    r = pcbnew.SHAPE_POLY_SET()
+                    for z in board.Zones():
+                        if not z.GetIsRuleArea() and z.IsOnLayer(layer) and z.GetNetname() == net:
+                            r.Append(z.GetFilledPolysList(layer))
+                    r.Simplify()
+                    r.Deflate(MM(size / 2 + 0.1), pcbnew.CORNER_STRATEGY_ROUND_ALL_CORNERS, MM(0.01))
+                    room[net][size].append(r)
         vx, vy = TO(v.GetPosition().x), TO(v.GetPosition().y)
-        for d, k in ((d, k) for d in (1.4, 1.7, 2.0, 2.4) for k in range(16)):
-            x, y = vx + d * math.cos(k * math.pi / 8), vy + d * math.sin(k * math.pi / 8)
+        # the big via first; where it has no room, the ground kind (0.8 / 0.4): two barrels still beat one
+        for size, hole, d, k in ((size, hole, 1.2 + 0.15 * i, k) for size, hole in ((PVIA, PVIA_HOLE), (SVIA, SVIA_HOLE))
+                                 for i in range(10) for k in range(32)):
+            x, y = vx + d * math.cos(k * math.pi / 16), vy + d * math.sin(k * math.pi / 16)
             pt = P(x, y)
-            if (all(r.Contains(pt) for r in room[net]) and not any(math.hypot(x - hx, y - hy) < hr + PVIA / 2 + 0.3 for hx, hy, hr in holes)
-                    and not any(math.hypot(x - hx, y - hy) < HOLE_KEEP + PVIA / 2 for hx, hy in screws)
+            if (all(r.Contains(pt) for r in room[net][size]) and not any(math.hypot(x - hx, y - hy) < hr + size / 2 + 0.3 for hx, hy, hr in holes)
+                    and not any(math.hypot(x - hx, y - hy) < HOLE_KEEP + size / 2 for hx, hy in screws)
                     and not STRIP[0] - 0.7 < y < STRIP[1] + 0.7):
                 t = pcbnew.PCB_VIA(board)
                 t.SetPosition(pt)
                 try:
-                    t.SetWidth(pcbnew.F_Cu, MM(PVIA))
+                    t.SetWidth(pcbnew.F_Cu, MM(size))
                 except TypeError:
-                    t.SetWidth(MM(PVIA))
-                t.SetDrill(MM(PVIA_HOLE))
+                    t.SetWidth(MM(size))
+                t.SetDrill(MM(hole))
                 t.SetNet(v.GetNet())
+                t.SetLocked(True)
                 board.Add(t)
-                holes.append((x, y, PVIA / 2))
+                holes.append((x, y, size / 2))
                 got += 1
                 break
         else:
@@ -453,15 +460,164 @@ def gnd_zones(board, skip=()):
     fill(pcbnew.ISLAND_REMOVAL_MODE_NEVER)                             # then every piece, so stitch() can join them
     n = stitch(board, held, skip)
     fill(pcbnew.ISLAND_REMOVAL_MODE_ALWAYS)                            # last: a piece that nothing joins goes
-    return n
+    more, _left = mend(board)
+    return n + more
+
+
+# Tracks moved by hand after the routing program (net, side, the corners as routed, the corners wanted). The routing
+# program ran HOLD down the back 0.3 mm beside ground's only track past the notch corner, so ground there was a bare
+# 0.3 mm track for the whole far half of the board (the third outside review's neck). HOLD now runs at the board's
+# edge and ground's ribbon of fill has the room. A move whose tracks are not found (the copper was laid anew) is
+# left out and said so.
+GONE = []                           # items taken off a board are kept here: pcbnew's Python layer loses its types
+                                    # (a zone comes back as a bare pointer) once one of them is thrown away
+MOVES = [('HOLD', 'B.Cu', [(27.48, 13.46), (25.59, 15.35), (25.59, 23.85)], [(27.48, 13.46), (26.3, 14.64), (26.3, 23.14), (25.59, 23.85)])]
+
+
+def routed_from_saved():
+    """The routed copper again from the saved board, for --finish when the routing program's own result is gone (it is
+    kept in the temp folder only): a fresh board from the parts list with the saved board's tracks and the vias that
+    are not locked (the ground vias and second vias that the finishing adds are locked)."""
+    old = pcbnew.LoadBoard(PCB)
+    new = build()
+    keepout_zones(new)
+    nets = new.GetNetsByName()
+    tracks = [t for t in old.GetTracks() if t.Type() != pcbnew.PCB_VIA_T]
+    for t in tracks:
+        q = pcbnew.PCB_TRACK(new)
+        q.SetStart(t.GetStart())
+        q.SetEnd(t.GetEnd())
+        q.SetWidth(t.GetWidth())
+        q.SetLayer(t.GetLayer())
+        q.SetNet(nets[t.GetNetname()])
+        q.SetLocked(t.IsLocked())
+        new.Add(q)
+    for t in old.GetTracks():
+        if t.Type() == pcbnew.PCB_VIA_T and not t.IsLocked():
+            q = pcbnew.PCB_VIA(new)
+            q.SetPosition(t.GetPosition())
+            q.SetWidth(pcbnew.F_Cu, t.GetWidth(pcbnew.F_Cu))
+            q.SetDrill(t.GetDrillValue())
+            q.SetNet(nets[t.GetNetname()])
+            new.Add(q)
+    new.Save(ROUTED)
+
+
+def move_tracks(board):
+    """Apply MOVES to the routed copper. Returns what was done, as text."""
+    out = []
+    for net, layer, old, new in MOVES:
+        ly = board.GetLayerID(layer)
+        have = {frozenset(((round(TO(t.GetStart().x), 2), round(TO(t.GetStart().y), 2)), (round(TO(t.GetEnd().x), 2), round(TO(t.GetEnd().y), 2))))
+                for t in board.GetTracks() if t.Type() != pcbnew.PCB_VIA_T and t.GetNetname() == net and t.GetLayer() == ly}
+        if all(frozenset(q) in have for q in zip(new, new[1:])):
+            out.append('%s is where it was moved to' % net)
+            continue
+        found = []
+        for a, b_ in zip(old, old[1:]):
+            for t in board.GetTracks():
+                if t.Type() != pcbnew.PCB_VIA_T and t.GetNetname() == net and t.GetLayer() == ly:
+                    e = {(round(TO(t.GetStart().x), 2), round(TO(t.GetStart().y), 2)), (round(TO(t.GetEnd().x), 2), round(TO(t.GetEnd().y), 2))}
+                    if e == {a, b_}:
+                        found.append(t)
+                        break
+        if len(found) != len(old) - 1:
+            out.append('%s not moved: its tracks are not where they were' % net)
+            continue
+        w, n_ = found[0].GetWidth(), found[0].GetNet()
+        for t in found:
+            board.Remove(t)
+            GONE.append(t)
+        for a, b_ in zip(new, new[1:]):
+            t = pcbnew.PCB_TRACK(board)
+            t.SetStart(P(*a))
+            t.SetEnd(P(*b_))
+            t.SetWidth(w)
+            t.SetLayer(ly)
+            t.SetNet(n_)
+            board.Add(t)
+        out.append('%s moved' % net)
+    return out
+
+
+MEND = 2                            # vias added beside a via that ground hung on
+MEND_REACH = 4.0                    # how far from it they are looked for (mm)
+
+
+def mend(board):
+    """No part of ground may hang on one via (the third outside review found two such vias in a row, small ones,
+    carrying every milliamp of ports 2 and 3 back to the cell). stitch() sets its vias 2 mm apart on a coarse grid;
+    here, round each via that ground would fall apart without, more vias go in wherever both fills have room, as close
+    as the drill rule allows, until it is one of three or more. A spot counts only if KiCad then finds ground whole
+    without the first via. Call with the fills filled. Returns (vias added, places still on one via)."""
+    gnd = board.GetNetsByName()['GND']
+    whole = [ground_fill(board, layer) for layer in (pcbnew.F_Cu, pcbnew.B_Cu)]
+    room = {}
+    for size in (SVIA, VIA):
+        room[size] = []
+        for w in whole:
+            r = pcbnew.SHAPE_POLY_SET(w)
+            r.Deflate(MM(size / 2 + 0.05), pcbnew.CORNER_STRATEGY_ROUND_ALL_CORNERS, MM(0.01))
+            room[size].append(r)
+    pads = [(TO(pad.GetPosition().x), TO(pad.GetPosition().y), max(TO(pad.GetSize().x), TO(pad.GetSize().y)) / 2)
+            for fp in board.GetFootprints() for pad in fp.Pads() if pad.GetDrillSize().x > 0]
+    screws = [N.FIXED[r][:2] for r in N.FIXED if r.startswith('H')]
+    bare = [fp.GetCourtyard(pcbnew.F_CrtYd).BBox() for fp in board.GetFootprints() if fp.GetReference() in ('J4', 'SW1')]
+    for bb in bare:
+        bb.Inflate(MM(SVIA / 2))
+
+    def holds(v):
+        """Is ground whole without this via?"""
+        board.Remove(v)
+        board.BuildConnectivity()
+        ok = board.GetConnectivity().GetUnconnectedCount(False) == 0
+        board.Add(v)
+        return ok
+
+    added, left = 0, []
+    for vx, vy in lone_vias(board).get('GND', []):
+        first = next(t for t in board.GetTracks() if t.Type() == pcbnew.PCB_VIA_T and t.GetNetname() == 'GND'
+                     and abs(TO(t.GetPosition().x) - vx) < 0.006 and abs(TO(t.GetPosition().y) - vy) < 0.006)
+        got = 0
+        for size, hole in ((SVIA, SVIA_HOLE), (VIA, VIA_HOLE)):
+            for d, k in ((0.7 + 0.1 * i, k) for i in range(int((MEND_REACH - 0.7) / 0.1) + 1) for k in range(48)):
+                if got >= MEND:
+                    break
+                x, y = vx + d * math.cos(k * math.pi / 24), vy + d * math.sin(k * math.pi / 24)
+                pt = P(x, y)
+                vias = [(TO(t.GetPosition().x), TO(t.GetPosition().y), TO(t.GetDrillValue()) / 2) for t in board.GetTracks() if t.Type() == pcbnew.PCB_VIA_T]
+                if (not all(r.Contains(pt) for r in room[size]) or any(bb.Contains(pt) for bb in bare)
+                        or any(math.hypot(x - hx, y - hy) < hr + size / 2 + 0.25 for hx, hy, hr in pads)
+                        or any(math.hypot(x - hx, y - hy) < hr + hole / 2 + 0.55 for hx, hy, hr in vias)      # hole to hole: 0.5
+                        or any(math.hypot(x - hx, y - hy) < HOLE_KEEP + size / 2 for hx, hy in screws)
+                        or STRIP[0] - 0.7 < y < STRIP[1] + 0.7):
+                    continue
+                v = pcbnew.PCB_VIA(board)
+                v.SetPosition(pt)
+                v.SetWidth(pcbnew.F_Cu, MM(size))
+                v.SetDrill(MM(hole))
+                v.SetNet(gnd)
+                v.SetLocked(True)
+                board.Add(v)
+                if holds(first):
+                    got += 1
+                else:
+                    board.Remove(v)                 # it stands in other pieces of fill: no help here
+                    GONE.append(v)
+        added += got
+        if not got:
+            left.append((vx, vy))
+    board.BuildConnectivity()
+    return added, left
 
 
 def text(board, s, x, y, size=0.8, ang=0, layer=pcbnew.F_SilkS):
     t = pcbnew.PCB_TEXT(board)
     t.SetText(s)
     t.SetLayer(layer)
+    size = max(size, 0.8)               # the board houses' least: 0.8 high with a 0.15 line (1.0 for the parts' names)
     t.SetTextSize(pcbnew.VECTOR2I(MM(size), MM(size)))
-    t.SetTextThickness(MM(max(size * 0.15, 0.1)))
+    t.SetTextThickness(MM(0.15))
     t.SetPosition(P(x, y))
     t.SetTextAngleDegrees(ang)
     if layer == pcbnew.B_SilkS:
@@ -470,15 +626,50 @@ def text(board, s, x, y, size=0.8, ang=0, layer=pcbnew.F_SilkS):
     return t
 
 
-SILK = 0.7                          # the height of a part's name on the board
+SILK = 0.8                          # the height of a part's name on the board
 # Words on the board besides the parts' names: (text, x, y, size, angle, side)
-LABELS = [('CUT HERE FOR 1 BLIND', sum(C['neck'][:2]) / 2, SAW + 1.9, 0.8, 0, side) for side in 'FB']
+LABELS = [('CUT HERE FOR 1 BLIND', sum(C['neck'][:2]) / 2, SAW + 1.9, 1.0, 0, side) for side in 'FB']
 # words that go wherever there is room, as near as can be to (x, y): the ports' numbers behind their jacks, the name
 NEAR = [('PORT 1', N.FIXED['J6'][0] - 3.2, 20.0, 1.0), ('PORT 2', N.FIXED['J7'][0] + 3.2, 115.0, 1.0),
         ('PORT 3', N.FIXED['J8'][0] + 3.2, 115.0, 1.0), ('TILT V3', 10.0, 4.0, 1.0),
-        ('USB', (N.FIXED['J1'][0] + N.FIXED['J2'][0]) / 2, N.FIXED['J1'][1] + 2.0, 0.8)]     # the ESP's USB end
+        ('USB', (N.FIXED['J1'][0] + N.FIXED['J2'][0]) / 2, N.FIXED['J1'][1] + 2.0, 1.0),     # the ESP's USB end
+        # which way round a cell's lead goes in J5: each sign by its own pin, no further off than 3 mm
+        ('-', 3.6, 63.9, 1.0, 3.0), ('+', 6.1, 63.9, 1.0, 3.0)]       # J5's pins: 1 (-) at x 3.6, 2 (+) at x 6.1
 # the test holes and the spare holes are used from the floor side: their names are on the underside
-HOLE_NAMES = {'J9': ('GND', 'BAT', '3V3', 'CHG', 'JACK'), 'J10': ('3V3', 'GND', 'IO15', 'IO9')}
+HOLE_NAMES = {'J9': ('GND', 'BAT', '3V3', 'CH', 'DC'),     # CH: the charger chip's input; DC: the jack's line (longer words run off the board)
+               'J10': ('3V3', 'GND', 'IO15', 'IO9')}
+
+
+def hole_names(board):
+    """The test and spare holes' names on the underside, each beside its hole on the side where the whole word is on
+    the board and off the saw line. Returns the names that fit on neither side."""
+    none = []
+    edge = pcbnew.SHAPE_POLY_SET()
+    edge.NewOutline()
+    for px, py in N.outline_polygon():
+        edge.Append(MM(px), MM(py))
+    for ref, names in HOLE_NAMES.items():
+        fp = next(f for f in board.GetFootprints() if f.GetReference() == ref)
+        pads = sorted(fp.Pads(), key=lambda q: int(q.GetNumber()))
+        along_x = abs(pads[1].GetPosition().x - pads[0].GetPosition().x) > abs(pads[1].GetPosition().y - pads[0].GetPosition().y)
+        for pad, name in zip(pads, names):
+            x, y = TO(pad.GetPosition().x), TO(pad.GetPosition().y)
+            probe = text(board, name, x, y, 0.8, 0, pcbnew.B_SilkS)
+            w = TO(probe.GetBoundingBox().GetWidth()) / 2 + TO(pad.GetSize().x) / 2 + 0.15      # clear of the hole's own pad
+            board.Remove(probe)
+            GONE.append(probe)
+            for dx, dy, ang in (((0, w, 90), (0, -w, 90)) if along_x else ((w, 0, 0), (-w, 0, 0))):
+                t = text(board, name, x + dx, y + dy, 0.8, ang, pcbnew.B_SilkS)
+                bb = t.GetBoundingBox()
+                bb.Inflate(MM(0.1))
+                if (all(edge.Contains(pcbnew.VECTOR2I(px, py)) for px in (bb.GetLeft(), bb.GetRight()) for py in (bb.GetTop(), bb.GetBottom()))
+                        and not (TO(bb.GetTop()) < STRIP[1] and TO(bb.GetBottom()) > STRIP[0])):
+                    break
+                board.Remove(t)                     # it would run over the board's edge: the other side
+                GONE.append(t)
+            else:
+                none.append('%s (%s)' % (name, ref))
+    return none
 
 
 def silk(board):
@@ -538,7 +729,7 @@ def silk(board):
         ln.SetWidth(MM(0.15))
         board.Add(ln)
     none = []
-    for word, wx, wy, size in NEAR:
+    for word, wx, wy, size, *reach in NEAR:
         probe = pcbnew.PCB_TEXT(board)
         probe.SetText(word)
         probe.SetLayer(pcbnew.F_SilkS)
@@ -546,6 +737,8 @@ def silk(board):
         probe.SetTextThickness(MM(0.15))
         spots = sorted(((x / 2.0, y / 2.0, ang) for y in range(4, 2 * int(C['pcb_len'])) for x in range(4, 92) for ang in (0, 90)),
                        key=lambda q: (q[0] - wx) ** 2 + (q[1] - wy) ** 2)
+        if reach:
+            spots = [q for q in spots if q[2] == 0 and math.hypot(q[0] - wx, q[1] - wy) <= reach[0]]
         if place(probe, spots[:20000]):
             board.Add(probe)
         else:
@@ -557,7 +750,7 @@ def silk(board):
         t = fp.Reference()
         t.SetLayer(pcbnew.F_SilkS)
         t.SetTextSize(pcbnew.VECTOR2I(MM(SILK), MM(SILK)))
-        t.SetTextThickness(MM(0.11))
+        t.SetTextThickness(MM(0.15))
         t.SetKeepUpright(True)
         bb = fp.GetCourtyard(pcbnew.F_CrtYd).BBox()
         if bb.GetWidth() <= 0:
@@ -573,17 +766,7 @@ def silk(board):
         if not place(t, spots, ref):
             t.SetVisible(False)
             none.append(ref)
-    for ref, names in HOLE_NAMES.items():
-        fp = next(f for f in board.GetFootprints() if f.GetReference() == ref)
-        pads = sorted(fp.Pads(), key=lambda q: int(q.GetNumber()))
-        along_x = abs(pads[1].GetPosition().x - pads[0].GetPosition().x) > abs(pads[1].GetPosition().y - pads[0].GetPosition().y)
-        for pad, name in zip(pads, names):
-            x, y = TO(pad.GetPosition().x), TO(pad.GetPosition().y)
-            w = 0.6 * 0.5 * len(name) + 1.3
-            for dx, dy, ang in (((0, w, 90), (0, -w, 90)) if along_x else ((w, 0, 0), (-w, 0, 0))):
-                text(board, name, x + dx, y + dy, 0.6, ang, pcbnew.B_SilkS)
-                break
-    return none
+    return none + hole_names(board)
 
 
 WIDTH = copper_v3.WIDTH
@@ -705,7 +888,7 @@ KICAD_CLI = '/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli'
 # on the board in code, they never reached the check.
 RULES = dict(min_clearance=CLEAR, min_track_width=0.2, min_via_diameter=VIA, min_via_annular_width=0.15,
              min_through_hole_diameter=VIA_HOLE, min_copper_edge_clearance=0.5, min_hole_to_hole=0.5, min_hole_clearance=0.25,
-             min_text_height=0.6, min_text_thickness=0.08)
+             min_text_height=0.8, min_text_thickness=0.15)
 PROJECT = {'meta': {'filename': 'controller-v3.kicad_pro', 'version': 1},
            'board': {'design_settings': {'rules': RULES,
                                          'rule_severities': {'courtyards_overlap': 'ignore', 'pth_inside_courtyard': 'ignore',
@@ -749,6 +932,74 @@ def step(path=STEP):
     return none
 
 
+ORDER = os.path.join(OUT, 'gerbers')
+ORDER_ZIP = os.path.join(OUT, 'controller-v3-gerbers.zip')
+ORDER_LAYERS = ('F.Cu', 'B.Cu', 'F.Mask', 'B.Mask', 'F.SilkS', 'B.SilkS', 'Edge.Cuts')
+ORDER_FILES = ['controller-v3-' + n for n in ('F_Cu.gtl', 'B_Cu.gbl', 'F_Mask.gts', 'B_Mask.gbs', 'F_Silkscreen.gto',
+                                               'B_Silkscreen.gbo', 'Edge_Cuts.gm1', 'PTH.drl', 'NPTH.drl')]
+
+
+def board_hash():
+    """The saved board file's SHA-256: the order files carry it, so files made from an older board are found."""
+    return hashlib.sha256(open(PCB, 'rb').read()).hexdigest()
+
+
+def holes_of(board):
+    """{(drill mm, plated?): count} over every pad and via."""
+    n = {}
+    for f in board.GetFootprints():
+        for q in f.Pads():
+            d = q.GetDrillSize()
+            if d.x > 0:
+                k = (round(TO(min(d.x, d.y)), 2), q.GetAttribute() != pcbnew.PAD_ATTRIB_NPTH)
+                n[k] = n.get(k, 0) + 1
+    for t in board.GetTracks():
+        if t.Type() == pcbnew.PCB_VIA_T:
+            k = (round(TO(t.GetDrillValue()), 2), True)
+            n[k] = n.get(k, 0) + 1
+    return n
+
+
+def order():
+    """The files a board house needs, from the saved board: Gerbers for both coppers, both masks, both prints and the
+    outline, and the drill files (plated and unplated apart), in gerbers/ and zipped. Beside them order.json: the board
+    file's hash and what to type into the order form. Returns that record."""
+    shutil.rmtree(ORDER, ignore_errors=True)
+    os.makedirs(ORDER)
+    runs = [subprocess.run([KICAD_CLI, 'pcb', 'export', 'gerbers', '-o', ORDER + os.sep, '--layers', ','.join(ORDER_LAYERS),
+                            '--subtract-soldermask', '--no-netlist', PCB], capture_output=True, text=True),
+            subprocess.run([KICAD_CLI, 'pcb', 'export', 'drill', '-o', ORDER + os.sep, '--format', 'excellon', '--excellon-units', 'mm',
+                            '--excellon-separate-th', '--generate-map', '--map-format', 'gerberx2', PCB], capture_output=True, text=True)]
+    write_project()
+    lost = [f for f in ORDER_FILES if not os.path.exists(os.path.join(ORDER, f)) or os.path.getsize(os.path.join(ORDER, f)) < 200]
+    if lost:
+        sys.exit('kicad-cli did not write %s:\n%s' % (', '.join(lost), ''.join(r.stdout + r.stderr for r in runs)[-1500:]))
+    job = os.path.join(ORDER, 'controller-v3-job.gbrjob')
+    if os.path.exists(job):
+        os.remove(job)                                      # it names layers that are not sent
+    board = pcbnew.LoadBoard(PCB)
+    box = board.GetBoardEdgesBoundingBox()
+    hs = holes_of(board)
+    tracks = [t for t in board.GetTracks() if t.Type() != pcbnew.PCB_VIA_T]
+    rec = {'board file sha256': board_hash(),
+           'size mm': [round(TO(box.GetWidth()) - 0.1, 2), round(TO(box.GetHeight()) - 0.1, 2)],
+           'layers': 2, 'thickness mm': 1.6, 'copper': '1 oz',
+           'smallest track mm': round(min(TO(t.GetWidth()) for t in tracks), 3),
+           'smallest gap mm (the rule)': RULES['min_clearance'],
+           'smallest hole mm': min(d for d, _ in hs),
+           'holes': {'%.2f %s' % (d, 'plated' if pl else 'not plated'): n for (d, pl), n in sorted(hs.items())},
+           'files': sorted(os.listdir(ORDER))}
+    with open(os.path.join(OUT, 'order.json'), 'w') as f:
+        json.dump(rec, f, indent=1)
+        f.write('\n')
+    if os.path.exists(ORDER_ZIP):
+        os.remove(ORDER_ZIP)
+    with zipfile.ZipFile(ORDER_ZIP, 'w', zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(os.listdir(ORDER)):
+            z.write(os.path.join(ORDER, f), f)
+    return rec
+
+
 def drc():
     """KiCad's design-rule check of a saved board: {'violations': [...], 'unconnected_items': [...], ...}."""
     write_project()
@@ -778,6 +1029,29 @@ def without_tracks(net='GND'):
         # a piece of fill that only a track held shows up too, with no pad in it: what counts is a pad left alone
         return [' / '.join(i['description'] for i in v['items']) for v in json.load(open(out)).get('unconnected_items', [])
                 if any('pad' in i['description'].lower() for i in v['items'])]
+
+
+def lone_vias(board=None):
+    """{net: [(x, y)]}: every via that a net hangs on, found by taking each via out in turn and asking KiCad whether
+    the net is still whole (fills counted)."""
+    board = board or pcbnew.LoadBoard(PCB)
+    board.BuildConnectivity()
+    assert board.GetConnectivity().GetUnconnectedCount(False) == 0, 'the board has open connections'
+    out = {}
+    for v in [t for t in board.GetTracks() if t.Type() == pcbnew.PCB_VIA_T]:
+        board.Remove(v)
+        board.BuildConnectivity()
+        if board.GetConnectivity().GetUnconnectedCount(False):
+            out.setdefault(v.GetNetname(), []).append((round(TO(v.GetPosition().x), 2), round(TO(v.GetPosition().y), 2)))
+        board.Add(v)
+    board.BuildConnectivity()
+    return out
+
+
+def ground_faults():
+    """Faults of the finished board's ground: not whole on its fills alone, or hanging on one via somewhere."""
+    return (['ground is not whole on its fills alone: ' + q for q in without_tracks()]
+            + ['ground hangs on one via at (%.2f, %.2f)' % q for q in lone_vias().get('GND', [])])
 
 
 def errors(report):
@@ -824,6 +1098,8 @@ def faults():
 def main():
     os.makedirs(OUT, exist_ok=True)
     write_project()
+    if '--finish' in sys.argv and '--saved' in sys.argv:           # the saved board's own tracks, finished again
+        routed_from_saved()
     if '--finish' in sys.argv and os.path.exists(ROUTED):          # the last routing again: fills, vias, labels only
         shutil.copy(ROUTED, PCB)
         bad = faults()
@@ -837,6 +1113,13 @@ def main():
         # from the routed copper without that via.
         shutil.copy(ROUTED, PCB)
         b = pcbnew.LoadBoard(PCB)
+        if sum(z.GetIsRuleArea() and z.GetDoNotAllowTracks() for z in b.Zones()) != len(base_rects()):
+            sys.exit('the routed board has lost the keep-outs under the contacts\' bases: lay the copper again')
+        for t in list(b.GetTracks()):                  # a track shorter than 0.02 mm: the routing program leaves a few
+            if t.Type() != pcbnew.PCB_VIA_T and TO(t.GetLength()) < 0.02:
+                b.Remove(t)
+                GONE.append(t)
+        moved = move_tracks(b)
         tracks = list(b.GetTracks())
         vias = sum(t.Type() == pcbnew.PCB_VIA_T for t in tracks)
         strip_zones(b)
@@ -853,6 +1136,7 @@ def main():
             break
         skip |= alone
     print('%d track segments, %d vias' % (len(tracks) - vias, vias))
+    print('tracks moved by hand: %s' % ('; '.join(moved) or 'none'))
     print('power lines widened with fill: %d zones' % zones)
     print('power vias given a second via beside them: %d; with no room for one: %s' % (twins, ', '.join(lone) or 'none'))
     print('ground vias joining the two fills: %d (%d left out: their piece of fill joined nothing)' % (stitched, len(skip)))
@@ -865,7 +1149,9 @@ def main():
     left = errors(drc())
     for v in left:
         print('DRC:', v['type'], v['description'], [i['description'] for i in v['items']])
-    bad += ['ground is not whole on its fills alone: ' + q for q in without_tracks()]
+    bad += ground_faults()
+    lone_ = lone_vias()
+    print('power lines that still hang on one via: %s' % (', '.join('%s (%.1f, %.1f)' % ((n,) + q) for n in sorted(lone_) if n in POWER for q in lone_[n]) or 'none'))
     for q in bad:
         print('copper fault:', q)
     print('saved %s; DRC errors: %d; copper faults: %d' % (PCB, len(left), len(bad)))
@@ -879,12 +1165,17 @@ if __name__ == '__main__':
     if '--step' in sys.argv:               # the saved board's 3D model, for the fit study
         print('wrote %s; no 3D model in KiCad for: %s' % (STEP, ' '.join(step()) or 'none'))
         sys.exit(0)
-    if '--check' in sys.argv:              # the saved board only: no routing
-        _e, _f = errors(drc()), faults() + ['ground is not whole on its fills alone: ' + q for q in without_tracks()]
+    if '--check' in sys.argv or '--order' in sys.argv:      # the saved board only: no routing
+        _r = drc()
+        _e, _f = errors(_r), faults() + ground_faults()
         print('DRC errors: %d; copper faults: %d' % (len(_e), len(_f)))
         for _v in _e:
-            print(' ', _v['type'], _v['description'], [i['description'] for i in _v['items']])
+            print(' ', _v['type'], _v['description'], [i['description'] for i in _v.get('items', [])])
         for _v in _f:
             print(' ', _v)
-        sys.exit(1 if _e or _f else 0)
+        if _e or _f:
+            sys.exit(1)
+        if '--order' in sys.argv:          # the order files, only from a board with no fault
+            print(json.dumps(order(), indent=1))
+        sys.exit(0)
     sys.exit(main())

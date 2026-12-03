@@ -1,0 +1,44 @@
+{
+ "board file sha256": "835246699b99a4ceedfcbd6de91e9b8cdbee56d6cc189b4758ea184b2cd71c39",
+ "size mm": [
+  47.0,
+  134.9
+ ],
+ "layers": 2,
+ "thickness mm": 1.6,
+ "copper": "1 oz",
+ "smallest track mm": 0.2,
+ "smallest gap mm (the rule)": 0.2,
+ "smallest hole mm": 0.3,
+ "holes": {
+  "0.30 plated": 87,
+  "0.40 plated": 246,
+  "0.50 plated": 15,
+  "0.75 plated": 12,
+  "0.76 plated": 18,
+  "0.80 plated": 136,
+  "0.90 plated": 2,
+  "0.99 plated": 2,
+  "1.00 plated": 37,
+  "1.01 plated": 2,
+  "1.10 plated": 2,
+  "1.20 plated": 6,
+  "1.30 plated": 5,
+  "1.40 plated": 4,
+  "3.20 not plated": 6,
+  "3.25 not plated": 6
+ },
+ "files": [
+  "controller-v3-B_Cu.gbl",
+  "controller-v3-B_Mask.gbs",
+  "controller-v3-B_Silkscreen.gbo",
+  "controller-v3-Edge_Cuts.gm1",
+  "controller-v3-F_Cu.gtl",
+  "controller-v3-F_Mask.gts",
+  "controller-v3-F_Silkscreen.gto",
+  "controller-v3-NPTH-drl_map.gbr",
+  "controller-v3-NPTH.drl",
+  "controller-v3-PTH-drl_map.gbr",
+  "controller-v3-PTH.drl"
+ ]
+}
