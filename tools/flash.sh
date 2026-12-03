@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the controller firmware and install it through the Tilt Hub (a patch when it can; FULL=1 for the whole file).
-#   tools/flash.sh <controller id> [hub address]          hub: $TILT_HUB, else 192.168.50.122
+#   tools/flash.sh <controller id> <hub address>          or set $TILT_HUB to the hub's address
 # The build is signed with ~/.tilt/firmware-signing-key.pem (tools/release_firmware.py --sign). The hub keeps the file
 # and feeds it to the controller over Thread; the new firmware runs on trial and goes back by itself if it cannot
 # reach the hub. (A controller with no firmware yet, or a broken one: ./build.sh -p <USB port> flash in
@@ -10,7 +10,8 @@ PY=${PY:-$HOME/.espressif/python_env/idf5.5_py3.9_env/bin/python}
 case ${1:-} in
   -h|--help) cat <<'EOF'
 Build the controller firmware and install it.
-  tools/flash.sh <controller id> [hub address]     through the Tilt Hub, over Thread: an update
+  tools/flash.sh <controller id> <hub address>     through the Tilt Hub, over Thread: an update; $TILT_HUB
+                                                   can hold the address instead
   tools/flash.sh --usb <port> [--label-size WxH]   the first flash, over USB: saves the controller's record in
                                                    ~/.tilt/devices on this Mac and writes an ID label
   --new-identity   developer flag for a Tilt Hub only (tools/flash_hub.sh --usb); refused for a controller, which
@@ -22,9 +23,9 @@ EOF
     exec "$PY" "$(dirname "$0")/device_identity.py" flash controller --port "$P" "$@";;
 esac
 ID=${1:?usage: tools/flash.sh <controller id> [hub address]}
-HUB=${2:-${TILT_HUB:-192.168.50.122}}
+HUB=${2:-${TILT_HUB:-}}; [ -n "$HUB" ] || { echo "usage: tools/flash.sh <controller id> <hub address>   (or set \$TILT_HUB)" >&2; exit 1; }
 cd "$(dirname "$0")/../firmware/blinds_matter"
-ask() { "$PY" ../../tools/blinds_client.py --ip "$HUB/c/$ID" --as "${TILT_AS:-dining-owner}" get "$1"; }
+ask() { "$PY" ../../tools/blinds_client.py --ip "$HUB/c/$ID" ${TILT_AS:+--as "$TILT_AS"} get "$1"; }
 # Progress from the hub's own list (sealed: the public /hub page shows no controllers).
 member() { "$PY" ../../tools/blinds_client.py --ip "$HUB/hub" --as hub-owner get /api/info 2>/dev/null | "$PY" ../../tools/bench_json.py ota-progress "$ID"; }
 

@@ -37,8 +37,9 @@ live on this repo's GitHub releases.
   itself.
 
   ```bash
-  tools/flash.sh <controller id>
+  tools/flash.sh <controller id> <hub address>
   ```
+  `$TILT_HUB` can hold the hub's address instead.
 - **Test tools:** talk to the Tilt Hub, and through it to a controller, from the Mac with `tools/blinds_client.py`.
   Mac tests of the logic and, on a stand-in board, of the controller's own code: `tools/firmware_tests.sh`.
 
