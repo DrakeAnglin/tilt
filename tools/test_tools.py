@@ -1204,14 +1204,15 @@ class BlindsClient(unittest.TestCase):
 
 
 class FakeController:
-    """A controller on the other end of blinds_client.http: its own P-256 key, /x/hello, /x/pair, /x/ask and /x,
-    sealing and opening the way link_vectors.py does (apart from blinds_client's code)."""
+    """A controller on the other end of blinds_client.http: its own P-256 key, /x/hello, /x/ask and /x,
+    no /x/pair (a controller takes its first Owner over Bluetooth only, sec.h). Its Join answer has no "code" (the
+    hub's does: set hub). Sealing and opening the way link_vectors.py does (apart from blinds_client's code)."""
 
     def __init__(self):
         from cryptography.hazmat.primitives.asymmetric import ec
         self.priv = ec.generate_private_key(ec.SECP256R1())
         self.boot, self.cid, self.key = bytes.fromhex('a1b2c3d4'), bytes.fromhex('0102030405060708'), None
-        self.last_ctr, self.refuse, self.wrong_check, self.conflicts = 0, None, False, 0
+        self.last_ctr, self.refuse, self.wrong_check, self.conflicts, self.hub = 0, None, False, 0, False
         self.paths, self.frames, self.bodies, self.seen = [], [], [], []
 
     def http(self, path, data=None):
@@ -1224,7 +1225,7 @@ class FakeController:
             return self.refuse
         if path == '/x/hello':
             return 200, json.dumps({'boot': self.boot.hex(), 'fw': '2.4.0'}).encode()
-        if path in ('/x/pair', '/x/ask'):
+        if path == '/x/ask':
             body = json.loads(data)
             self.bodies.append(body)
             cpub = base64.b64decode(body['pub'])
@@ -1233,9 +1234,10 @@ class FakeController:
             self.key = link_vectors.derive_key(shared, None, cpub, dpub)
             check = hmac.new(self.key, b'confirm', hashlib.sha256).hexdigest()[:16]
             r = {'pub': base64.b64encode(dpub).decode(), 'cid': self.cid.hex(), 'check': '0' * 16 if self.wrong_check else check,
-                 'owner': path == '/x/pair'}
-            if path == '/x/ask':
-                r.update(wait=1, code='4821')
+                 'owner': False, 'wait': 1}
+            if self.hub:                         # hub_pair.h: askCode(key), the 4 digits as text
+                h = hmac.new(self.key, b'code', hashlib.sha256).digest()
+                r['code'] = self.sent_code = '%04d' % (((h[0] << 8) | h[1]) % 10000)
             return 200, json.dumps(r).encode()
         if path == '/x':
             self.frames.append(data)
@@ -1258,7 +1260,8 @@ class FakeController:
 
 @unittest.skipUnless(blinds_client, "needs the 'cryptography' package")
 class BlindsClientTalks(unittest.TestCase):
-    """blinds_client.py against a fake controller: pairing, asking, sealed commands and the command line."""
+    """blinds_client.py against a fake controller through a Tilt Hub path: a Join request, sealed commands and the
+    command line."""
 
     def setUp(self):
         import shutil
@@ -1267,7 +1270,7 @@ class BlindsClientTalks(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.d)
         self.c = FakeController()
         for target, value in [('STORE', os.path.join(self.d, 'c.json')), ('http', self.c.http), ('WHO', 'mac'),
-                              ('IP', '192.0.2.1')]:
+                              ('IP', '192.0.2.1/hub')]:
             p = mock.patch.object(blinds_client, target, value)
             p.start()
             self.addCleanup(p.stop)
@@ -1278,12 +1281,48 @@ class BlindsClientTalks(unittest.TestCase):
             f(*args, **kw)
         return said.getvalue()
 
-    def test_pair_saves_the_key_the_controller_derived(self):
-        self.assertEqual(self.quietly(blinds_client.pair, 'Mac'), 'paired as Mac (owner)\n')
+    def test_ask_saves_the_key_the_controller_derived(self):
+        self.quietly(blinds_client.ask, 'Mac')
         me = blinds_client.load()['mac']
         self.assertEqual((me['cid'], bytes.fromhex(me['key']), me['ctr']), (self.c.cid.hex(), self.c.key, 0))
-        self.assertEqual(self.c.paths, ['/x/pair'])
+        self.assertEqual(self.c.paths, ['/x/ask'])
         self.assertEqual(self.c.bodies[0]['name'], 'Mac')
+
+    def test_pair_is_gone(self):
+        # a first Pairing cannot work here: a controller takes its first Owner over Bluetooth, a hub with its Setup code
+        with self.assertRaises(SystemExit) as e:
+            blinds_client.main(['pair'])
+        self.assertEqual(str(e.exception), 'unknown command "pair" (hello, ask, get)')
+        self.assertEqual(self.c.paths, [])
+        self.assertFalse(hasattr(blinds_client, 'pair'))
+
+    def test_an_address_that_is_not_a_hub_path_is_refused_before_anything_is_sent(self):
+        from unittest import mock
+        for args, env in [(['hello', '--ip', '192.0.2.9'], None), (['hello', '--ip', '192.0.2.9/x'], None),
+                          (['hello', '--ip', '192.0.2.9/c/'], None), (['hello', '--ip', '192.0.2.9/hub/c/ab'], None),
+                          (['hello'], ''), (['get', '/api/s'], '192.168.50.135')]:
+            with self.subTest(args=args, env=env), mock.patch.object(blinds_client, 'IP', env), \
+                    self.assertRaises(SystemExit) as e:
+                blinds_client.main(list(args))
+            self.assertIn('<hub>/hub', str(e.exception))
+            self.assertIn('<hub>/c/<id>', str(e.exception))
+        self.assertEqual(self.c.paths, [])
+
+    def test_no_address_at_all_is_refused(self):
+        import subprocess
+        env = dict(os.environ)
+        env.pop('BLINDS_IP', None)
+        r = subprocess.run([sys.executable, os.path.join(HERE, 'blinds_client.py'), 'hello'], capture_output=True,
+                           text=True, env=env, timeout=30)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('<hub>/c/<id>', r.stderr)
+
+    def test_a_hub_path_is_taken(self):
+        import json
+        for ip in ('192.0.2.9/hub', '192.0.2.9/c/a0b1c2d3e4f5', 'hub.local:8080/hub'):
+            with self.subTest(ip=ip):
+                self.assertEqual(json.loads(self.quietly(blinds_client.main, ['hello', '--ip', ip]))['boot'], 'a1b2c3d4')
+                self.assertEqual(blinds_client.IP, ip)
 
     def test_hex_is_read_lower_case_only(self):
         # as the firmware reads it (tilt_hex.h unhex, #349): an id has one spelling
@@ -1294,7 +1333,7 @@ class BlindsClientTalks(unittest.TestCase):
             self.assertIn('the saved id is not lower-case hex', str(e.exception))
 
     def test_a_saved_id_in_upper_case_is_refused_before_anything_is_sent(self):
-        self.quietly(blinds_client.pair, 'Mac')
+        self.quietly(blinds_client.ask, 'Mac')
         d = blinds_client.load()
         d['mac']['cid'] = d['mac']['cid'].upper().replace('0', 'A')
         blinds_client.save(d)
@@ -1305,7 +1344,7 @@ class BlindsClientTalks(unittest.TestCase):
         self.assertEqual(self.c.paths, [])
 
     def test_a_boot_id_in_upper_case_is_refused(self):
-        self.quietly(blinds_client.pair, 'Mac')
+        self.quietly(blinds_client.ask, 'Mac')
         real = self.c.http
         with mock.patch.object(blinds_client, 'http', lambda p, data=None: (200, b'{"boot":"A1B2C3D4"}') if p == '/x/hello' else real(p, data)):
             with self.assertRaises(SystemExit) as e:
@@ -1315,23 +1354,35 @@ class BlindsClientTalks(unittest.TestCase):
     def test_a_wrong_check_is_not_trusted_and_nothing_is_saved(self):
         self.c.wrong_check = True
         with self.assertRaises(SystemExit) as e:
-            blinds_client.pair('Mac')
+            blinds_client.ask('Mac')
         self.assertIn('not trusted', str(e.exception))
         self.assertEqual(blinds_client.load(), {})
 
-    def test_a_refused_pairing_shows_the_status(self):
-        self.c.refuse = (403, b'owned')
+    def test_a_refused_join_request_shows_the_status(self):
+        self.c.refuse = (403, b'full')
         with self.assertRaises(SystemExit) as e:
-            blinds_client.pair('Mac')
-        self.assertEqual(str(e.exception), 'pairing refused: 403 owned')
+            blinds_client.ask('Mac')
+        self.assertEqual(str(e.exception), 'join request refused: 403 full')
+        self.assertEqual(blinds_client.load(), {})
 
-    def test_ask_posts_to_ask_and_prints_the_wait_code(self):
+    def test_the_join_code_matches_the_firmware_and_the_app(self):
+        # askCode in tilt_pair.h, Secure.swift's code: the vector pair_test.cpp and the app's test pin
+        self.assertEqual(blinds_client.join_code(bytes(range(32))), '1585')
+
+    def test_ask_to_a_controller_prints_the_code_from_the_key(self):
+        # a controller's Join answer has no "code" (sec.h pairAnswer(..., nullptr)); the Owner checks these 4 digits
         said = self.quietly(blinds_client.main, ['ask', 'Den'])
-        self.assertEqual(said, 'asked to join as Den: an owner lets it in (code 4821)\n')
+        self.assertEqual(said, 'asked to join as Den: an owner lets it in (code %s)\n' % blinds_client.join_code(self.c.key))
+        self.assertNotIn('?', said)
         self.assertEqual(self.c.paths, ['/x/ask'])
 
+    def test_ask_to_the_hub_prints_the_code_the_hub_sent(self):
+        self.c.hub = True
+        said = self.quietly(blinds_client.main, ['ask', 'Den'])
+        self.assertEqual(said, 'asked to join as Den: an owner lets it in (code %s)\n' % self.c.sent_code)
+
     def test_call_opens_the_answer(self):
-        self.quietly(blinds_client.pair, 'Mac')
+        self.quietly(blinds_client.ask, 'Mac')
         self.assertEqual(blinds_client.call('/api/s'), '{"cmd":"/api/s"}')
         self.assertEqual(self.c.seen, ['/api/s'])
         pkt, out = blinds_client.call('/api/dev', raw_out=True)
@@ -1340,7 +1391,7 @@ class BlindsClientTalks(unittest.TestCase):
         self.assertEqual(len(self.c.frames), 3)
 
     def test_a_409_is_tried_once_more_with_a_fresh_boot_id(self):
-        self.quietly(blinds_client.pair, 'Mac')
+        self.quietly(blinds_client.ask, 'Mac')
         self.c.conflicts = 1
         self.assertEqual(blinds_client.call('/api/s'), '{"cmd":"/api/s"}')
         self.assertEqual([f[8:12].hex() for f in self.c.frames], ['a1b2c3d4', '0badf00d'])
@@ -1348,7 +1399,7 @@ class BlindsClientTalks(unittest.TestCase):
         self.assertEqual(blinds_client.call('/api/s'), 'refused: 409 stale')
 
     def test_another_refusal_comes_back_as_refused(self):
-        self.quietly(blinds_client.pair, 'Mac')
+        self.quietly(blinds_client.ask, 'Mac')
         d = blinds_client.load()
         d['mac']['cid'] = 'ffffffffffffffff'
         blinds_client.save(d)
@@ -1357,7 +1408,7 @@ class BlindsClientTalks(unittest.TestCase):
 
     def test_the_saved_counter_never_goes_down(self):
         import time
-        self.quietly(blinds_client.pair, 'Mac')
+        self.quietly(blinds_client.ask, 'Mac')
         ahead = int(time.time() * 1000) + 10 ** 9
         d = blinds_client.load()
         d['mac']['ctr'] = ahead
@@ -1366,16 +1417,16 @@ class BlindsClientTalks(unittest.TestCase):
         self.assertEqual(blinds_client.load()['mac']['ctr'], ahead + 1)
         self.assertEqual(self.c.last_ctr, ahead + 1)
 
-    def test_no_saved_identity_says_pair_first(self):
+    def test_no_saved_identity_says_ask_first(self):
         with self.assertRaises(SystemExit) as e:
             blinds_client.call('/api/s')
-        self.assertIn('pair first', str(e.exception))
+        self.assertEqual(str(e.exception), 'no saved identity "mac": ask first')
 
     def test_the_command_line(self):
         import json
-        self.assertEqual(json.loads(self.quietly(blinds_client.main, ['hello', '--ip', '192.0.2.9']))['boot'], 'a1b2c3d4')
-        self.assertEqual(blinds_client.IP, '192.0.2.9')
-        self.quietly(blinds_client.main, ['--as', 'den', 'pair'])
+        self.assertEqual(json.loads(self.quietly(blinds_client.main, ['hello', '--ip', '192.0.2.9/hub']))['boot'], 'a1b2c3d4')
+        self.assertEqual(blinds_client.IP, '192.0.2.9/hub')
+        self.quietly(blinds_client.main, ['--as', 'den', 'ask'])
         self.assertEqual(list(blinds_client.load()), ['den'])
         self.assertEqual(self.c.bodies[0]['name'], 'Mac test')
         self.assertEqual(self.quietly(blinds_client.main, ['get', '/api/s']), '{"cmd":"/api/s"}\n')
@@ -1384,7 +1435,8 @@ class BlindsClientTalks(unittest.TestCase):
             blinds_client.main(['get', '/api/s'])
         self.assertEqual(str(e.exception), 'refused: 500 busy')
         for args, said in [(['--ip'], '--ip needs a value'), (['get'], 'usage: blinds_client.py get'),
-                           (['join', 'x'], 'unknown command "join"'), (['fly'], 'unknown command "fly"')]:
+                           (['join', 'x'], 'unknown command "join"'),
+                           (['fly'], 'unknown command "fly" (hello, ask, get)')]:
             with self.assertRaises(SystemExit) as e:
                 blinds_client.main(args)
             self.assertIn(said, str(e.exception))
