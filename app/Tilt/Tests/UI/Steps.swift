@@ -127,6 +127,7 @@ extension XCUIApplication {
             // Not pressable after a minute: something covers it (a drawer that did not close, #388). A press there
             // lands on what covers it and runs that button's action, so fail now, naming the cause.
             if XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: pressable, object: e)], timeout: 60) != .completed {
+                if choice.exists { return }     // a late menu from the last try opened over it: the hold took
                 XCTFail("\(what) is covered or off screen; buttons: \(shown)")
                 return
             }
@@ -173,10 +174,15 @@ extension XCUIApplication {
         XCTFail("the drawer never closed: \(what); buttons: \(shown)")
     }
     /// Move a slider to a place (0 to 1), and again if it is not there, 3 tries. Sliding twice to the same place does
-    /// nothing twice.
+    /// nothing twice. The goal must be away from where the slider starts: one it already reads would pass a lost
+    /// slide unseen (#389's review).
     func slide(_ slider: XCUIElement, to goal: CGFloat, _ what: String) {
         wait(slider, what)
         let there = { abs(slider.normalizedSliderPosition - goal) <= 0.1 }
+        if there() {
+            XCTFail("\(what) already reads \(slider.normalizedSliderPosition), near \(goal): pick a goal it does not read, or the check proves nothing")
+            return
+        }
         for n in 0..<3 {
             if n > 0 {
                 if there() { return }

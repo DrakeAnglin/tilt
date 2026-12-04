@@ -50,6 +50,7 @@ final class DemoFlowsUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter().wait(for: [moved], timeout: 3), .timedOut, "the drawer's close moved the blind: \(sent), now \(left.label)")
         XCTAssertTrue(app.button("Close All").isHittable, "Close All can be pressed once the drawer is closed")
+        XCTAssertEqual(left.label, sent, "the Left card after the drawer's close")
         // the room's bar: hold Close All for its choices, then pick a tilt
         app.hold(app.button("Close All"), "Close All on the room's page", opens: app.button("Set Tilt…"))
         app.pick(app.button("Set Tilt…"), "Set Tilt in the hold menu")
@@ -89,7 +90,8 @@ final class DemoFlowsUITests: XCTestCase {
         XCTAssertTrue(monday.wait(for: \.isSelected, toEqual: !onMondays, timeout: 15), "Monday changes when tapped")
         app.tap(app.button(startingWith: "Tilt"), "the Tilt picker", shows: app.button("Other"))
         app.pick(app.button("Other"), "a tilt of my own")
-        app.slide(app.sliders.firstMatch, to: 0.75, "the tilt slider")
+        // Other starts the tilt at 50 (0.75 on the slider): the goal is away from it, so the check can fail.
+        app.slide(app.sliders.firstMatch, to: 0.25, "the tilt slider")
         app.flip("All Blinds")
         // every blind starts picked: a tap takes Middle off, and its check (Selected) goes
         let middle = app.button("Middle")
