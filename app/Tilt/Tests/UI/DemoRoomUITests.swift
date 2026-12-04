@@ -38,7 +38,7 @@ final class DemoRoomUITests: XCTestCase {
     func testPullingDownTheBlindsPageKeepsTheRoom() {
         let app = launch()
         XCTAssertTrue(room(app).waitForExistence(timeout: 20))
-        room(app).swipeDown(velocity: .slow)
+        room(app).swipeDown(velocity: .slow)     // bare on purpose: the test passes the same whether the pull took (#388)
         XCTAssertTrue(room(app).waitForExistence(timeout: 10), "the room is still there after the pull")
         XCTAssertTrue(says(app, "Mixed tilts").waitForExistence(timeout: 10), "and still says what it said")
     }
