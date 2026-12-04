@@ -28,6 +28,7 @@ _Avoid_: hub (alone, when someone else's Thread border router could be meant), b
 
 **Port**:
 A numbered slot (1-3) on a controller. A blind is bound to a port; the blind's name in the app stays the same if its cord moves to another port.
+A board may have fewer than three: a v3 board with its end section sawn off has Port 1 only. A Port the board does not have is never shown (not in the app, not in Apple Home). That is not the same as an empty Port, which is there with nothing plugged in. A Port keeps its number either way.
 
 **Facing**:
 The compass direction (north, south, east, west) a blind's window faces. It matters for sun, so it is the likely basis for grouping blinds. How blinds are grouped is not decided yet.

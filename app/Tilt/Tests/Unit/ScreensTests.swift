@@ -12,10 +12,11 @@ final class ScreensTests: XCTestCase {
 
     /// One blind in a state answer.
     private func blind(_ name: String, tilt: Double? = 0, cal: Int = 1, pres: Int = 1, seen: Int = 1, hid: Int = 0, mov: Int = 0, q: Int = 0,
-                       last: String = "ok") -> [String: Any] {
+                       last: String = "ok", there: Int? = nil) -> [String: Any] {
         var b: [String: Any] = ["name": name, "hid": hid, "pres": pres, "seen": seen, "cal": cal, "tgt": tilt ?? 0, "mov": mov, "q": q, "fav": 0,
                                 "ang": 0, "last": last]
         if let tilt { b["tilt"] = tilt }
+        if let there { b["there"] = there }
         return b
     }
     /// A controller whose state is these blinds (read once), on this phone as an Owner or a Guest.
@@ -51,6 +52,8 @@ final class ScreensTests: XCTestCase {
         // an old firmware, a hidden blind and two empty ports, one still moving
         let old = await room([blind("A", mov: 1), blind("B", hid: 1), blind("C", pres: 0), blind("D", pres: 0)], v: "2.1.0", mv: 0)
         XCTAssertTrue(old.needsUpdate)
+        XCTAssertEqual(old.state?.roomBlinds.map(\.port), [0], "the hidden blind and the empty ports get no card")
+        XCTAssertEqual(old.state?.emptyPorts, 2, "two empty ports")
         await show(NavigationStack { RoomView(controller: old) }, model([old]))
         // not read yet, and not answering
         let none = await Fixture.controller(read: false)
@@ -58,6 +61,15 @@ final class ScreensTests: XCTestCase {
         let away = await room([blind("A")], online: false)
         XCTAssertEqual(away.reach, .unreachable)
         await show(NavigationStack { RoomView(controller: away) }, model([away]))
+    }
+
+    /// A v3 board with its end section sawn off (#386): Ports 2 and 3 are not there, so one card and no empty-ports line.
+    func testAOnePortRoomShowsOneCardAndNoEmptyPorts() async {
+        let one = await room([blind("A"), blind("Blind 2", tilt: nil, cal: 0, pres: 0, there: 0), blind("Blind 3", tilt: nil, cal: 0, pres: 0, there: 0)], v: "2.3.1")
+        XCTAssertEqual(one.state?.roomBlinds.map(\.port), [0], "one card, for Port 1")
+        XCTAssertEqual(one.state?.emptyPorts, 0, "no \"2 empty ports\" line")
+        XCTAssertEqual(one.state?.b.filter(\.listed).count, 1, "the widget and Siri list one blind too")
+        await show(NavigationStack { RoomView(controller: one) }, model([one]))
     }
 
     func testABlindsDrawerInEachState() async {

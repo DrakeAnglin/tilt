@@ -218,8 +218,8 @@ joined to the board by a 19 mm neck with a printed **cut line**.
 - **The board can tell whether the section is there.** The enable pins of ports 2 and 3 (GPIO5 and GPIO1) each run
   across the neck to a 100 kΩ pull-up on the section. With the pin's own pull-down switched on, the pin reads about
   1 V if its port is there and 0 V if the section is sawn off (or that port's parts are left out). So the firmware
-  knows how many ports the board has, port by port, and the hub and the app need never offer more blinds than
-  that. It is a hard-wired marker with no added part and no extra pin. The one spare pin (GPIO15) is not used for
+  knows how many ports the board has, port by port, and says so (`there` in `/api/cfg`, `/api/s` and the push to
+  the hub), so the hub and the app never offer more blinds than that. It is a hard-wired marker with no added part and no extra pin. The one spare pin (GPIO15) is not used for
   it: it also drives a light on the ESP board, which would blur the reading. Not built or tested yet.
 ### 8. No power monitor chip; three sense lines instead
 | Signal | Pin | Tells the firmware |
@@ -791,8 +791,10 @@ A port the board does not have is never switched on, reads as "no tilter", and a
 - GPIO8 reads cleanly with the ESP board's own light on it;
 - the sensor's full scale (the 0.04 V) against a real reading at the 0/360 point.
 
-**Not done:** the hub and the app still show three blinds for every controller; hiding the ports a board does not
-have is a follow-up. Telling a panel from a charger at the one jack is not done either.
+The controller reports which ports are there (#386): the hub makes no Apple Home tile and the app shows no blind
+for a port the board does not have.
+
+**Not done:** telling a panel from a charger at the one jack.
 
 ## First-board checks
 
@@ -803,3 +805,4 @@ have is a follow-up. Telling a panel from a charger at the one jack is not done 
 4. A panel in sun in place of the charger: charging starts by itself.
 5. All three ports moving at once on a 3.5 V cell: no restart, sensors read.
 6. Idle current with a meter in the cell lead.
+7. A one-port board (end section sawn off): one blind in the app and one tile in Apple Home.

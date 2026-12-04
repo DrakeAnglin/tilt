@@ -86,7 +86,7 @@ struct ControllerSettingsView: View {
                 if page.owner { Section { LetSomeoneInRows() } header: { Text("Let Someone In") } }
               if page.owner {
                 Section {
-                    ForEach(Array(cfg.b.enumerated()), id: \.offset) { i, b in
+                    ForEach(cfg.blindRows, id: \.port) { i, b in
                         NavigationLink {
                             BlindSettingsView(controller: controller, index: i, blind: b) { await page.load() }
                         } label: {
@@ -191,7 +191,7 @@ final class ControllerSettingsModel {
     func blindNote(_ i: Int, _ b: ControllerConfig.Blind) -> String {
         let s = controller.state?.b[safe: i]
         if b.hid == 1 { return "Port \(i + 1) · hidden" }
-        if let s, s.seen == 1, s.pres == 0 { return "Port \(i + 1) · nothing plugged in" }
+        if let s, s.emptyPort { return "Port \(i + 1) · nothing plugged in" }
         if blindNeedsSetup(i) { return "Port \(i + 1) · Setup required" }
         return "Port \(i + 1)"
     }

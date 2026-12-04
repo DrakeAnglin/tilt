@@ -125,8 +125,14 @@ enum TiltWords {
             }
         }
     }
+    /// The developer page's note after a Port's sensor: a Port the board does not have ("there" 0, #386), or one with
+    /// nothing plugged in.
+    static func portNote(there: Double?, pres: Double?) -> String {
+        if there == 0 { return " · not on this board" }
+        return pres == 1 ? "" : " · nothing plugged in"
+    }
     static func status(_ b: BlindState) -> String {
-        if b.seen == 1 && b.pres == 0 { return "Not connected" }
+        if b.emptyPort { return "Not connected" }
         if b.cal == 0 { return "Setup required" }
         if b.mov == 1 { return "Moving to \(long(b.tgt).lowercased())" }
         if b.q == 1 { return "Waiting its turn" }
