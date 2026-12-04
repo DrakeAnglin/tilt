@@ -42,7 +42,12 @@ final class DemoFlowsUITests: XCTestCase {
         let sent = left.label
         app.closeDrawer("the blind's drawer")
         // The close drags the grab bar, never the picture: the blind stays where the slider sent it (#388).
-        let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in left.label != sent }, object: nil)
+        // A snapshot, and only a label that reads: while the room's page redraws after the close, a look at the card
+        // can come back empty for a moment, which is not a move (seen on CI in #388's pull request).
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let now = (try? left.snapshot())?.label, !now.isEmpty else { return false }
+            return now != sent
+        }, object: nil)
         XCTAssertEqual(XCTWaiter().wait(for: [moved], timeout: 3), .timedOut, "the drawer's close moved the blind: \(sent), now \(left.label)")
         XCTAssertTrue(app.button("Close All").isHittable, "Close All can be pressed once the drawer is closed")
         // the room's bar: hold Close All for its choices, then pick a tilt
