@@ -1,5 +1,6 @@
 // The steps the UI tests share. Each one looks first, acts, and checks that the act took: on a slow CI runner a tap or
 // a hold is sometimes lost, and a step that tries again (and still checks the result) hides nothing (#336).
+// So a test file calls no bare tap(), swipe…(), press or adjust of its own: it uses a step from here (#388).
 import XCTest
 
 extension XCUIApplication {
@@ -123,7 +124,12 @@ extension XCUIApplication {
             if choice.exists { return }
             if n > 0 { again(what) }
             wait(e, what)
-            _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: pressable, object: e)], timeout: 60)
+            // Not pressable after a minute: something covers it (a drawer that did not close, #388). A press there
+            // lands on what covers it and runs that button's action, so fail now, naming the cause.
+            if XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: pressable, object: e)], timeout: 60) != .completed {
+                XCTFail("\(what) is covered or off screen; buttons: \(shown)")
+                return
+            }
             _ = soon(10) {
                 let first = (try? e.snapshot())?.frame
                 Thread.sleep(forTimeInterval: 0.2)
@@ -149,13 +155,54 @@ extension XCUIApplication {
             XCTAssertTrue(button(startingWith: "Close").exists || button(startingWith: "Open").exists, "Stop shows while the blinds move, or the move is already over")
         }
     }
+    /// Close the blind's drawer: drag its grab bar to the bottom of the screen, until the grab bar is gone, 3 tries.
+    /// Never a swipe from the screen's center: that lands on the drawer's picture, which has a drag of its own, and
+    /// then the picture moves the blind and the drawer stays (#388).
+    func closeDrawer(_ what: String) {
+        let grabber = buttons["Sheet Grabber"].firstMatch
+        wait(grabber, "the grab bar of \(what)")
+        for n in 0..<3 {
+            if n > 0 {
+                if !grabber.exists { return }
+                again(what)
+            }
+            grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.99)), withVelocity: .fast, thenHoldForDuration: 0)
+            if grabber.waitForNonExistence(timeout: 10) { return }
+        }
+        XCTFail("the drawer never closed: \(what); buttons: \(shown)")
+    }
+    /// Move a slider to a place (0 to 1), and again if it is not there, 3 tries. Sliding twice to the same place does
+    /// nothing twice.
+    func slide(_ slider: XCUIElement, to goal: CGFloat, _ what: String) {
+        wait(slider, what)
+        let there = { abs(slider.normalizedSliderPosition - goal) <= 0.1 }
+        for n in 0..<3 {
+            if n > 0 {
+                if there() { return }
+                again(what)
+            }
+            slider.adjust(toNormalizedSliderPosition: goal)
+            if soon(10, there) { return }
+        }
+        XCTFail("\(what) reads \(slider.normalizedSliderPosition), not \(goal)")
+    }
     /// Empty a text field and type into it.
     func retype(_ field: XCUIElement, _ text: String, _ what: String) {
         wait(field, what)
-        field.tap()
-        // The first keyboard on a new simulator can take a minute on a slow CI runner: a look at the field before it
-        // is up timed out (#336).
-        if !keyboards.firstMatch.waitForExistence(timeout: 90) { XCTFail("no keyboard for \(what)") }
+        // A tap on the field that is lost brings no keyboard: tap again while none is up, 3 tries (#388). The first
+        // keyboard on a new simulator can take a minute on a slow CI runner: a look at the field before it is up
+        // timed out (#336), so the last word is a 90 s wait.
+        let keyboard = keyboards.firstMatch
+        for n in 0..<3 {
+            if n > 0 {
+                if keyboard.exists { break }
+                again(what)
+            }
+            field.tap()
+            if keyboard.waitForExistence(timeout: 30) { break }
+        }
+        if !keyboard.waitForExistence(timeout: 90) { XCTFail("no keyboard for \(what)") }
         // The field's value can lag behind what was typed on a slow runner: a short read left letters of the old name
         // in front ("EEvening Glow", #355). So each try puts the cursor at the end, deletes more than any name here,
         // and waits for the value to read right before it tries again.
