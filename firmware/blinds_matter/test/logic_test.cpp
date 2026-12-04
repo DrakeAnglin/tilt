@@ -1347,7 +1347,7 @@ int main() {
           "analog only for a tilter plugged in, checked, with no PWM");
   }
   // "there" as the Tilt Hub reads it from a push: not said, not a number or 0 is every Port; else the Ports' bits
-  CHECK(thereOfWire(false, 0) == 7 && thereOfWire(true, 0) == 7 && thereOfWire(true, NAN) == 7 && thereOfWire(true, INFINITY) == 7, "there: not said, 0 or not a number: all three Ports");
+  CHECK(thereOfWire(false, 0) == 7 && thereOfWire(true, 0) == 7 && thereOfWire(true, NAN) == 7 && thereOfWire(true, INFINITY) == 7 && thereOfWire(true, 1e300) == 7 && thereOfWire(true, -1e300) == 7, "there: not said, 0 or not a number: all three Ports");
   CHECK(thereOfWire(true, 1) == 1 && thereOfWire(true, 3) == 3 && thereOfWire(true, 7) == 7, "there: 1, 3 and 7 are those Ports");
   CHECK(thereOfWire(true, 9) == 1 && thereOfWire(true, 255) == 7 && thereOfWire(true, 8) == 7, "there: bits above the Ports are cut (and nothing left is all)");
   std::string write = readFile("wire/slot_write.txt");       // the app's command that writes slot 2 of the fixture

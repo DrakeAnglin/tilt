@@ -106,15 +106,16 @@ enum ScenePlan {
 
     /// The writes that save (or delete) a Scene: its part on each controller it covers, and a delete on each other
     /// controller that has it. Only controllers in `read` are written; a Scene with blinds on a controller not in `read`
-    /// and not `localOnly` (firmware without Scenes, whose part stays on the phone) cannot be saved now.
-    static func writes(_ s: BlindScene, delete: Bool = false, read: [String: [SceneSlot]], localOnly: Set<String> = [], ports: [String: Int] = [:]) throws(PlanProblem) -> [SceneWrite] {
+    /// and not `localOnly` (firmware without Scenes, whose part stays on the phone) cannot be saved now. `limits`: each
+    /// controller's Ports (a controller not in it has the fallback); a Port its board does not have is never written.
+    static func writes(_ s: BlindScene, delete: Bool = false, read: [String: [SceneSlot]], localOnly: Set<String> = [], limits: [String: ControllerLimits] = [:]) throws(PlanProblem) -> [SceneWrite] {
         for t in s.tilts.keys where read[t.controller] == nil && !localOnly.contains(t.controller) { throw .notRead(controller: t.controller) }
         var out: [SceneWrite] = []
         for c in read.keys.sorted() {
-            let n = ports[c] ?? ControllerLimits.fallback.ports
+            let lim = limits[c] ?? .fallback
             var mask = 0
-            var t = Array(repeating: 0, count: n)
-            if !delete { for (b, v) in s.tilts where b.controller == c && b.blind < n { mask |= 1 << b.blind; t[b.blind] = v } }
+            var t = Array(repeating: 0, count: lim.ports)
+            if !delete { for (b, v) in s.tilts where b.controller == c && lim.portThere(b.blind) { mask |= 1 << b.blind; t[b.blind] = v } }
             let has = read[c]!.contains { $0.gid == s.gid }
             if mask == 0 && !has { continue }
             if mask != 0 && !has && read[c]!.count >= perController { throw .full(controller: c) }

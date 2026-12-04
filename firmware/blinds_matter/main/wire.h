@@ -134,7 +134,7 @@ inline std::string ctrlHelloJson(const WireHello &h) {
 const int WIRE_PORTS = 3;
 inline int thereOfWire(bool said, double value) {
   const int all = (1 << WIRE_PORTS) - 1;
-  if (!said || !std::isfinite(value)) return all;
+  if (!said || !std::isfinite(value) || std::fabs(value) > 1e9) return all;   // past any int: not a number of Ports
   int v = (int)((long long)value & all);
   return v ? v : all;
 }

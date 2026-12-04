@@ -13,6 +13,7 @@
 #include "wire.h"                                // queryValue: the one query parser (the handlers read through it too)
 
 const int PORTS = 3;                                         // a controller has 3 ports
+static_assert(PORTS == WIRE_PORTS, "the wire's Ports (wire.h) are the controller's");
 
 // ---- angles
 inline float angDiff(float to, float from) { return fmodf(to - from + 540.0f, 360.0f) - 180.0f; }   // shortest, -180..180

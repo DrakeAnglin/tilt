@@ -57,6 +57,13 @@ extension ControllerState {
     var roomBlinds: [(port: Int, blind: BlindState)] { b.enumerated().filter { $0.element.listed }.map { ($0.offset, $0.element) } }
     /// The empty Ports the room page mentions: not hidden, nothing plugged in. A Port the board does not have is not one.
     var emptyPorts: Int { b.filter { $0.hid == 0 && $0.emptyPort }.count }
+    /// The blinds the Schedule and Scene editors offer, by Port: not hidden and on the board (an empty Port too: a
+    /// Schedule or Scene may cover a blind plugged in later).
+    var pickBlinds: [(port: Int, blind: BlindState)] { b.enumerated().filter { $0.element.hid == 0 && $0.element.portThere }.map { ($0.offset, $0.element) } }
+    /// Its Ports as /api/s tells them: how many, and which the board has.
+    var portLimits: ControllerLimits {
+        ControllerLimits(ports: b.count, slots: ControllerLimits.fallback.slots, there: b.indices.reduce(0) { b[$1].portThere ? $0 | 1 << $1 : $0 })
+    }
 }
 
 /// Saved on the phone (not secret). The key itself is in the Keychain under `id`.

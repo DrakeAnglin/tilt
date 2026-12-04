@@ -432,6 +432,10 @@ let away = ScenePlan.scenes(read: ["den": homeScenes["den"]!], kept: [movie])
 check(away[0].tilts[atHall(1)] == 0 && away[0].tilts[atDen(2)] == -50, "a controller that did not answer: its part comes from the phone's copy")
 check((try? ScenePlan.writes(movie, read: ["den": []])) == nil, "saving a Scene with blinds on a controller that did not answer is refused")
 check((try? ScenePlan.writes(movie, read: ["den": []], localOnly: ["hall"]))?.count == 1, "old firmware: its part stays on the phone, the rest is saved")
+// a board with Port 1 only (#386): a missing Port's bit and tilt are never written into a Scene
+let sawn = BlindScene(name: "Sawn", tilts: [BlindTarget(controller: "den", blind: 0): 30, BlindTarget(controller: "den", blind: 2): -50], gid: 9)
+let sawnWrite = (try? ScenePlan.writes(sawn, read: ["den": []], limits: ["den": ControllerLimits(ports: 3, slots: 8, there: 1)]))?.first?.value
+check(sawnWrite?.mask == 0b001 && sawnWrite?.t == [30, 0, 0], "a Scene on a one-port board: only Port 1 is written (got \(String(describing: sawnWrite)))")
 // Names: kept as typed (quotes, curly apostrophe, accents, emoji), cut like the controller cuts them (wire.h keptName).
 check(ScenePlan.fitName("Mom\u{2019}s caf\u{E9} \u{1F3AC}") == "Mom\u{2019}s caf\u{E9} \u{1F3AC}" && ScenePlan.fitName("Movie \"night\"") == "Movie \"night\"", "a Scene name is kept as typed")
 check(ScenePlan.fitName(String(repeating: "x", count: 46) + "\u{1F3AC}") == String(repeating: "x", count: 46), "a name that does not fit is cut before the character, at 47 bytes")

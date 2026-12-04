@@ -71,15 +71,16 @@ final class SceneStore {
         var s = scene
         s.name = ScenePlan.fitName(s.name)                  // what the controller keeps, so every phone reads back the same
         if s.name.isEmpty { s.name = "Scene" }
-        s.tilts = s.tilts.filter { t in controllers.contains { $0.id == t.key.controller } }
+        // a controller not on this phone, or a Port its board does not have (#386), is left out
+        s.tilts = s.tilts.filter { t in controllers.first { $0.id == t.key.controller }.map { $0.state?.b[safe: t.key.blind]?.portThere ?? true } ?? false }
         if s.gid == 0 { s.gid = UInt32.random(in: 1...UInt32.max) }
         s.ver = UInt32(Date().timeIntervalSince1970)
         let name = { (id: String) in controllers.first { $0.id == id }?.state?.name ?? "A controller" }
-        let ports = Dictionary(uniqueKeysWithValues: controllers.compactMap { c in c.state.map { (c.id, $0.b.count) } })
+        let limits = Dictionary(uniqueKeysWithValues: controllers.compactMap { c in c.state.map { (c.id, $0.portLimits) } })
         // A controller that did not answer last time, or had firmware without Scenes, may have since: ask again first.
         if s.tilts.keys.contains(where: { read[$0.controller] == nil }) { _ = await refresh(controllers) }
         let writes: [SceneWrite]
-        do { writes = try ScenePlan.writes(s, delete: delete, read: read, localOnly: localOnly, ports: ports) }
+        do { writes = try ScenePlan.writes(s, delete: delete, read: read, localOnly: localOnly, limits: limits) }
         catch { throw ScenePlan.problem(error, name: name) }
         edits += 1
         do {
@@ -335,12 +336,10 @@ struct ScheduleEditor: View {
                 if !all {
                 ForEach(model.controllers) { c in
                     Section(c.state?.name ?? c.record.name) {
-                        ForEach(Array((c.state?.b ?? []).enumerated()), id: \.offset) { i, b in
-                            if b.hid == 0 {
-                                let t = BlindTarget(controller: c.id, blind: i)
-                                Button { ScheduleEditing.flip(t, in: &schedule) } label: {
-                                    HStack { Text(b.name).foregroundStyle(.primary); Spacer(); if schedule.targets.contains(t) { Image(systemName: "checkmark").fontWeight(.semibold) } }
-                                }
+                        ForEach(c.state?.pickBlinds ?? [], id: \.port) { i, b in
+                            let t = BlindTarget(controller: c.id, blind: i)
+                            Button { ScheduleEditing.flip(t, in: &schedule) } label: {
+                                HStack { Text(b.name).foregroundStyle(.primary); Spacer(); if schedule.targets.contains(t) { Image(systemName: "checkmark").fontWeight(.semibold) } }
                             }
                         }
                     }
@@ -419,18 +418,16 @@ struct SceneEditor: View {
                 }
                 ForEach(model.controllers) { c in
                     Section(c.state?.name ?? c.record.name) {
-                        ForEach(Array((c.state?.b ?? []).enumerated()), id: \.offset) { i, b in
-                            if b.hid == 0 {
-                                let t = BlindTarget(controller: c.id, blind: i)
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Toggle(b.name, isOn: Binding(get: { scene.tilts[t] != nil }, set: { scene.tilts[t] = $0 ? Int(b.tilt ?? 0) : nil }))
-                                    if let v = scene.tilts[t] {
-                                        HStack(spacing: 12) {
-                                            SlatView(tilt: Double(v)).frame(width: 44, height: 56)
-                                            VStack(alignment: .leading) {
-                                                Text(TiltWords.long(Double(v))).font(.footnote).foregroundStyle(.secondary)
-                                                Slider(value: Binding(get: { Double(v) }, set: { scene.tilts[t] = Int($0) }), in: -100...100, step: 5)
-                                            }
+                        ForEach(c.state?.pickBlinds ?? [], id: \.port) { i, b in
+                            let t = BlindTarget(controller: c.id, blind: i)
+                            VStack(alignment: .leading, spacing: 8) {
+                                Toggle(b.name, isOn: Binding(get: { scene.tilts[t] != nil }, set: { scene.tilts[t] = $0 ? Int(b.tilt ?? 0) : nil }))
+                                if let v = scene.tilts[t] {
+                                    HStack(spacing: 12) {
+                                        SlatView(tilt: Double(v)).frame(width: 44, height: 56)
+                                        VStack(alignment: .leading) {
+                                            Text(TiltWords.long(Double(v))).font(.footnote).foregroundStyle(.secondary)
+                                            Slider(value: Binding(get: { Double(v) }, set: { scene.tilts[t] = Int($0) }), in: -100...100, step: 5)
                                         }
                                     }
                                 }
