@@ -242,7 +242,7 @@ esp_err_t hFactory(httpd_req_t *r) {
 // The factory reset itself: no motor runs unasked (motors off and their drivers asleep first), then flash erased and a
 // restart. Never returns.
 void factoryWipe() {
-  for (int i = 0; i < PORTS; i++) { motorRaw(i, 0, 0); digitalWrite(P_EN[i], LOW); }
+  for (int i = 0; i < PORTS; i++) { motorRaw(i, 0, 0); sensorPower(i, false); }
   nvs_flash_deinit();
   nvs_flash_erase();
   esp_restart();

@@ -6,16 +6,18 @@
 typedef int gpio_num_t;
 #define GPIO_NUM_15 15                           // the pins by ESP-IDF's names, as the hub uses them
 typedef enum { GPIO_MODE_DISABLE = 0, GPIO_MODE_INPUT = 1, GPIO_MODE_OUTPUT = 2 } gpio_mode_t;
+typedef int gpio_pulldown_t;
 typedef struct { uint64_t pin_bit_mask; gpio_mode_t mode; int pull_up_en, pull_down_en, intr_type; } gpio_config_t;
 inline esp_err_t gpio_config(const gpio_config_t *c) {
   for (int pin = 0; pin < 64; pin++)
     if (c->pin_bit_mask >> pin & 1) {
       bool out = c->mode == GPIO_MODE_OUTPUT;
       host::board().mode[pin] = out ? 1 : 0;
-      host::board().trace[pin] += out ? "O" : "I";
+      host::board().trace[pin] += out ? "O" : c->mode == GPIO_MODE_INPUT ? "R" : c->pull_down_en ? "D" : "I";
     }
   return ESP_OK;
 }
+inline int gpio_get_level(gpio_num_t pin) { return host::board().in.count(pin) ? host::board().in[pin] : 1; }   // nothing set: pulled up
 inline esp_err_t gpio_set_direction(gpio_num_t pin, gpio_mode_t mode) {
   bool out = mode == GPIO_MODE_OUTPUT;
   host::board().mode[pin] = out ? 1 : 0;

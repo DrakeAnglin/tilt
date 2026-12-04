@@ -36,7 +36,7 @@ void powerSample(bool first = false) {
   if (first) vbat = vbatRest = b;
   else { vbat += (b - vbat) * 0.3f; if (!motorOn) vbatRest += (vbat - vbatRest) * 0.1f; }
   if (first || !lastVddProbe || millis() - lastVddProbe > 400) {
-    float i = readMv(PIN_VIN) * 2.0f / 1000.0f;
+    float i = readMv(PIN_VIN) * vinScale(board) / 1000.0f;
     if (first) vin = i; else vin += (i - vin) * 0.3f;
   }
   if (!powered && vin >= VIN_ON) powered = true;
@@ -46,13 +46,12 @@ void powerSample(bool first = false) {
 void powerBegin() {                             // the dividers' ADC range, then the first readings
   analogSetPinAttenuation(PIN_VBAT, ADC_11db);
   analogSetPinAttenuation(PIN_VIN, ADC_11db);
+  if (board == BOARD_V3) pinMode(PIN_CHG, INPUT_READ);      // the line has its own pull-up on the board
   powerSample(true);
 }
 
 // battPercent(): logic.h
-const char *chargeState() {
-  if (!powered) return "battery";
-  return vbatRest >= 4.12f ? "full" : "charging";
-}
+bool chgLow() { return board == BOARD_V3 && digitalRead(PIN_CHG) == LOW; }   // v3: the charger chip says "charging"
+const char *chargeState() { return chargeStateOf(powered, vbatRest, chgLow()); }   // logic.h
 bool battOkToMove() { return vbatRest >= VBAT_CUTOFF; }   // the motor cut-off: the cell only (a weak panel is not charging)
 bool battCritical() { return battLevel(battPercent(vbatRest)) == BATT_CRITICAL; }   // logic.h: Schedules pause

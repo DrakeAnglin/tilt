@@ -6,13 +6,11 @@
 
 // ---- pins (hardware/pcb/netlist.py): per port IN1, IN2, EN, angle
 const int P_IN1[PORTS] = {14, 19, 16}, P_IN2[PORTS] = {18, 20, 17}, P_EN[PORTS] = {7, 5, 1}, P_ANG[PORTS] = {6, 4, 2};
-const int PIN_VBAT = 3, PIN_VIN = 0;            // 1 M / 1 M dividers: battery (LOAD rail), input power (USB / solar)
+const int PIN_VBAT = 3, PIN_VIN = 0;            // dividers: battery (LOAD rail), input power (v2.2: USB / solar; v3: the DC jack)
+const int PIN_CHG = 8;                          // v3 only: the charger chip's status line, low = charging
 const int PWM_HZ = 20000, PWM_BITS = 8;
 
-// ---- sensor (the move's limits: tilter.h)
-// The sensor's supply is this far below the 3.3 V rail (EN pin + 10 ohm). Measured 2026-11-15: at the 0/360 point the
-// output jumped from 62 mV to 2727 mV with the rail at 2.99 V, so full scale (360 deg) = rail - 0.26 V.
-const float EN_DROP_V = 0.26f;
+// ---- sensor (the move's limits: tilter.h). Its supply is a little below the 3.3 V rail: enDropV, logic.h.
 
 // ---- power
 const float VIN_ON = 3.8f, VIN_OFF = 3.3f;      // input power present (USB or strong sun) / gone. USB reads ~4.3 V here.

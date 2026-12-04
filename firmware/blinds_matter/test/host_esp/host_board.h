@@ -84,6 +84,7 @@ struct Board {
   std::map<std::string, std::map<std::string, Entry>> flash;   // namespace -> key -> value
   std::map<std::string, std::map<std::string, char>> kind;    // a value that is not a blob: 's' a string, 'u' a u32 (none: a u8)
   std::vector<std::string> handles;                    // nvs_handle_t n is the namespace handles[n - 1]
+  std::map<int, int> in;                               // per pin: the level a digital read gives (setPinIn)
   std::map<int, int> mode, level, mv;                  // per pin: GPIO mode (0 off, 1 out), level, millivolts on it
   std::map<int, std::deque<int>> mvQueue;              // per pin: readings for the next ADC reads, one each
   std::function<bool(int pin, int *mv)> adcSource;     // asked first on every ADC read: true = it answered
@@ -180,6 +181,7 @@ inline std::string flashStr(const char *ns, const char *key) {   // "" when ther
 
 // ---- pins
 inline void setMilliVolts(int pin, int mv) { board().mv[pin] = mv; }
+inline void setPinIn(int pin, int level) { board().in[pin] = level; }
 inline void queueMilliVolts(int pin, std::vector<int> mvs) { for (int v : mvs) board().mvQueue[pin].push_back(v); }
 inline void adcSource(std::function<bool(int, int *)> src) { board().adcSource = src; }
 inline int adcRead(int pin) {                          // what an ADC read of the pin gives, in millivolts

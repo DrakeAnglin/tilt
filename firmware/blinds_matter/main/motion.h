@@ -65,7 +65,7 @@ void motorRaw(int p, int d, int pct) {        // DRV8833 slow decay: one input h
   motOn[p] = d != 0;
   motorOn = motOn[0] || motOn[1] || motOn[2];
 }
-float degOf(float mv) { return constrain(mv / 1000.0f / (vdd - EN_DROP_V), 0.0f, 1.0f) * 360.0f; }   // output is a fraction of the sensor's supply
+float degOf(float mv) { return constrain(mv / 1000.0f / (vdd - enDropV(board)), 0.0f, 1.0f) * 360.0f; }   // output is a fraction of the sensor's supply
 // The rail dips for a millisecond or two whenever Wi-Fi transmits, and the sensor's output dips with it. So the rail is
 // measured just before and just after the angle: if the two disagree, the reading is thrown away and taken again.
 float capLast[PORTS] = {0, 0, 0};
@@ -138,7 +138,8 @@ void noteAngle(int p, float a) {              // a true reading (motor stopped)
 // Analog or PWM? Listen on the line for pulses. A PWM sensor that is resting (no pulses) sits at 0 V or at the supply,
 // an analog one in the middle of its range does not: only then is a port that was PWM taken back to analog.
 uint8_t pwmSaved = 0;                          // which ports were last seen sending PWM (kept in storage)
-void sensorOff(int p) { capStop(p); digitalWrite(P_EN[p], LOW); }
+void sensorPower(int p, bool on) { digitalWrite(P_EN[p], enLevel(board, on)); }   // logic.h: the level differs by board
+void sensorOff(int p) { capStop(p); sensorPower(p, false); }
 void setSignal(int p, bool pwm) {
   if (pwm != (bool)((pwmSaved >> p) & 1)) {
     pwmSaved = pwm ? (pwmSaved | (1 << p)) : (pwmSaved & ~(1 << p));
@@ -171,16 +172,25 @@ void senseWake(int p) {
   if (pwm) capStart(p, P_ANG[p]);
 }
 void pulseRead(int p) {                       // wake the sensor for a moment (blocks ~30 ms). Not during a move.
-  digitalWrite(P_EN[p], HIGH);
+  if (!portThere(p)) { bs[p].seen = true; bs[p].present = false; return; }   // a port this board does not have
+  sensorPower(p, true);
   delay(20);
   senseWake(p);
   noteAngle(p, readAngle(p));
   sensorOff(p);
 }
 void motionBegin() {
+  portsThere = portsOf(board, 0, 0);
+  if (board == BOARD_V3) {                    // which ports are there: the end section's markers (logic.h portsOf)
+    for (int i = 1; i < PORTS; i++) { analogSetPinAttenuation(P_EN[i], ADC_11db); pinMode(P_EN[i], INPUT_PULLDOWN); }
+    delay(30);                                // the gate's 100 nF settles through the pull-down
+    int mv2 = (int)readMv(P_EN[1]), mv3 = (int)readMv(P_EN[2]);
+    portsThere = portsOf(board, mv2, mv3);
+    event("v3 board: port 2 %s (%d mV), port 3 %s (%d mV)", portThere(1) ? "there" : "not there", mv2, portThere(2) ? "there" : "not there", mv3);
+  }
   for (int i = 0; i < PORTS; i++) {           // every driver asleep, every motor braked
     pinMode(P_EN[i], OUTPUT);
-    digitalWrite(P_EN[i], LOW);
+    sensorPower(i, false);
     ledcAttach(P_IN1[i], PWM_HZ, PWM_BITS);
     ledcAttach(P_IN2[i], PWM_HZ, PWM_BITS);
     ledcWrite(P_IN1[i], 255);
@@ -263,12 +273,12 @@ bool beginMove(int kind, int p) {             // leaves cur on port p
   hubSearchWake();                             // any motor start (a Schedule, Follow, a command): a lost hub is looked for
   moveFresh(MVX, kind, p, millis());
   if (!others) { tracePort = p; traceN = 0; traceT0 = MVX.t0; traceLast = 0; traceTgt = NAN; }
-  digitalWrite(P_EN[p], HIGH);
+  sensorPower(p, true);
   return true;
 }
 // Go to a tilt. Returns nullptr if accepted, else why not.
 const char *startTilt(int p, float t) {
-  if (p < 0 || p >= PORTS) return "no such blind";
+  if (!portThere(p)) return "no such blind";
   if (motorsHeld) return "restarting";
   if (const char *e = cannotMoveWhy(calibrated(p), bs[p].seen, bs[p].present, battOkToMove())) return e;   // logic.h
   t = constrain(t, -100.0f, 100.0f);
@@ -288,7 +298,7 @@ const char *startTilt(int p, float t) {
   return nullptr;
 }
 const char *startAngle(int p, float deg) {    // developer: go to a raw sensor angle
-  if (p < 0 || p >= PORTS) return "no such blind";
+  if (!portThere(p)) return "no such blind";
   if (motorsHeld) return "restarting";
   if (!battOkToMove()) return "battery too low";
   Use u(p);
@@ -299,7 +309,7 @@ const char *startAngle(int p, float deg) {    // developer: go to a raw sensor a
 // Hold-to-run: call again before the time is up. seek (setup): one long run that ends on its own when the motor stalls
 // at an end (the stall check below reads the sensor every few ms), so the phone doesn't judge the end over a slow link.
 const char *jog(int p, int d, int pct, uint32_t ms, bool seek) {
-  if (p < 0 || p >= PORTS) return "no such blind";
+  if (!portThere(p)) return "no such blind";
   if (motorsHeld) return "restarting";
   if (!battOkToMove()) return "battery too low";
   ms = min(ms, (uint32_t)(seek ? 30000 : 2000));
@@ -412,7 +422,7 @@ void watchSync(int p) {                        // the watch's sensor on for blin
   if (sensorPort >= 0 && !movingPort(sensorPort)) sensorOff(sensorPort);
   sensorPort = -1;
   if (p < 0) return;
-  digitalWrite(P_EN[p], HIGH);
+  sensorPower(p, true);
   delay(20);
   senseWake(p);
   sensorPort = p;
@@ -452,7 +462,7 @@ struct MarkSensor : SteadySensor {
   }
 };
 const char *setMark(int p, const String &w) {
-  if (p < 0 || p >= PORTS) return "no such blind";
+  if (!portThere(p)) return "no such blind";
   if (moving()) return "wait until it stops";
   if (w == "clear") {
     Settings n = cfg;

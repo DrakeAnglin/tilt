@@ -59,7 +59,7 @@ inline int motorDir(int p, int *duty) {                // the DRV8833 inputs: -1
   if (b == 255 && a < 255) { *duty = (255 - a) * 100 / 255; return -1; }
   return 0;
 }
-inline bool enHigh(int p) { return pinLevel(P_EN[p]) == 1; }
+inline bool enHigh(int p) { return pinLevel(P_EN[p]) == enLevel(::board, true); }   // the sensor has power (v3: the pin is low)
 inline bool motorRunning(int p) { int d; return enHigh(p) && motorDir(p, &d) != 0; }
 inline bool warm(int p, int64_t us) { HostTilter &t = tilter(p); return t.on && us - t.onAt >= WARM_MS * 1000; }
 inline bool dropping(int p, int64_t us) { return us < tilter(p).dropUntil; }
@@ -141,7 +141,7 @@ inline bool answerAdc(int pin, int *mv) {
       *mv = lv ? railMv() : 0;
       return true;
     }
-    float supply = railMv() - EN_DROP_V * 1000.0f;
+    float supply = railMv() - enDropV(::board) * 1000.0f;
     if (!warm(p, now) || dropping(p, now)) *mv = 0;
     else if (t.pwm && t.resting) *mv = t.restHigh ? railMv() : 0;
     else if (t.pwm) *mv = (int)lroundf(highTicks(p) / (float)FRAME_TICKS * railMv());

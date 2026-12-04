@@ -762,9 +762,35 @@ hand-soldered board is about $16 to $18 in parts.
 4. A printed box and a printed dummy board, tried in a real headrail.
 5. An outside review of the schematic, the board and the fit, as was done for this design (three rounds, by a
    reviewer with no part in writing it, until both sides agreed). Changes agreed there go in.
-6. Firmware: EN low = on, the new sense pins, a v3 line in the pin table, and the port count read from the
-   section's markers at start-up (reported to the hub and the app).
+6. Firmware (done, on the Mac's stand-in board only; see [The firmware](#the-firmware)): EN low = on, the new sense
+   pins, and which ports are there read from the section's markers at start-up.
 7. Then the order.
+
+## The firmware
+
+One firmware runs on the v2.2 board and on v3, and there is one release file. A controller keeps its board's kind in
+its storage. A v3 board is told once, at its first flash by USB (`build.sh -DTILT_BOARD=3`, `firmware/README.md`);
+updates after that need nothing. A board that was never told is a v2.2, so the boards in use are not touched.
+
+| | v2.2 | v3 |
+|---|---|---|
+| Sensor power pin (EN) | high = on | low = on |
+| Sensor's supply under the 3.3 V line | 0.26 V (measured) | 0.04 V (worked out) |
+| Input voltage | pin × 2 | pin × 3.13 (1 MΩ over 470 kΩ) |
+| Charging | from the cell's voltage | the same, and "charging" while the chip's line (GPIO8) is low |
+| Ports | always three | port 1, and ports 2 and 3 if their markers read 0.25 V or more |
+
+A port the board does not have is never switched on, reads as "no tilter", and a move on it is refused.
+
+**Not proven: no v3 board exists yet.** All of this ran only on the Mac's stand-in board. For the first board:
+
+- the markers: about 1 V on GPIO5 and GPIO1 with the section, 0 V without (the start line in the event log says
+  what was read);
+- GPIO8 reads cleanly with the ESP board's own light on it;
+- the sensor's full scale (the 0.04 V) against a real reading at the 0/360 point.
+
+**Not done:** the hub and the app still show three blinds for every controller; hiding the ports a board does not
+have is a follow-up. Telling a panel from a charger at the one jack is not done either.
 
 ## First-board checks
 
