@@ -43,9 +43,10 @@ struct Schedule: Identifiable, Equatable {
         switch days { case 127: return "Every day"; case 62: return "Weekdays"; case 65: return "Weekends"; case 0: return "Never"
         default: return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].enumerated().filter { days >> $0.offset & 1 == 1 }.map(\.element).joined(separator: " ") }
     }
-    /// Every Port of these controllers: a Schedule for "all blinds" also covers a blind that is plugged in later.
-    static func everyPort(_ controllers: [(id: String, ports: Int)]) -> Set<BlindTarget> {
-        Set(controllers.flatMap { c in (0..<c.ports).map { BlindTarget(controller: c.id, blind: $0) } })
+    /// Every Port of these controllers: a Schedule for "all blinds" also covers a blind that is plugged in later. Only
+    /// the Ports each board has (ControllerLimits.portThere), so "all blinds" never targets a missing one.
+    static func everyPort(_ controllers: [(id: String, limits: ControllerLimits)]) -> Set<BlindTarget> {
+        Set(controllers.flatMap { c in (0..<c.limits.ports).filter(c.limits.portThere).map { BlindTarget(controller: c.id, blind: $0) } })
     }
     static func clock(_ m: Int) -> String {
         var c = DateComponents(); c.hour = m / 60; c.minute = m % 60
@@ -133,17 +134,17 @@ enum SchedulePlan {
     }
 
     /// The slot writes that save (or delete) a Schedule: one slot on each controller it covers, the slot that
-    /// already holds it if there is one, and clears for any other slot holding it. `ports`: each controller's number of
-    /// Ports (ControllerLimits); a controller not in it has the fallback. `panels`: what each controller reported as
+    /// already holds it if there is one, and clears for any other slot holding it. `limits`: each controller's Ports
+    /// (ControllerLimits: how many, and which its board has); a controller not in it has the fallback. `panels`: what each controller reported as
     /// "panel"; a light Schedule is never written to one missing from it (older firmware would run it at sunset).
     /// `noPlace`: controllers with no location; a Schedule that is on and needs one (missingPlace) is never written.
-    static func writes(_ s: Schedule, delete: Bool = false, slots: [String: [SchedSlot]], ports: [String: Int] = [:],
+    static func writes(_ s: Schedule, delete: Bool = false, slots: [String: [SchedSlot]], limits: [String: ControllerLimits] = [:],
                        panels: [String: Int] = [:], noPlace: Set<String> = []) throws(PlanProblem) -> [SlotWrite] {
         for t in s.targets where !delete && slots[t.controller] == nil { throw .notRead(controller: t.controller) }
         if !delete && s.on, let c = missingPlace(s, noPlace: noPlace).first { throw .noPlace(controller: c) }
         if s.isLight && !delete {
             for t in s.targets.sorted(by: { ($0.controller, $0.blind) < ($1.controller, $1.blind) })
-            where t.blind < (ports[t.controller] ?? ControllerLimits.fallback.ports) && panels[t.controller] == nil {
+            where (limits[t.controller] ?? .fallback).portThere(t.blind) && panels[t.controller] == nil {
                 throw .noLight(controller: t.controller)
             }
         }
@@ -151,8 +152,8 @@ enum SchedulePlan {
         for c in slots.keys.sorted() {
             let mine = slots[c]!
             var mask = 0
-            let n = ports[c] ?? ControllerLimits.fallback.ports
-            if !delete { for t in s.targets where t.controller == c && t.blind < n { mask |= 1 << t.blind } }
+            let lim = limits[c] ?? .fallback
+            if !delete { for t in s.targets where t.controller == c && lim.portThere(t.blind) { mask |= 1 << t.blind } }
             let holding = mine.indices.filter { mine[$0].mask != 0 && id(of: mine[$0], controller: c, index: $0) == s.id }
             var clears = holding
             if mask != 0 {

@@ -46,6 +46,7 @@ struct Ctrl {
   int src;                                       // Power source, passed on as sent (0 battery, 1 solar, 2 USB, 3 unknown); -1 not said
   struct B { char name[33]; int hid, ok, tilt, tgt, mov; } b[PORTS];
   int sep;                                       // what the controller says now (-1 = not heard yet)
+  int there = (1 << PORTS) - 1;                  // the Ports its board has, a bit each (bit 0 = Port 1; wire.h thereOfWire)
   int tileLift[PORTS], tileOp[PORTS];            // what each tile last showed Home (-1 = nothing yet)
   char tileLabel[PORTS][33];
   char pushBoot[9];                              // the controller's boot id from its last push
@@ -70,6 +71,7 @@ static Ctrl ctrls[MAX_CTRL];
 // in Home yet. At a start (hub.cpp) and for a clean place (cleanPlace).
 static void notHeardYet(Ctrl &k) {
   k.pct = -1; k.chg = -1; k.src = -1; k.sep = -1; k.own = -1;
+  k.there = (1 << PORTS) - 1;                    // every Port, until its push says otherwise
   for (auto &b : k.b) b.tilt = b.tgt = INT32_MIN;
   for (int t = 0; t < PORTS; t++) { k.tileLift[t] = k.tileOp[t] = -1; k.tileLabel[t][0] = 0; }
 }

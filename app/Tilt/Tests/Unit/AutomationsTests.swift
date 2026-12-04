@@ -15,6 +15,23 @@ final class SceneStoreTests: XCTestCase {
         XCTAssertEqual(Set(store.scenes.map(\.name)), ["Morning", "Movie"], "the demo room keeps two")
         XCTAssertEqual(Scenes.load().count, 2, "a copy is kept on the phone")
     }
+    /// A board with Port 1 only (#386): the editors offer Port 1 only, and a Scene saved there never holds a missing Port.
+    func testAOnePortBoardOffersAndSavesOnlyItsPort() async throws {
+        let t = Recorder()
+        await t.answer(Api.state, #"{"v":"2.3.1","name":"Den","batt":{"v":3.9,"pct":80,"st":"battery","low":0},"closeUp":1,"sync":0,"mv":-1,"b":[{"name":"A","hid":0,"pres":1,"seen":1,"cal":1,"tilt":0,"tgt":0,"mov":0,"q":0,"fav":0,"ang":0,"last":"ok"},{"name":"Blind 2","hid":0,"pres":0,"seen":1,"cal":0,"mov":0,"q":0,"fav":0,"last":"","there":0},{"name":"Blind 3","hid":0,"pres":0,"seen":1,"cal":0,"mov":0,"q":0,"fav":0,"last":"","there":0}]}"#)
+        let c = await Fixture.controller(t)
+        XCTAssertEqual(c.state?.pickBlinds.map(\.port), [0], "the Schedule and Scene editors offer Port 1 only")
+        XCTAssertEqual(c.state?.portLimits.there, 1)
+        let store = SceneStore()
+        await store.load([c])
+        let s = BlindScene(name: "Sawn", tilts: [BlindTarget(controller: c.id, blind: 0): 30, BlindTarget(controller: c.id, blind: 2): -50], gid: 0)
+        try await store.save(s, controllers: [c])
+        let saved = try XCTUnwrap(store.scenes.first { $0.id == s.id })
+        XCTAssertEqual(saved.tilts, [BlindTarget(controller: c.id, blind: 0): 30], "Port 3 is not on this board: left out")
+        let writes = await t.sent("/api/scene")
+        XCTAssertEqual(writes.count, 1)
+        XCTAssertTrue(writes[0].contains("mask=1&"), "only Port 1's bit is written (got \(writes[0]))")
+    }
     func testASecondLoadSoonAfterIsSkipped() async {
         let t = Recorder(), c = await Fixture.controller(t)
         let store = SceneStore()

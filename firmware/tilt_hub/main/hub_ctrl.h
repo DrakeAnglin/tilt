@@ -337,6 +337,8 @@ static std::string udpTake(char *buf, int n, const sockaddr_in6 &from) {
   const char *fwv = cJSON_GetStringValue(cJSON_GetObjectItem(j, "fw"));
   if (fwv) cleanName(k.fw, sizeof k.fw, fwv);
   k.closeUp = cJSON_GetNumberValue(cJSON_GetObjectItem(j, "closeUp"));
+  cJSON *th = cJSON_GetObjectItem(j, "there");   // the Ports its board has; an older controller: all three
+  k.there = thereOfWire(cJSON_IsNumber(th), cJSON_IsNumber(th) ? th->valuedouble : 0);
   cJSON *sp = cJSON_GetObjectItem(j, "sep");
   k.sep = cJSON_IsNumber(sp) ? (sp->valueint ? 1 : 0) : 0;
   const char *bt = cJSON_GetStringValue(cJSON_GetObjectItem(j, "boot"));

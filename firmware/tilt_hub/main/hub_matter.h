@@ -85,12 +85,14 @@ static void dropTile(Ctrl &k, int p) {
   k.tileLift[p] = k.tileOp[p] = -1;
   k.tileLabel[p][0] = 0;
 }
+// A Port the controller's board has (Ctrl::there): one it does not have is never shown (#386).
+static bool portThere(const Ctrl &k, int p) { return (k.there >> p) & 1; }
 // The blinds tile t stands for: all the shown ones (one tile), or blind t (one tile per blind).
 static int tileBlinds(const Ctrl &k, int t, BlindNow *out) {
   int n = 0;
   for (int p = 0; p < PORTS; p++) {
     const Ctrl::B &b = k.b[p];
-    if (b.hid || !b.ok || (k.s.sep && p != t)) continue;
+    if (b.hid || !b.ok || !portThere(k, p) || (k.s.sep && p != t)) continue;
     out[n++] = {b.tilt == INT32_MIN ? NAN : (float)b.tilt, b.mov != 0, b.tgt == INT32_MIN ? NAN : (float)b.tgt};
   }
   return n;
@@ -111,9 +113,10 @@ static void applyStatus(intptr_t ci) {
     BlindNow bl[PORTS];
     int n = tileBlinds(k, t, bl);
     // A tile is made for a blind that is set up; it stays when the blind is unplugged or not set up for a while
-    // (Home keeps its room and automations). It goes only when the blind is hidden, or the tile setting changes.
+    // (Home keeps its room and automations). It goes only when the blind is hidden, its Port is not on the board
+    // (it cannot come back), or the tile setting changes.
     bool anyShown = false;
-    for (int p = 0; p < PORTS; p++) anyShown = anyShown || (!k.b[p].hid && (!k.s.sep || p == t));
+    for (int p = 0; p < PORTS; p++) anyShown = anyShown || (!k.b[p].hid && portThere(k, p) && (!k.s.sep || p == t));
     bool want = k.sep >= 0 && (k.s.sep || t == 0) && (k.s.ep[t] ? anyShown : n > 0);
     const char *label = k.s.sep ? k.b[t].name : k.name;
     if (!want) { if (k.s.ep[t] && k.sep >= 0) { dropTile(k, t); saved = true; } continue; }

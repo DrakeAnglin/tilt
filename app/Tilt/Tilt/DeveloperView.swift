@@ -23,7 +23,7 @@ struct DeveloperView: View {
                 }
                 ForEach(0..<((value("p") as? [Any])?.count ?? ControllerLimits.fallback.ports), id: \.self) { i in      // one per Port
                     Section("Port \(i + 1)") {
-                        LabeledContent("Sensor", value: (str("p.\(i).sig") ?? "") + (num("p.\(i).pres") == 1 ? "" : " · nothing plugged in"))
+                        LabeledContent("Sensor", value: (str("p.\(i).sig") ?? "") + TiltWords.portNote(there: num("p.\(i).there"), pres: num("p.\(i).pres")))
                         row("Angle", "p.\(i).ang", "%.1f°")
                         LabeledContent("Tilt", value: controller.state?.b[safe: i]?.tilt.map { String(format: "%.0f", $0) } ?? "—")
                         LabeledContent("Marks (up / open / down)", value: ["up", "open", "down"].map { num("p.\(i).\($0)").map { String(format: "%.0f°", $0) } ?? "—" }.joined(separator: " / "))

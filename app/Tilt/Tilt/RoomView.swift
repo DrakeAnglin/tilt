@@ -27,12 +27,10 @@ struct RoomView: View {
                 }
                 if controller.needsUpdate { FirmwareNotice(controller: controller).padding(12).frame(maxWidth: .infinity, alignment: .leading).card(radius: 16) }
                 if let s {
-                    let all = Array(s.b.enumerated()).filter { $0.element.hid == 0 }
-                    let shown = all.filter { !($0.element.seen == 1 && $0.element.pres == 0) }
-                    let empty = all.count - shown.count
+                    let shown = s.roomBlinds, empty = s.emptyPorts
                     // Two blinds across on a phone, three on a folded-open or small tablet screen, four on a big one.
                     CardFlow(columns: Layout.count(width, phone: 2, medium: 3, large: 4, from: 480, to: 860), spacing: 14) {
-                        ForEach(Array(shown.enumerated()), id: \.element.offset) { k, e in BlindCard(blind: e.element, pane: k, panes: shown.count) { open = e.offset } }
+                        ForEach(Array(shown.enumerated()), id: \.element.port) { k, e in BlindCard(blind: e.blind, pane: k, panes: shown.count) { open = e.port } }
                     }
                     if empty > 0 {
                         Label("\(empty) empty port\(empty == 1 ? "" : "s"). Plug in a blind and it shows up here.", systemImage: "cable.connector")

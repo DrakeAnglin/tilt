@@ -30,8 +30,8 @@ final class AutomationStore {
     init(remember: @escaping (Date, Date) -> Void = { SunMemory.remember(rise: $0, set: $1) }) { self.remember = remember }
 
     private func limits(_ id: String) -> ControllerLimits { limits[id] ?? .fallback }
-    /// Every Port of these controllers (a new Schedule starts with all of them).
-    func everyBlind(_ controllers: [some ScheduleHolder]) -> Set<BlindTarget> { Schedule.everyPort(controllers.map { ($0.id, limits($0.id).ports) }) }
+    /// Every Port of these controllers that its board has (a new Schedule starts with all of them).
+    func everyBlind(_ controllers: [some ScheduleHolder]) -> Set<BlindTarget> { Schedule.everyPort(controllers.map { ($0.id, limits($0.id)) }) }
     /// The Set Location button: "Update" only when every controller that answered has a location.
     var placeButton: String { hasPlace && noPlace.isEmpty ? "Update Location for Sunrise and Sunset" : "Set Location for Sunrise and Sunset" }
 
@@ -52,7 +52,7 @@ final class AutomationStore {
             let r = await read(controllers)
             put(r, controllers)
             let writes: [SlotWrite]
-            do { writes = try SchedulePlan.writes(s, delete: delete, slots: r.slots, ports: limits.mapValues(\.ports), panels: r.panels, noPlace: r.noPlace) }
+            do { writes = try SchedulePlan.writes(s, delete: delete, slots: r.slots, limits: limits, panels: r.panels, noPlace: r.noPlace) }
             catch { throw TiltError(TiltWords.planProblem(error, name: name, slots: { self.limits($0).slots })) }
             do {
                 for w in writes { try await controllers.first { $0.id == w.controller }?.client.setSchedule(slot: w.slot, w.value, held: w.held) }

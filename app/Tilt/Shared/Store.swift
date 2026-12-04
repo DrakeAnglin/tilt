@@ -16,8 +16,14 @@ struct BlindState: Decodable, Equatable {
     /// older than #256). The firmware's side is wire.h blindStateJson.
     var an: Int? = nil
     var analogSensor: Bool { an == 1 }
-    /// Shown in the app: not hidden, and not an empty port.
-    var listed: Bool { hid == 0 && !(seen == 1 && pres == 0) }
+    /// 0: a Port the board does not have (a v3 board with its end section sawn off). Nil: it is there (the firmware sends
+    /// "there" only for a missing Port, and firmware older than #386 never). The firmware's side is wire.h blindStateJson.
+    var there: Int? = nil
+    var portThere: Bool { there != 0 }
+    /// A Port the board has, checked, with nothing plugged in.
+    var emptyPort: Bool { portThere && seen == 1 && pres == 0 }
+    /// Shown in the app: not hidden, on the board, and not an empty port.
+    var listed: Bool { hid == 0 && portThere && !emptyPort }
     var ready: Bool { listed && cal == 1 }
     /// The last move ran the motor but the sensor saw no turn.
     var stuck: Bool { last.hasPrefix("blocked") && mov == 0 && q == 0 }
@@ -44,6 +50,20 @@ struct ControllerState: Decodable, Equatable {
     /// The controller's name in iCloud notices (see Cloud.swift).
     let topic: String?
     let b: [BlindState]
+}
+
+extension ControllerState {
+    /// The room page's blinds, by Port: the listed ones (BlindState.listed).
+    var roomBlinds: [(port: Int, blind: BlindState)] { b.enumerated().filter { $0.element.listed }.map { ($0.offset, $0.element) } }
+    /// The empty Ports the room page mentions: not hidden, nothing plugged in. A Port the board does not have is not one.
+    var emptyPorts: Int { b.filter { $0.hid == 0 && $0.emptyPort }.count }
+    /// The blinds the Schedule and Scene editors offer, by Port: not hidden and on the board (an empty Port too: a
+    /// Schedule or Scene may cover a blind plugged in later).
+    var pickBlinds: [(port: Int, blind: BlindState)] { b.enumerated().filter { $0.element.hid == 0 && $0.element.portThere }.map { ($0.offset, $0.element) } }
+    /// Its Ports as /api/s tells them: how many, and which the board has.
+    var portLimits: ControllerLimits {
+        ControllerLimits(ports: b.count, slots: ControllerLimits.fallback.slots, there: b.indices.reduce(0) { b[$1].portThere ? $0 | 1 << $1 : $0 })
+    }
 }
 
 /// Saved on the phone (not secret). The key itself is in the Keychain under `id`.

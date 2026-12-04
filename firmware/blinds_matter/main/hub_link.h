@@ -121,7 +121,7 @@ std::string hubStatusJson(int pct) {
     b[i] = {cfg.b[i].name, cfg.b[i].hidden, r.movable ? 1 : 0, r.tilt, r.target, r.busy ? 1 : 0, (unsigned)movesStalled[i]};
   }
   return statusPushJson({id.c_str(), cfg.name, FW_VERSION, boot.c_str(), bootN, hkSeparate, pct, battOkToMove() ? 0 : 1, strcmp(chargeState(), "battery") ? 1 : 0,
-                         powerSource(), cfg.closeUp, firstMoving(), backupCrc(), owned() ? 1 : 0, b, PORTS});   // wire.h
+                         powerSource(), cfg.closeUp, firstMoving(), backupCrc(), owned() ? 1 : 0, portsThere, b, PORTS});   // wire.h
 }
 
 // ---- the commands (owner; /api/home also for a Guest, so a hub let in as a Guest can move the blinds)

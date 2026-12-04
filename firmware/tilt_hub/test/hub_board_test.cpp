@@ -2017,6 +2017,47 @@ static void testOnePerBlind() {
   CHECK(!fm().tiles.count(first) && k.s.ep[0] && k.s.ep[0] != first && fm().tiles.size() == 1, "one per blind turned off: the tiles start again, one for all");
 }
 
+// A Port the controller's board does not have ("there" in its push, #386): never a tile, and a tile that stands for it
+// alone goes at the next push.
+static void testTilesForPortsThere() {
+  homeStart();
+  CHECK(ctrls[0].there == 7, "a place not heard yet: every Port there");
+  Ctrl &k = plugIn(0, "a0b1c2d3e4f5", 1, 3);
+  show(0);
+  uint16_t ep[3] = {k.s.ep[0], k.s.ep[1], k.s.ep[2]};
+  CHECK(ep[0] && ep[1] && ep[2] && fm().tiles.size() == 3 && fm().dropped.empty(), "every Port there, one tile per blind: three tiles, as before");
+  k.there = 1;
+  k.sep = -1;                                    // a hub start: the controller's first push not heard yet
+  show(0);
+  CHECK(fm().tiles.size() == 3 && fm().dropped.empty(), "before the first push after a start: nothing dropped");
+  k.sep = 1;
+  show(0);
+  CHECK((fm().dropped == std::vector<uint16_t>{ep[1], ep[2]}) && k.s.ep[0] == ep[0] && !k.s.ep[1] && !k.s.ep[2] && fm().tiles.size() == 1,
+        "a push with Port 1 only: the tiles of Ports 2 and 3 go, Port 1's stays");
+  Saved sv = flashSaved(0);
+  CHECK(sv.ep[0] == ep[0] && !sv.ep[1] && !sv.ep[2], "the tiles left are saved");
+  uint8_t mark = 0x5a;
+  host::putFlashBlob("hub", "ctrls", &mark, 1);
+  show(0);
+  CHECK(host::flashBlob("hub", "ctrls") == std::vector<uint8_t>{0x5a} && fm().dropped.size() == 2, "the next push: nothing dropped or saved again");
+
+  homeStart();
+  Ctrl &one = plugIn(0, "a0b1c2d3e4f5", 1, 3);  // blind 2's entry says ok 1, but the board has Port 1 only
+  one.there = 1;
+  show(0);
+  show(0);
+  CHECK(fm().tiles.size() == 1 && one.s.ep[0] && !one.s.ep[1] && !one.s.ep[2] && fm().dropped.empty(), "Port 1 only from the start: only one tile is ever made");
+
+  homeStart();
+  Ctrl &all = plugIn(0, "a0b1c2d3e4f5", 0, 3);
+  show(0);
+  uint16_t ep0 = all.s.ep[0];
+  all.there = 1;
+  all.b[0].hid = 1;
+  show(0);
+  CHECK(ep0 && !all.s.ep[0] && fm().dropped == std::vector<uint16_t>{ep0}, "one tile for all, Port 1 hidden, Ports 2 and 3 not there: the tile goes");
+}
+
 static void testRenamed() {
   homeStart();
   Ctrl &k = plugIn(0, "a0b1c2d3e4f5", 0, 1);
@@ -2556,17 +2597,18 @@ static void testPushFields(const std::string &wireDir) {
   const Ctrl &k = ctrls[0];
   CHECK(!strcmp(k.name, "Den \"Caf\xc3\xa9\"") && !strcmp(k.fw, "2.3.0"), "its name as typed, its firmware");
   CHECK(k.pct == 64 && k.low == 0 && k.chg == 1 && k.src == 2 && k.closeUp == 1, "battery, under the cut-off, charging, Power source, close up");
-  CHECK(k.cv == 3735928559u && k.own == 1 && k.sep == 1, "settings checksum, owned, one tile per blind");
+  CHECK(k.cv == 3735928559u && k.own == 1 && k.sep == 1 && k.there == 3, "settings checksum, owned, one tile per blind, Ports 1 and 2 there");
   uint8_t boot[4] = {0xa1, 0xb2, 0xc3, 0xd4};
   CHECK(!strcmp(k.pushBoot, "a1b2c3d4") && bootIs(0, boot), "its boot id, for the hub's own commands too");
   CHECK(!strcmp(k.b[0].name, "Left") && k.b[0].hid == 0 && k.b[0].ok == 1 && k.b[0].tilt == 42 && k.b[0].tgt == -50 && k.b[0].mov == 1, "the first blind");
   CHECK(!strcmp(k.b[1].name, "Middle") && k.b[1].hid == 1 && k.b[1].ok == 0 && k.b[1].tilt == INT32_MIN && k.b[1].tgt == INT32_MIN && k.b[1].mov == 0, "the second: tilt and target not known");
-  CHECK(!strcmp(k.b[2].name, "Right") && k.b[2].tilt == -100 && k.b[2].tgt == INT32_MIN, "the third");
+  CHECK(!strcmp(k.b[2].name, "Right") && k.b[2].ok == 0 && k.b[2].tilt == INT32_MIN && k.b[2].tgt == INT32_MIN, "the third: not on that board");
   CHECK(announcedOnes() == std::vector<int>{0} && ctrls[0].announced, "announced");
   CHECK(host::lastLog() == "I hub: announced 6055F9AABB0C via Tilt Hub as 10.0.0.5/c/6055f9aabb0c: ESP_OK", "logged");
   // What is not said: "not said" for charging and the source, one tile for all.
   take(a, pushOf("6055f9aabb0c", "a1b2c3d4", ",\"own\":1,\"b\":[]"));
-  CHECK(k.chg == -1 && k.src == -1 && k.sep == 0 && !strcmp(k.name, "Den \"Caf\xc3\xa9\""), "a push without them: not said, one tile; the name kept");
+  CHECK(k.chg == -1 && k.src == -1 && k.sep == 0 && k.there == 7 && !strcmp(k.name, "Den \"Caf\xc3\xa9\""),
+        "a push without them: not said, one tile, every Port there (an older controller); the name kept");
   const hubhost::Service *sv = hubhost::service(viaHub("6055f9aabb0c"));
   int sets = sv ? sv->sets : -1;
   ctrls[0].hello = "{}";
@@ -4504,6 +4546,7 @@ int main(int argc, char **argv) {
   testTileKeptAndGone();
   testNoTileYet();
   testOnePerBlind();
+  testTilesForPortsThere();
   testRenamed();
   testTilesBack();
   testHomeAsks();

@@ -66,6 +66,18 @@ final class ControllerSettingsTests: XCTestCase {
         XCTAssertEqual(page.blindNote(0, ControllerConfig.Blind(name: "A", hid: 1, speed: 100, fav: 0)), "Port 1 · hidden")
         XCTAssertFalse(page.blindNeedsSetup(9))
     }
+    /// A board with Port 1 only (#386): the Blinds list has one row, for Port 1, by its own number.
+    func testTheBlindsListShowsOnlyThePortsTheBoardHas() async {
+        let t = Recorder()
+        await t.answer(Api.config, #"{"name":"R","ports":3,"there":1,"closeUp":1,"sync":0,"tzn":"","b":[{"name":"A","hid":0,"speed":100,"fav":0},{"name":"B","hid":0,"speed":100,"fav":0},{"name":"C","hid":0,"speed":100,"fav":0}]}"#)
+        let c = await Fixture.controller(t)
+        let page = ControllerSettingsModel(controller: c)
+        await page.load()
+        XCTAssertEqual(page.cfg?.blindRows.map(\.port), [0])
+        XCTAssertEqual(page.cfg?.blindRows.first?.blind.name, "A")
+        let all = Fixture.decode(ControllerConfig.self, #"{"name":"R","closeUp":1,"sync":0,"tzn":"","b":[{"name":"A","hid":0,"speed":100,"fav":0},{"name":"B","hid":1,"speed":100,"fav":0}]}"#)
+        XCTAssertEqual(all.blindRows.map(\.port), [0, 1], "firmware that does not say: every Port, a hidden one too")
+    }
     func testTheNameStopsAtWhatTheControllerKeepsAndAnEmptyOneIsNotSent() async {
         let t = Recorder()
         let page = ControllerSettingsModel(controller: await Fixture.controller(t))

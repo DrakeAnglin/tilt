@@ -67,17 +67,21 @@ struct WireSlot { int on, days, mask, min, tilt, kind, off, ramp; uint32_t gid, 
 struct WireCfg {
   const char *name; int closeUp, sync, par, tx; const char *tz, *tzn; int hksep;
   const WireBlind *b; int ports;              // one per Port
+  int there;                                  // the Ports the board has: bit 0 = Port 1 (store.h portsThere)
   const WireSlot *s; int slots;               // one per Schedule slot
   float lat, lon; uint32_t rise, set;
   int panel;                                  // 1: a solar panel seen (logic.h panelSeenRule)
 };
 // "ports" and "slots" are the controller's limits (added in 2.2.1; an app that does not know them ignores them).
+// "there": the Ports the board has, a bit each (bit 0 = Port 1; 7 all three, 1 Port 1 only: a v3 board with its end
+// section sawn off). "ports" stays 3 and "b" keeps one entry per Port, so a Port's number never shifts. Added in
+// 2.3.1 (#386): older apps ignore it, older firmware never sends it (then every Port is there).
 // "panel", "fat" and "fwhy" came with the Light trigger (2.3.0): older apps ignore them, older firmware never sends them.
 inline std::string cfgJson(const WireCfg &c) {
   std::string j;
   j.reserve(1400);
-  ap(j, "{\"name\":%s,\"ports\":%d,\"slots\":%d,\"panel\":%d,\"closeUp\":%d,\"sync\":%d,\"par\":%d,\"battMode\":1,\"checkin\":0,\"tx\":%d",
-     jq(c.name).c_str(), c.ports, c.slots, c.panel, c.closeUp, c.sync, c.par, c.tx);
+  ap(j, "{\"name\":%s,\"ports\":%d,\"there\":%d,\"slots\":%d,\"panel\":%d,\"closeUp\":%d,\"sync\":%d,\"par\":%d,\"battMode\":1,\"checkin\":0,\"tx\":%d",
+     jq(c.name).c_str(), c.ports, c.there, c.slots, c.panel, c.closeUp, c.sync, c.par, c.tx);
   ap(j, ",\"tz\":%s,\"tzn\":%s,\"hksep\":%d,\"b\":[", jq(c.tz).c_str(), jq(c.tzn).c_str(), c.hksep);      // two parts: each must fit ap's buffer
   for (int i = 0; i < c.ports; i++) ap(j, "%s{\"name\":%s,\"hid\":%d,\"speed\":%d,\"fav\":%d}", i ? "," : "", jq(c.b[i].name).c_str(), c.b[i].hid, c.b[i].speed, c.b[i].fav);
   j += "],\"sched\":[";
@@ -93,18 +97,20 @@ inline std::string cfgJson(const WireCfg &c) {
 // The status push (hub_link.h hubStatusJson): what the hub needs to show the blinds in Apple Home, whole numbers so it
 // only changes when a blind really moves. bn: the start count; sep: one covering per blind; low: under the Motor
 // cut-off; chg: on input power; src: Power source (logic.h); mv: the first blind moving (-1 none); cv: the backup's
-// checksum (the hub fetches a new backup when it changes); own: owned. Per blind: n name, h hidden, ok movable,
+// checksum (the hub fetches a new backup when it changes); own: owned; there: the Ports the board has (as in /api/cfg;
+// 2.3.1, #386: an older hub ignores it, and reads every Port as there). Per blind: n name, h hidden, ok movable,
 // t Current tilt, g Target, m moving, st stalls since this start (for the hub's alerts).
 struct WirePushBlind { const char *name; int hid, ok; float tilt, tgt; int mov; unsigned st; };
 struct WirePush {
   const char *id, *name, *fw, *boot; uint32_t bn; int sep, pct, low, chg, src, closeUp, mv; uint32_t cv; int own;
+  int there;                                  // the Ports the board has: bit 0 = Port 1
   const WirePushBlind *b; int ports;
 };
 inline std::string statusPushJson(const WirePush &p) {
   std::string j;                              // two parts and one per blind: each must fit ap's buffer
   ap(j, "{\"id\":\"%s\",\"name\":%s,\"fw\":\"%s\",\"boot\":\"%s\",\"bn\":%lu", p.id, jq(p.name).c_str(), p.fw, p.boot, (unsigned long)p.bn);
-  ap(j, ",\"sep\":%d,\"pct\":%d,\"low\":%d,\"chg\":%d,\"src\":%d,\"closeUp\":%d,\"mv\":%d,\"cv\":%lu,\"own\":%d,\"b\":[", p.sep, p.pct, p.low, p.chg, p.src,
-     p.closeUp, p.mv, (unsigned long)p.cv, p.own);
+  ap(j, ",\"sep\":%d,\"pct\":%d,\"low\":%d,\"chg\":%d,\"src\":%d,\"closeUp\":%d,\"mv\":%d,\"cv\":%lu,\"own\":%d,\"there\":%d,\"b\":[", p.sep, p.pct, p.low, p.chg,
+     p.src, p.closeUp, p.mv, (unsigned long)p.cv, p.own, p.there);
   for (int i = 0; i < p.ports; i++) {
     const WirePushBlind &b = p.b[i];
     ap(j, "%s{\"n\":%s,\"h\":%d,\"ok\":%d,\"t\":%s,\"g\":%s,\"m\":%d,\"st\":%u}", i ? "," : "", jq(b.name).c_str(), b.hid, b.ok, jn(b.tilt, 0).c_str(),
@@ -122,19 +128,33 @@ inline std::string ctrlHelloJson(const WireHello &h) {
   return j;
 }
 
+// "there" as the Tilt Hub reads it from a push (hub_ctrl.h udpTake). said: the push has it as a number. Not said (a
+// controller older than 2.3.1), not a number or 0 is every Port: every board has Port 1, so 0 can only be a fault, and
+// showing too much is the safe side. Otherwise the value cut to the Ports' bits.
+const int WIRE_PORTS = 3;
+inline int thereOfWire(bool said, double value) {
+  const int all = (1 << WIRE_PORTS) - 1;
+  if (!said || !std::isfinite(value) || std::fabs(value) > 1e9) return all;   // past any int: not a number of Ports
+  int v = (int)((long long)value & all);
+  return v ? v : all;
+}
+
 // ---- one blind in the status the app polls (/api/s: web.h hState; the keys are listed there). pwm: the port's sensor
 // sends PWM (seen now or last time). "an":1 is sent only for a sensor on the analog fallback (sensorAnalogRule):
-// a PWM or empty port has no "an", the same as older firmware, and older apps ignore it.
+// a PWM or empty port has no "an", the same as older firmware, and older apps ignore it. "there":0 is sent only for a
+// Port the board does not have (2.3.1, #386): a Port that is there has no "there", so a v2.2 board's /api/s is what it
+// always was. An older app shows such a Port as an empty one.
 // Analog: a tilter plugged in and checked whose sensor was never burned to PWM with the sensor bench tool
 // (firmware/as5600_setup). It still works on the analog fallback, but noisily near the motor, so the app warns (#256).
 inline bool sensorAnalogRule(int present, int seen, int pwm) { return present && seen && !pwm; }
-struct WireBlindState { const char *name; int hid, pres, seen, cal; float tilt, tgt; int mov, q, fav; float ang; const char *last; int pwm; };
+struct WireBlindState { const char *name; int hid, pres, seen, cal; float tilt, tgt; int mov, q, fav; float ang; const char *last; int pwm; int there = 1; };
 inline std::string blindStateJson(const WireBlindState &b) {
   std::string j;                              // three parts: each must fit ap's buffer
   ap(j, "{\"name\":%s,\"hid\":%d,\"pres\":%d,\"seen\":%d,\"cal\":%d", jq(b.name).c_str(), b.hid, b.pres, b.seen, b.cal);
   ap(j, ",\"tilt\":%s,\"tgt\":%s,\"mov\":%d,\"q\":%d,\"fav\":%d", jn(b.tilt, 1).c_str(), jn(b.tgt, 0).c_str(), b.mov, b.q, b.fav);
   ap(j, ",\"ang\":%s,\"last\":%s", jn(b.ang, 1).c_str(), jq(b.last).c_str());
   if (sensorAnalogRule(b.pres, b.seen, b.pwm)) j += ",\"an\":1";
+  if (!b.there) j += ",\"there\":0";
   return j + "}";
 }
 

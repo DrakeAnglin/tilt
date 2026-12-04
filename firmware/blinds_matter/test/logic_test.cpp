@@ -35,7 +35,7 @@ static const WireBlind FIX_B[3] = {{"Mom\xE2\x80\x99s caf\xC3\xA9", 0, 100, 0}, 
 static const WireSlot FIX_EMPTY = {0, 127, 0, 480, 0, 0, 0, 0, 0, 0, 0};
 static const WireSlot FIX_S[8] = {{1, 62, 7, 420, 0, 0, 0, 0, 1, 0, 0}, FIX_EMPTY, {1, 127, 5, 480, -100, 4, -15, 10, 4000000000u, 1795385700u, 1},
                                   FIX_EMPTY, FIX_EMPTY, FIX_EMPTY, FIX_EMPTY, FIX_EMPTY};
-static const WireCfg FIX = {"Den \"East\"", 1, 1, 0, 20, "CST6CDT,M3.2.0,M11.1.0", "America/Chicago", 0, FIX_B, 3, FIX_S, 8,
+static const WireCfg FIX = {"Den \"East\"", 1, 1, 0, 20, "CST6CDT,M3.2.0,M11.1.0", "America/Chicago", 0, FIX_B, 3, 7, FIX_S, 8,
                             41.88f, -87.63f, 1795351560u, 1795386240u, 1};
 
 // A controller that only writes down what a Move request asked of it.
@@ -1317,8 +1317,9 @@ int main() {
   if (cfgJson(FIX) != fixCfg) printf("  got: %s\n", cfgJson(FIX).c_str());
   // The status push and the hello: the bodies the Tilt Hub takes apart (its reading tests use the same files, #275)
   {
-    const WirePushBlind pb[3] = {{"Left", 0, 1, 42.3f, -50, 1, 0}, {"Middle", 1, 0, NAN, NAN, 0, 0}, {"Right", 0, 1, -100, NAN, 0, 2}};
-    const WirePush push = {"6055f9aabb0c", "Den \"Caf\xC3\xA9\"", "2.3.0", "a1b2c3d4", 7, 1, 64, 0, 1, SRC_USB, 1, 0, 3735928559u, 1, pb, 3};
+    // Ports 1 and 2 there ("there":3): Port 3 is not on this board, so it is never movable and has no tilt
+    const WirePushBlind pb[3] = {{"Left", 0, 1, 42.3f, -50, 1, 0}, {"Middle", 1, 0, NAN, NAN, 0, 0}, {"Right", 0, 0, NAN, NAN, 0, 0}};
+    const WirePush push = {"6055f9aabb0c", "Den \"Caf\xC3\xA9\"", "2.3.0", "a1b2c3d4", 7, 1, 64, 0, 1, SRC_USB, 1, 0, 3735928559u, 1, 3, pb, 3};
     std::string fixPush = readFile("wire/push.json");
     CHECK(!fixPush.empty() && statusPushJson(push) == fixPush, "the status push matches wire/push.json byte for byte");
     if (statusPushJson(push) != fixPush) printf("  got: %s\n", statusPushJson(push).c_str());
@@ -1328,14 +1329,16 @@ int main() {
     if (ctrlHelloJson(hello) != fixHello) printf("  got: %s\n", ctrlHelloJson(hello).c_str());
   }
   // /api/s, one blind each: a set-up PWM blind, a blind whose sensor was never burned to PWM ("an":1), an empty port,
-  // and one not checked yet since a restart (no "an" until it has been seen)
+  // one not checked yet since a restart (no "an" until it has been seen), and a Port the board does not have ("there":0;
+  // a Port that is there has no "there" key, so a v2.2 board's /api/s is what it always was)
   {
-    const WireBlindState st[4] = {{"Mom\xE2\x80\x99s caf\xC3\xA9", 0, 1, 1, 1, 42.5f, NAN, 0, 0, 0, 181.3f, "ok", 1},
+    const WireBlindState st[5] = {{"Mom\xE2\x80\x99s caf\xC3\xA9", 0, 1, 1, 1, 42.5f, NAN, 0, 0, 0, 181.3f, "ok", 1},
                                   {"Left", 0, 1, 1, 0, NAN, -100, 1, 0, -50, 12.0f, "", 0},
                                   {"Port 3", 0, 0, 1, 0, NAN, NAN, 0, 0, 0, NAN, "", 0},
-                                  {"Right", 1, 1, 0, 1, NAN, NAN, 0, 1, 0, NAN, "blocked", 0}};
+                                  {"Right", 1, 1, 0, 1, NAN, NAN, 0, 1, 0, NAN, "blocked", 0},
+                                  {"Blind 3", 0, 0, 1, 0, NAN, NAN, 0, 0, 0, NAN, "", 0, 0}};
     std::string got = "[";
-    for (int i = 0; i < 4; i++) got += (i ? "," : "") + blindStateJson(st[i]);
+    for (int i = 0; i < 5; i++) got += (i ? "," : "") + blindStateJson(st[i]);
     got += "]";
     std::string fixSt = readFile("wire/state_blinds.json");
     CHECK(!fixSt.empty() && got == fixSt, "/api/s blinds match wire/state_blinds.json byte for byte");
@@ -1343,6 +1346,10 @@ int main() {
     CHECK(sensorAnalogRule(1, 1, 0) && !sensorAnalogRule(1, 1, 1) && !sensorAnalogRule(0, 1, 0) && !sensorAnalogRule(1, 0, 0),
           "analog only for a tilter plugged in, checked, with no PWM");
   }
+  // "there" as the Tilt Hub reads it from a push: not said, not a number or 0 is every Port; else the Ports' bits
+  CHECK(thereOfWire(false, 0) == 7 && thereOfWire(true, 0) == 7 && thereOfWire(true, NAN) == 7 && thereOfWire(true, INFINITY) == 7 && thereOfWire(true, 1e300) == 7 && thereOfWire(true, -1e300) == 7, "there: not said, 0 or not a number: all three Ports");
+  CHECK(thereOfWire(true, 1) == 1 && thereOfWire(true, 3) == 3 && thereOfWire(true, 7) == 7, "there: 1, 3 and 7 are those Ports");
+  CHECK(thereOfWire(true, 9) == 1 && thereOfWire(true, 255) == 7 && thereOfWire(true, 8) == 7, "there: bits above the Ports are cut (and nothing left is all)");
   std::string write = readFile("wire/slot_write.txt");       // the app's command that writes slot 2 of the fixture
   std::map<std::string, std::string> q;
   std::stringstream qs(write.substr(write.find('?') + 1));

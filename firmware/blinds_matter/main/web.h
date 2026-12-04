@@ -19,7 +19,7 @@
 #include "ota.h"                                 // Trial
 #include "people.h"
 
-#define FW_VERSION "2.3.1-dev2"
+#define FW_VERSION "2.3.1-dev3"
 int homesPaired();                       // app_main.cpp
 static temperature_sensor_handle_t tsens = nullptr;
 
@@ -51,7 +51,7 @@ bool hubJoined();
 //   asks join requests waiting, hkey knows the Tilt Hub's key, me caller is an owner, gentle a slow move running,
 //   topic iCloud notice topic; b[] per blind: hid hidden, pres plugged in, seen checked, cal marks set, tilt, tgt
 //   target, mov moving, q queued, fav, ang raw sensor angle, last what it last did, an 1 = its sensor sends analog (never
-//   burned to PWM; sent only then: wire.h blindStateJson).
+//   burned to PWM; sent only then: wire.h blindStateJson), there 0 = a Port the board does not have (sent only then).
 esp_err_t hState(httpd_req_t *r) {
   Lock l;
   std::string j;
@@ -61,7 +61,7 @@ esp_err_t hState(httpd_req_t *r) {
   ap(j, ",\"pw\":{\"mode\":1,\"sleepIn\":-1,\"checkin\":0},\"closeUp\":%d,\"sync\":%d,\"par\":%d,\"ap\":0,\"mv\":%d,\"log\":%lu,\"hk\":%d,\"asks\":%d,\"hkey\":%d,\"me\":%d,\"gentle\":%d,\"topic\":\"%s\",\"b\":[", cfg.closeUp, syncMode, parMode, firstMoving(), (unsigned long)logSeq, homesPaired(), asksWaiting(), hubSlot() >= 0 ? 1 : 0, secClient >= 0 ? keys[secClient].role : 1, rampAny() ? 1 : 0, secClient >= 0 ? hexOf(cloudTopic, 16).c_str() : "");
   for (int i = 0; i < PORTS; i++) {
     BlindCfg &c = cfg.b[i];
-    j += (i ? "," : "") + blindStateJson({c.name, c.hidden, bs[i].present, bs[i].seen, calibrated(i), blindNow(i).tilt, bs[i].target, movingPort(i), bs[i].queued, c.fav, bs[i].ang, bs[i].last, bs[i].pwm || ((pwmSaved >> i) & 1)});
+    j += (i ? "," : "") + blindStateJson({c.name, c.hidden, bs[i].present, bs[i].seen, calibrated(i), blindNow(i).tilt, bs[i].target, movingPort(i), bs[i].queued, c.fav, bs[i].ang, bs[i].last, bs[i].pwm || ((pwmSaved >> i) & 1), portThere(i) ? 1 : 0});
   }
   j += "]}";
   return sendJson(r, j);
@@ -91,8 +91,8 @@ esp_err_t hDev(httpd_req_t *r) {
   for (int i = 0; i < PORTS; i++) {
     BlindCfg &c = cfg.b[i];
     const char *pr = marksProblem(i);
-    ap(j, "%s{\"ang\":%s,\"mv\":%.0f,\"sig\":\"%s\",\"pres\":%d,\"up\":%s,\"open\":%s,\"down\":%s,\"sign\":%d,\"bias\":%.1f,\"lead0\":%.1f,\"signSeen\":%d,\"speed\":%d,\"moves\":%lu,\"stalls\":%lu,\"prob\":%s}", i ? "," : "", jn(bs[i].ang, 1).c_str(), bs[i].mv, (bs[i].pwm || ((pwmSaved >> i) & 1)) ? "PWM" : "analog",
-       bs[i].present ? 1 : 0, jn(c.up, 1).c_str(), jn(c.open, 1).c_str(), jn(c.down, 1).c_str(), msign(i), bs[i].mem.lead[1], bs[i].mem.lead[0], abs(c.motSign) == 2 ? 1 : 0, c.speed, (unsigned long)stats.moves[i], (unsigned long)stats.stalls[i], pr ? jq(pr).c_str() : "null");
+    ap(j, "%s{\"ang\":%s,\"mv\":%.0f,\"sig\":\"%s\",\"pres\":%d,\"up\":%s,\"open\":%s,\"down\":%s,\"sign\":%d,\"bias\":%.1f,\"lead0\":%.1f,\"signSeen\":%d,\"speed\":%d,\"moves\":%lu,\"stalls\":%lu,\"prob\":%s,\"there\":%d}", i ? "," : "", jn(bs[i].ang, 1).c_str(), bs[i].mv, (bs[i].pwm || ((pwmSaved >> i) & 1)) ? "PWM" : "analog",
+       bs[i].present ? 1 : 0, jn(c.up, 1).c_str(), jn(c.open, 1).c_str(), jn(c.down, 1).c_str(), msign(i), bs[i].mem.lead[1], bs[i].mem.lead[0], abs(c.motSign) == 2 ? 1 : 0, c.speed, (unsigned long)stats.moves[i], (unsigned long)stats.stalls[i], pr ? jq(pr).c_str() : "null", portThere(i) ? 1 : 0);
   }
   j += "]}";
   return sendJson(r, j);
@@ -108,7 +108,7 @@ esp_err_t hCfg(httpd_req_t *r) {
     sl[i] = {s.on, s.days, s.mask, s.minute, s.tilt, sx.x[i].kind, sx.x[i].off, sx.x[i].ramp, sx.x[i].gid, l.day ? l.at : 0, l.day ? (int)l.why : 0};
   }
   time_t now = time(nullptr);
-  WireCfg c = {cfg.name, cfg.closeUp, syncMode, parMode, cfg.txPower, cfg.tz, cfg.tzName, hkSeparate, b, PORTS, sl, SCHEDS, sx.lat, sx.lon, sunEvent(now, true), sunEvent(now, false),
+  WireCfg c = {cfg.name, cfg.closeUp, syncMode, parMode, cfg.txPower, cfg.tz, cfg.tzName, hkSeparate, b, PORTS, portsThere, sl, SCHEDS, sx.lat, sx.lon, sunEvent(now, true), sunEvent(now, false),
                panelSeen() ? 1 : 0};
   return sendJson(r, cfgJson(c));
 }
@@ -198,7 +198,7 @@ esp_err_t hSet(httpd_req_t *r) {
     cleanText(c.tzName, sizeof c.tzName, arg(r, "n"));
   } else if (k.length() >= 4 && k[0] == 'b' && k[2] == '.') {
     int p = k[1] - '0';
-    if (p < 0 || p >= PORTS) return fail(r, "no such blind");
+    if (!portThere(p)) return fail(r, "no such blind");   // not on this board (or not a Port at all)
     std::string f = k.substr(3);
     BlindCfg &b = c.b[p];
     if (f == "name") {                           // as typed (UTF-8): see wire.h keptName
@@ -271,7 +271,7 @@ esp_err_t hReboot(httpd_req_t *r) { Lock l; restartSoon = true; return ok(r); }
 esp_err_t hWatch(httpd_req_t *r) {              // setup is open for this blind: keep its reading live for 3 more seconds
   Lock l;
   int p = argi(r, "b");
-  if (p < 0 || p >= PORTS) return fail(r, "no such blind");
+  if (!portThere(p)) return fail(r, "no such blind");   // not on this board (or not a Port at all)
   hand.setupOpen(p, millis());                   // a setup screen is open: turning by hand is expected, the others stay put
   return ok(r);
 }

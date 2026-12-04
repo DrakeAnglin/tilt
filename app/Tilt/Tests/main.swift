@@ -175,6 +175,11 @@ let cfgData = try Data(contentsOf: wireDir.appendingPathComponent("cfg.json"))
 let wcfg = try JSONDecoder().decode(ControllerConfig.self, from: cfgData)
 let wsched = try JSONDecoder().decode(SchedConfig.self, from: cfgData)
 check(wcfg.limits == ControllerLimits(ports: 3, slots: 8) && wsched.limits == wcfg.limits, "the limits are read from /api/cfg")
+check(wcfg.there == 7 && wsched.there == 7 && wcfg.limits.there == 7 && (0..<3).allSatisfy(wcfg.limits.portThere), "the Ports there (7: all three) are read from /api/cfg")
+let onePort = ControllerLimits.reported(ports: 3, slots: 8, there: 1)
+check(onePort.portThere(0) && !onePort.portThere(1) && !onePort.portThere(2) && !onePort.portThere(3) && !onePort.portThere(-1), "there 1: Port 1 only")
+check(ControllerLimits.reported(ports: 3, slots: 8, there: 0).there == 7 && ControllerLimits.reported(ports: 3, slots: 8, there: 9).there == 1,
+      "there 0 is a fault, read as every Port; bits above the Ports are cut (wire.h thereOfWire)")
 check(wcfg.b[0].name == "Mom\u{2019}s caf\u{E9}", "a blind name as typed, from /api/cfg")
 check(wcfg.name == "Den \"East\"" && wcfg.b.count == wcfg.limits.ports && wcfg.b[2].hid == 1 && wcfg.b[1].fav == -50 && wcfg.par == 0 && wcfg.tzn == "America/Chicago", "the config decodes")
 check(wsched.sched.count == wsched.limits.slots && wsched.sched[2].gid == 4_000_000_000 && wsched.sched[2].off == -15 && wsched.lat == 41.88, "the Schedule slots decode")
@@ -197,7 +202,10 @@ catch { check(!(error is ScheduleChanged) && error.localizedDescription == "No s
 let oldCfg = Data(#"{"name":"Den","closeUp":1,"sync":0,"tzn":"","b":[],"sched":[]}"#.utf8)
 check((try? JSONDecoder().decode(ControllerConfig.self, from: oldCfg))?.limits == .fallback && (try? JSONDecoder().decode(SchedConfig.self, from: oldCfg))?.limits == .fallback,
       "older firmware without limits: 3 Ports and 8 slots")
-check(Schedule.everyPort([("den", 2), ("hall", 3)]).count == 5, "every Port follows each controller's limits")
+check((try? JSONDecoder().decode(ControllerConfig.self, from: oldCfg))?.limits.there == 7, "older firmware without there: every Port is there")
+check(Schedule.everyPort([("den", ControllerLimits(ports: 2, slots: 8)), ("hall", .fallback)]).count == 5, "every Port follows each controller's limits")
+check(Schedule.everyPort([("den", onePort), ("hall", .fallback)]) == Set([BlindTarget(controller: "den", blind: 0)] + (0..<3).map { BlindTarget(controller: "hall", blind: $0) }),
+      "every Port: only the Ports a board has")
 // the Light trigger on the wire: a panel seen, and when a light slot last ran and why
 check(wsched.panelSeen && wsched.sched[2].kind == 4 && wsched.sched[2].fat == 1_795_385_700 && wsched.sched[2].fwhy == 1, "the fixture's panel and last fire decode")
 check(wsched.sched[0].fat == 0 && wsched.sched[0].fwhy == 0, "a slot that never fired: 0 and 0")
@@ -209,9 +217,16 @@ check(fromFixture?.kind == 4 && fromFixture?.lastRun["den"] == LastRun(at: Date(
 
 // /api/s blinds (wire/state_blinds.json): a sensor never burned to PWM shows the warning, nothing else does (#256)
 let stBlinds = try JSONDecoder().decode([BlindState].self, from: Data(contentsOf: wireDir.appendingPathComponent("state_blinds.json")))
-check(stBlinds.count == 4 && stBlinds.map(\.analogSensor) == [false, true, false, false], "the sensor signal decodes: only Left is analog")
-check(stBlinds.map(BlindWarning.all) == [[], [.analogSensor], [], []], "the sensor warning only on the analog blind")
+check(stBlinds.count == 5 && stBlinds.map(\.analogSensor) == [false, true, false, false, false], "the sensor signal decodes: only Left is analog")
+check(stBlinds.map(BlindWarning.all) == [[], [.analogSensor], [], [], []], "the sensor warning only on the analog blind")
+// a Port the board does not have ("there":0, #386): not listed, and not an empty Port either
+check(stBlinds[4].there == 0 && !stBlinds[4].portThere && !stBlinds[4].listed && !stBlinds[4].emptyPort, "a Port not on the board: not listed, not an empty Port")
+check(stBlinds[..<4].allSatisfy { $0.there == nil && $0.portThere } && stBlinds[..<4].map(\.listed) == [true, true, false, false] && stBlinds[..<4].map(\.emptyPort) == [false, false, true, false],
+      "the other entries as before: Port 3 is an empty Port, Right is hidden")
 check(BlindWarning.analogSensor.text == "Sensor not set to PWM: run the sensor bench tool", "the warning's words")
+check(TiltWords.portNote(there: 0, pres: 0) == " · not on this board" && TiltWords.portNote(there: 1, pres: 0) == " · nothing plugged in" &&
+      TiltWords.portNote(there: nil, pres: 1) == "", "the developer page: a Port not on the board, an empty one, one in use")
+check(TiltWords.status(stBlinds[2]) == "Not connected", "an empty Port: not connected")
 let hiddenAnalog = try JSONDecoder().decode(BlindState.self, from: Data(#"{"name":"R","hid":1,"pres":1,"seen":1,"cal":1,"tilt":0,"tgt":null,"mov":0,"q":0,"fav":0,"ang":3,"last":"","an":1}"#.utf8))
 check(hiddenAnalog.analogSensor && BlindWarning.all(hiddenAnalog).isEmpty, "a hidden blind is not shown, so no warning")
 let stuckAnalog = try JSONDecoder().decode(BlindState.self, from: Data(#"{"name":"L","hid":0,"pres":1,"seen":1,"cal":1,"tilt":0,"tgt":null,"mov":0,"q":0,"fav":0,"ang":3,"last":"blocked","an":1}"#.utf8))
@@ -285,8 +300,11 @@ catch { check(error == .notRead(controller: "hall"), "the unread controller is n
 full["hall"]![5].gid = 42                          // it already holds this Schedule: reuse that slot
 check((try? SchedulePlan.writes(wake, slots: full))?.first { $0.controller == "hall" }?.slot == 5, "the slot already holding it is reused")
 // a controller with 2 Ports: a target on a third Port is left out of its mask
-let twoPorts = try SchedulePlan.writes(wake, slots: ["den": emptySlots(), "hall": emptySlots()], ports: ["den": 2])
+let twoPorts = try SchedulePlan.writes(wake, slots: ["den": emptySlots(), "hall": emptySlots()], limits: ["den": ControllerLimits(ports: 2, slots: 8)])
 check(twoPorts.first { $0.controller == "den" }?.value.mask == 0b001, "the mask follows the controller's Ports")
+// a board with Port 1 only: Port 3's bit is left out of the mask
+let onePortWrites = try SchedulePlan.writes(wake, slots: ["den": emptySlots(), "hall": emptySlots()], limits: ["den": onePort])
+check(onePortWrites.first { $0.controller == "den" }?.value.mask == 0b001, "the mask leaves out a Port the board does not have")
 // the controller's rule for a write that says what the slot held (firmware logic.h slotWriteAllowed), for the demo room
 let e = SlotHeld.empty
 check(SlotHeld.writeAllowed(now: e, held: e, write: SlotHeld(gid: 7, mask: 1)), "empty seen, empty now: allowed")
@@ -414,6 +432,10 @@ let away = ScenePlan.scenes(read: ["den": homeScenes["den"]!], kept: [movie])
 check(away[0].tilts[atHall(1)] == 0 && away[0].tilts[atDen(2)] == -50, "a controller that did not answer: its part comes from the phone's copy")
 check((try? ScenePlan.writes(movie, read: ["den": []])) == nil, "saving a Scene with blinds on a controller that did not answer is refused")
 check((try? ScenePlan.writes(movie, read: ["den": []], localOnly: ["hall"]))?.count == 1, "old firmware: its part stays on the phone, the rest is saved")
+// a board with Port 1 only (#386): a missing Port's bit and tilt are never written into a Scene
+let sawn = BlindScene(name: "Sawn", tilts: [BlindTarget(controller: "den", blind: 0): 30, BlindTarget(controller: "den", blind: 2): -50], gid: 9)
+let sawnWrite = (try? ScenePlan.writes(sawn, read: ["den": []], limits: ["den": ControllerLimits(ports: 3, slots: 8, there: 1)]))?.first?.value
+check(sawnWrite?.mask == 0b001 && sawnWrite?.t == [30, 0, 0], "a Scene on a one-port board: only Port 1 is written (got \(String(describing: sawnWrite)))")
 // Names: kept as typed (quotes, curly apostrophe, accents, emoji), cut like the controller cuts them (wire.h keptName).
 check(ScenePlan.fitName("Mom\u{2019}s caf\u{E9} \u{1F3AC}") == "Mom\u{2019}s caf\u{E9} \u{1F3AC}" && ScenePlan.fitName("Movie \"night\"") == "Movie \"night\"", "a Scene name is kept as typed")
 check(ScenePlan.fitName(String(repeating: "x", count: 46) + "\u{1F3AC}") == String(repeating: "x", count: 46), "a name that does not fit is cut before the character, at 47 bytes")
@@ -1530,12 +1552,13 @@ struct SchedDevice: ControllerTransport {
         client = ControllerClient(transport: SchedDevice(name: id, log: log, cfg: self.cfg, down: down))
     }
 }
-/// A /api/cfg answer: 8 slots (slot 0 as given), a panel, and today's sunrise and sunset (0 = no location).
-func schedCfg(slot0: SchedSlot = .empty, rise: Int = 1_795_780_000, panel: Int = 1) -> String {
+/// A /api/cfg answer: 8 slots (slot 0 as given), a panel, and today's sunrise and sunset (0 = no location); `there`:
+/// the Ports its board has (nil: not said, as older firmware).
+func schedCfg(slot0: SchedSlot = .empty, rise: Int = 1_795_780_000, panel: Int = 1, there: Int? = nil) -> String {
     let empty = #"{"on":0,"days":127,"mask":0,"min":480,"tilt":0,"kind":0,"off":0,"ramp":0,"gid":0}"#
     let s0 = "{\"on\":\(slot0.on),\"days\":\(slot0.days),\"mask\":\(slot0.mask),\"min\":\(slot0.min),\"tilt\":\(slot0.tilt),\"kind\":\(slot0.kind),\"off\":\(slot0.off),\"ramp\":\(slot0.ramp),\"gid\":\(slot0.gid)}"
     let sun = rise == 0 ? "[0,0]" : "[\(rise),\(rise + 36_000)]"
-    return "{\"ports\":3,\"slots\":8,\"sched\":[\(([s0] + Array(repeating: empty, count: 7)).joined(separator: ","))],\"sun\":\(sun),\"panel\":\(panel)}"
+    return "{\"ports\":3,\(there.map { "\"there\":\($0)," } ?? "")\"slots\":8,\"sched\":[\(([s0] + Array(repeating: empty, count: 7)).joined(separator: ","))],\"sun\":\(sun),\"panel\":\(panel)}"
 }
 let schedLog = Recorder()
 let sunrise1 = SchedSlot(on: 1, days: 127, mask: 7, min: 480, tilt: 0, kind: 1, off: 0, ramp: 0, gid: 11)   // an old sunrise Schedule
@@ -1593,6 +1616,15 @@ try await store.save(both2, controllers: [denC, dining])
 let newWrites = schedLog.all.dropFirst(sentNew).filter { $0.contains("/api/sched") }.sorted()
 check(newWrites.count == 2 && newWrites[0].hasPrefix("den /api/sched?i=0&") && newWrites[1].hasPrefix("dining /api/sched?i=1&") && newWrites.allSatisfy { $0.contains("kind=3") && $0.contains("gid=77") },
       "a light Schedule goes to the first free slot on each controller (Dining's slot 0 is taken) (got \(newWrites))")
+// a board with Port 1 only (#386): "all blinds" leaves its missing Ports out, and so does a save's mask
+denC.cfg.value = schedCfg(there: 1)
+await store.load([denC, dining])
+check(store.everyBlind([denC, dining]) == Set([BlindTarget(controller: "den", blind: 0)] + (0..<3).map { BlindTarget(controller: "dining", blind: $0) }),
+      "every Port of a one-port board and a three-port one: four")
+let sentOne = schedLog.all.count
+try await store.save(Schedule(id: 78, kind: 0, targets: [BlindTarget(controller: "den", blind: 0), BlindTarget(controller: "den", blind: 2)]), controllers: [denC, dining])
+let oneWrites = schedLog.all.dropFirst(sentOne).filter { $0.contains("/api/sched") }
+check(oneWrites.count == 1 && oneWrites[0].hasPrefix("den /api/sched?i=0&") && oneWrites[0].contains("&mask=1&"), "a save on the one-port board: Port 3's bit is left out (got \(oneWrites))")
 check(Schedule().kind == 3 && Schedule().isLight, "a new Schedule starts as a light one (ADR 0007)")
 
 // ---- two phones on one controller, and two saves on one phone (#372): a fake controller that keeps its slots and
@@ -1748,7 +1780,7 @@ check(sunDefaults.double(forKey: "sun.rise") == 7 * 60 && sunDefaults.double(for
 let themeSource = (try? String(contentsOfFile: "Tilt/Theme.swift", encoding: .utf8)) ?? ""
 check(themeSource.contains("forKey: \"\(SunMemory.riseKey)\"") && themeSource.contains("forKey: \"\(SunMemory.setKey)\""), "the sky reads the same keys the store writes")
 // the editor's rules (ScheduleForm)
-let room = Schedule.everyPort([("den", 3), ("dining", 3)])
+let room = Schedule.everyPort([("den", .fallback), ("dining", .fallback)])
 let lit = ["den": 1, "dining": 0], dark = ["den": 0, "dining": 0]
 var form = ScheduleForm(schedule: Schedule(kind: 3, targets: room), isNew: true, all: true, everyBlind: room, panels: lit)
 check(form.kinds == [3, 4] && form.canSave && form.footer == TiltWords.lightTrigger(3), "a new Schedule where a panel was seen: light or dark, and it can be saved")

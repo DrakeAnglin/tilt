@@ -57,7 +57,7 @@ struct BlindSheet: View {
                 }
                 .animation(.default, value: blind.moving)
             } else if let blind {
-                if blind.cal == 0 && !(blind.seen == 1 && blind.pres == 0) {
+                if blind.cal == 0 && !blind.emptyPort {
                     Text("This blind needs setup. It takes about a minute: you turn the blind by hand to three spots.")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     if controller.record.owner {

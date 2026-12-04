@@ -49,14 +49,14 @@ struct BlindsPass {
 };
 BlindsPass pass;
 
-// Which blinds get a Window covering: one for all, or one per blind that is not hidden. Nothing asked, nothing sent
+// Which blinds get a Window covering: one for all, or one per blind that is not hidden and is on this board. Nothing asked, nothing sent
 // yet. Gives back how many; app_main.cpp makes one Matter endpoint for each, in this order.
 int passBegin() {
   BlindsPass &s = pass;
   s.nEp = 0;
   for (int i = 0; i < PORTS; i++) {
     s.pend[i] = -1; s.lastLift[i] = -1; s.lastOp[i] = -1;
-    if (hkSeparate ? cfg.b[i].hidden : i > 0) continue;
+    if (hkSeparate ? cfg.b[i].hidden || !portThere(i) : i > 0) continue;
     s.epPort[s.nEp++] = hkSeparate ? i : -1;
   }
   return s.nEp;

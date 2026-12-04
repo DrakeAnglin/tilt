@@ -15,22 +15,37 @@ protocol ControllerTransport: Sendable {
 // ---- answers (the controller's JSON, see firmware web.h / wire.h / people.h). The shared fixture in
 // firmware/blinds_matter/test/wire/ is checked against these types by the app's tests and against the firmware by its own.
 /// How many Ports and Schedule slots a controller has. Firmware 2.2.1 and later says so in /api/cfg; older ones have 3 and 8.
+/// `there`: the Ports its board has, a bit each (bit 0 = Port 1), from 2.3.1 (#386); older firmware has every Port.
 struct ControllerLimits: Equatable, Sendable {
-    var ports: Int, slots: Int
+    var ports: Int, slots: Int, there: Int
+    /// `there` nil or 0 (a fault: every board has Port 1) is every Port; bits above the Ports are cut (wire.h thereOfWire).
+    init(ports: Int, slots: Int, there: Int? = nil) {
+        let all = (1 << max(ports, 0)) - 1
+        self.ports = ports; self.slots = slots
+        let cut = (there ?? 0) & all
+        self.there = cut == 0 ? all : cut
+    }
     static let fallback = ControllerLimits(ports: 3, slots: 8)
     /// What a controller reported; anything it leaves out is the fallback.
-    static func reported(ports: Int?, slots: Int?) -> ControllerLimits { ControllerLimits(ports: ports ?? fallback.ports, slots: slots ?? fallback.slots) }
+    static func reported(ports: Int?, slots: Int?, there: Int? = nil) -> ControllerLimits {
+        ControllerLimits(ports: ports ?? fallback.ports, slots: slots ?? fallback.slots, there: there)
+    }
+    /// Port p (from 0) is on the controller's board.
+    func portThere(_ p: Int) -> Bool { p >= 0 && p < ports && (there >> p) & 1 == 1 }
 }
 struct ControllerConfig: Decodable {
     struct Blind: Decodable { var name: String; var hid: Int; var speed: Int; var fav: Int }
     var name: String
     var ports: Int?, slots: Int?  // the controller's limits (firmware 2.2.1 and later): read them as `limits`
+    var there: Int?               // the Ports its board has (firmware 2.3.1 and later): read it as `limits`
     var closeUp: Int, sync: Int
     var par: Int?                 // move at the same time (firmware 2.2 and later)
     var tzn: String
     var hksep: Int?
     var b: [Blind]
-    var limits: ControllerLimits { .reported(ports: ports, slots: slots) }
+    var limits: ControllerLimits { .reported(ports: ports, slots: slots, there: there) }
+    /// The settings page's blinds: one per Port the board has, by its own Port number.
+    var blindRows: [(port: Int, blind: Blind)] { b.enumerated().filter { limits.portThere($0.offset) }.map { ($0.offset, $0.element) } }
 }
 /// One Schedule slot. kind: 0 clock time, 1 sunrise, 2 sunset, 3 when it gets light, 4 when it gets dark.
 /// fat / fwhy (firmware 2.3.0 and later, read only): when a light slot last ran (epoch, 0 never) and why
@@ -40,11 +55,11 @@ struct SchedSlot: Decodable, Equatable {
     var fat: UInt32? = nil, fwhy: Int? = nil
 }
 struct SchedConfig: Decodable {
-    var ports: Int?, slots: Int?
+    var ports: Int?, slots: Int?, there: Int?
     var sched: [SchedSlot]; var lat: Double?; var lon: Double?; var sun: [Double]?
     /// 1: the controller has seen a solar panel (firmware 2.3.0 and later; older firmware never sends it).
     var panel: Int?
-    var limits: ControllerLimits { .reported(ports: ports, slots: slots) }
+    var limits: ControllerLimits { .reported(ports: ports, slots: slots, there: there) }
     var panelSeen: Bool { panel == 1 }
     /// The controller has no location: it sends today's sunrise as 0. (Firmware that sends no "sun" is not judged.)
     var placeMissing: Bool { sun.map { ($0.first ?? 0) <= 0 } ?? false }

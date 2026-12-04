@@ -10,6 +10,8 @@ The first part of this page is what a builder needs. [For developers](#for-devel
 
 - **Apple Home** adds the hub once (Matter over Wi-Fi). It shows **one tile per controller**, or one per blind
   when the controller's "separate tiles" setting (`hksep`) is on. Battery and "not responding" come with each tile.
+  A Port the controller's board does not have (its push says which it has, `there`) gets no tile, and a tile that
+  stood for it alone goes at the next push.
 - **Controllers** run the Thread build of `blinds_matter` and join the hub's own Thread network as sleepy children
   (one check-in a second). They push their status to the hub only when something changes, and every 10 minutes.
   When the hub is gone they search for it less and less often to save the battery, so after the hub restarts a
