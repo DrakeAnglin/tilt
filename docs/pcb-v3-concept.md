@@ -770,7 +770,9 @@ hand-soldered board is about $16 to $18 in parts.
 
 One firmware runs on the v2.2 board and on v3, and there is one release file. A controller keeps its board's kind in
 its storage. A v3 board is told once, at its first flash by USB (`build.sh -DTILT_BOARD=3`, `firmware/README.md`);
-updates after that need nothing. A board that was never told is a v2.2, so the boards in use are not touched.
+updates after that need nothing, and a factory reset keeps it. A board that was never told is a v2.2, so the boards
+in use are not touched. The kind must be right: on the wrong rules either board keeps its sensors switched on and
+drains its cell.
 
 | | v2.2 | v3 |
 |---|---|---|

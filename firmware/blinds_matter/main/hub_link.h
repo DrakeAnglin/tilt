@@ -240,11 +240,15 @@ esp_err_t hFactory(httpd_req_t *r) {
   return ESP_OK;
 }
 // The factory reset itself: no motor runs unasked (motors off and their drivers asleep first), then flash erased and a
-// restart. Never returns.
+// restart. Never returns. The board's kind is written back: a reset does not change which board this is, and a v3
+// board run by v2.2's rules would keep its sensors switched on.
 void factoryWipe() {
   for (int i = 0; i < PORTS; i++) { motorRaw(i, 0, 0); sensorPower(i, false); }
   nvs_flash_deinit();
   nvs_flash_erase();
+  nvs_flash_init();
+  nvs.begin("blinds", false);
+  nvs.putUChar("board", (uint8_t)board);
   esp_restart();
 }
 // Owner: mark which key is the Tilt Hub's (the app does this right after letting the hub in). From then on only

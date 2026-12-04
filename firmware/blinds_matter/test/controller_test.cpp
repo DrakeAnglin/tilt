@@ -832,6 +832,12 @@ static void testBoardKind() {
   builtBoard = 0;
   start();
   CHECK(board == BOARD_V3, "a plain build after it (an update): still v3");
+  bool restarted = false;
+  try { factoryWipe(); } catch (host::Restarted &) { restarted = true; }
+  CHECK(restarted && host::pinLevel(P_EN[0]) == 1 && host::pinLevel(P_EN[2]) == 1, "a factory reset on v3 leaves the sensors off: EN high");
+  CHECK(host::board().flash.size() == 1 && host::board().flash["blinds"].size() == 1, "the reset erased everything but the board's kind");
+  start();
+  CHECK(board == BOARD_V3, "a factory reset, then a plain build: still v3");
   builtBoard = 2;
   start();
   CHECK(board == BOARD_V2 && host::flashBlob("blinds", "board") == std::vector<uint8_t>{2}, "a build for the v2.2 board puts it back");
@@ -4441,7 +4447,8 @@ static void testFactory() {
   try { factoryWipe(); } catch (host::Restarted &) { restarted = true; }
   CHECK(restarted && host::restarts() == before + 1, "factoryWipe: a restart");
   int duty = 0;
-  CHECK(host::board().flash.empty(), "flash empty");
+  CHECK(host::board().flash.size() == 1 && host::board().flash["blinds"].size() == 1 && host::flashBlob("blinds", "board") == std::vector<uint8_t>{2},
+        "flash empty, but for the board's kind");
   CHECK(!host::enHigh(0) && !host::enHigh(1) && !host::enHigh(2) && host::motorDir(0, &duty) == 0, "every motor off, its driver asleep");
 
   Linked m;

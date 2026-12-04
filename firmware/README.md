@@ -34,7 +34,8 @@ firmware/blinds_matter/build.sh -DTILT_BOARD=3 -p <USB port> flash monitor
 ```
 
 The controller keeps "v3" in its storage, so every later update (the same release file as for a v2.2 board) leaves it
-a v3. There is one firmware and one release file for both boards. A board that was never told is a v2.2.
+a v3, and so does a factory reset. There is one firmware and one release file for both boards. A board that was
+never told is a v2.2. Do not skip this on a v3 board: by v2.2's rules its sensors stay switched on and drain the cell.
 CMake remembers the flag in the build folder: pass `-DTILT_BOARD=0` before flashing a v2.2 board from the same folder.
 A v2.2 board marked v3 by mistake is put back with `-DTILT_BOARD=2`.
 
