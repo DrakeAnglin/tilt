@@ -2683,7 +2683,7 @@ static void testStatus() {
   CHECK(num(s, "mv") == 1 && num(s, "gentle") == 1, "blind 2 moving, a gentle move running");
   std::vector<std::string> blinds = items(rawOf(s, "b"));
   std::vector<std::string> fixture = items(readFile(wireDir + "/state_blinds.json"));
-  CHECK(blinds.size() == 3 && fixture.size() == 4 && topKeys(blinds[0]) == topKeys(fixture[1]) && rawOf(blinds[0], "an") == "1",
+  CHECK(blinds.size() == 3 && fixture.size() == 5 && topKeys(blinds[0]) == topKeys(fixture[1]) && rawOf(blinds[0], "an") == "1",
         "the b list: an analog blind has the keys of state_blinds.json's analog blind, in order, an 1");
   CHECK(num(blinds[1], "mov") == 1 && rawOf(blinds[1], "tgt") == "-50" && jsonStr(blinds[0], "name") == "Blind 1", "blind 2 moving to -50");
   lockedDo([] { vbatRest = vbat = 3.9f; powered = false; });
@@ -4497,11 +4497,12 @@ static void testPushFixture() {
   for (const char *k : sets) ok = send(r.o, std::string("/api/set?k=") + k).out == OK && ok;
   restartSoon = false;
   host::unplug(1);
-  lockedDo([] { cfg.b[1].up = cfg.b[1].open = cfg.b[1].down = NAN; });
+  host::unplug(2);
+  lockedDo([] { cfg.b[1].up = cfg.b[1].open = cfg.b[1].down = NAN; cfg.b[2].up = cfg.b[2].open = cfg.b[2].down = NAN; portsThere = 3; });   // Port 3 is not on this board
   pulseRead(1);
+  pulseRead(2);
   blind(0, 252.2f);
-  blind(2, 20);
-  lockedDo([] { movesStalled[2] = 2; vin = 4.3f; powered = true; sx.lat = 41.88f; sx.lon = -87.63f; });
+  lockedDo([] { vin = 4.3f; powered = true; sx.lat = 41.88f; sx.lon = -87.63f; });
   host::setWallClock(localAt(2026, 11, 23, 2, 0, 0));
   tiltTo(0, -50);
   std::string got;
@@ -4515,6 +4516,44 @@ static void testPushFixture() {
   });
   CHECK(same, "and its values, but fw, boot and cv");
   CHECK(jsonStr(got, "fw") == FW_VERSION && jsonStr(got, "boot") == hexOf(bootId, 4), "fw and boot: this firmware's and this start's");
+  endsBy(60000);
+  asV2();
+}
+
+// ---- which Ports the board has, on the wire (#386): /api/cfg, the push and /api/s say so, and a Port that is not
+// there takes no settings
+static void testPortsOnTheWire() {
+  Room r;
+  v3Start(0, 0);                                 // a v3 board with its end section sawn off: Port 1 only
+  host::advanceMs(1000);
+  blind(0, 290);
+  CHECK(pairFirst(r.o), "an Owner of a one-port board");
+  std::string cfgOut = send(r.o, "/api/cfg").out, push;
+  lockedDo([&] { push = hubStatusJson(64); });
+  CHECK(num(cfgOut, "there") == 1 && num(cfgOut, "ports") == 3 && items(rawOf(cfgOut, "b")).size() == 3, "one-port board: /api/cfg says there 1, and keeps 3 Ports");
+  CHECK(num(push, "there") == 1 && items(rawOf(push, "b")).size() == 3, "one-port board: the push says there 1");
+  std::vector<std::string> b = items(rawOf(send(r.o, "/api/s").out, "b"));
+  CHECK(b.size() == 3 && rawOf(b[0], "there") == "?" && rawOf(b[1], "there") == "0" && rawOf(b[2], "there") == "0", "one-port board: /api/s has there 0 on blinds 2 and 3 only");
+  std::vector<std::string> dev = items(rawOf(send(r.o, "/api/dev").out, "p"));
+  CHECK(dev.size() == 3 && num(dev[0], "there") == 1 && num(dev[1], "there") == 0 && num(dev[2], "there") == 0, "one-port board: /api/dev says there per Port");
+  std::string name = cfg.b[1].name;
+  CHECK(jsonStr(send(r.o, "/api/set?k=b1.name&v=Hall").out, "err") == "no such blind" && cfg.b[1].name == name, "one-port board: a setting for Port 2: no such blind");
+  CHECK(jsonStr(send(r.o, "/api/watch?b=1").out, "err") == "no such blind", "one-port board: watching Port 2: no such blind");
+  restartSoon = false;
+  CHECK(send(r.o, "/api/set?k=b0.name&v=Hall").out == OK && !strcmp(cfg.b[0].name, "Hall") && send(r.o, "/api/watch?b=0").out == OK, "one-port board: Port 1 still takes both");
+  restartSoon = false;
+  hkSeparate = 1;
+  CHECK(passBegin() == 1 && pass.epPort[0] == 0, "one-port board, one covering per blind: one covering, for Port 1");
+  hkSeparate = 0;
+  endsBy(60000);
+  asV2();
+  Room v2;
+  roomStart(v2);
+  cfgOut = send(v2.o, "/api/cfg").out;
+  lockedDo([&] { push = hubStatusJson(64); });
+  std::string st = rawOf(send(v2.o, "/api/s").out, "b");
+  CHECK(num(cfgOut, "there") == 7 && num(push, "there") == 7, "v2.2 board: /api/cfg and the push say there 7");
+  CHECK(items(st).size() == 3 && st.find("\"there\"") == std::string::npos, "v2.2 board: no blind in /api/s has a there key");
   endsBy(60000);
 }
 
@@ -5094,6 +5133,7 @@ int main(int argc, char **argv) {
   testSwapFw();
   testLongAnswers();
   testPushFixture();
+  testPortsOnTheWire();
   testHomeCoverings();
   testHomeAsk();
   testHomeReport();
