@@ -176,6 +176,34 @@ inline PowerSource powerSourceOf(bool powered, bool clockOk, uint32_t now, uint3
   return SRC_UNKNOWN;
 }
 
+// ---- which board (hardware/pcb): v2.2, or v3 (docs/pcb-v3-concept.md). One firmware runs on both. The kind is kept in
+// flash: a build made for one board (build.sh -DTILT_BOARD=3) sets it, any other build (a release, an update over the
+// air) keeps what is stored, and a board that has nothing stored is a v2.2.
+const int BOARD_V2 = 2, BOARD_V3 = 3;
+inline bool boardKnown(int b) { return b == BOARD_V2 || b == BOARD_V3; }
+inline int boardOf(int built, int stored) { return boardKnown(built) ? built : boardKnown(stored) ? stored : BOARD_V2; }
+// A port's EN pin. v2.2: the pin feeds the sensor itself, high = on. v3: it drives a P-channel switch, low = on.
+inline int enLevel(int board, bool on) { return (board == BOARD_V3) != on ? 1 : 0; }
+// How far the sensor's supply is below the 3.3 V rail. v2.2: the EN pin + 10 ohm, measured 2026-11-15 (at the 0/360
+// point the output jumped from 62 mV to 2727 mV with the rail at 2.99 V). v3: the switch + 6.8 ohm, worked out, not
+// measured yet.
+inline float enDropV(int board) { return board == BOARD_V3 ? 0.04f : 0.26f; }
+// The input line's divider: volts on the line for one volt on the pin. v2.2: 1 M / 1 M. v3: 1 M / 470 k at the DC jack.
+inline float vinScale(int board) { return board == BOARD_V3 ? 1470.0f / 470.0f : 2.0f; }
+// v3's port markers: with the pin's own pull-down on, the EN pin of port 2 or 3 reads about 1 V when the port's parts
+// are there (a 100 k pull-up on the end section) and 0 V when the section is sawn off. Port 1 is always there; a v2.2
+// board has all three. A bit for each port.
+const int PORT_MARK_MV = 250;
+inline uint8_t portsOf(int board, int mv2, int mv3) {
+  if (board != BOARD_V3) return (1 << PORTS) - 1;
+  return (uint8_t)(1 | (mv2 >= PORT_MARK_MV ? 2 : 0) | (mv3 >= PORT_MARK_MV ? 4 : 0));
+}
+// "battery", "charging" or "full". chgLow: v3's charger chip says it is charging (a hint: it is silent during top-ups).
+inline const char *chargeStateOf(bool powered, float vbatRest, bool chgLow) {
+  if (!powered) return "battery";
+  return chgLow || vbatRest < 4.12f ? "charging" : "full";
+}
+
 // ---- time zone: the POSIX zone string Schedules run on (Settings.tz: cap bytes, its end included)
 // A zone a controller takes: at least 3 characters, and it fits the field.
 inline bool zoneOk(const char *tz, size_t cap) { size_t n = strlen(tz); return n >= 3 && n < cap; }

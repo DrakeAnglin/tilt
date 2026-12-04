@@ -178,8 +178,18 @@ void tuneTake(TuneNums n) {
 TuneNums tuneNums(const Tune &t) { return {t.graceMs, t.stallMs, t.stallDeg10, t.moveMaxS}; }
 void statsSave() { nvs.putBytes("stat", &stats, sizeof stats); }
 void histSave() { nvs.putBytes("bhist", battHist, sizeof battHist); }
+// Which board this is (logic.h boardOf), and which of its ports are there (a bit each; motionBegin reads v3's markers).
+#ifndef TILT_BOARD
+#define TILT_BOARD 0                             // not a build for one board: keep what is stored
+#endif
+int builtBoard = TILT_BOARD, board = BOARD_V2;
+uint8_t portsThere = (1 << PORTS) - 1;
+bool portThere(int p) { return p >= 0 && p < PORTS && ((portsThere >> p) & 1); }
 void storeBegin() {
   nvs.begin("blinds", false);
+  uint8_t kept = nvs.getUChar("board", 0);
+  board = boardOf(builtBoard, kept);
+  if (kept != board) nvs.putUChar("board", (uint8_t)board);
   if (nvs.getBytes("cfg", &cfg, sizeof cfg) != sizeof cfg || cfg.magic != CFG_MAGIC) { cfgDefaults(); cfgSave(); }
   if (nvs.getBytes("stat", &stats, sizeof stats) != sizeof stats || stats.magic != STAT_MAGIC) {
     memset(&stats, 0, sizeof stats);

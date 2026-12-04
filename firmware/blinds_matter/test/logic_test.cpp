@@ -548,6 +548,23 @@ struct PlaySteady : SteadySensor {
   bool lost() override { return last; }
   bool wait(uint32_t ms) override { waits.push_back(ms); return (int)waits.size() != stopAt; }
 };
+// ---- which board, and what differs by board (logic.h)
+static void testBoard() {
+  CHECK(boardOf(0, 0) == BOARD_V2 && boardOf(0, 255) == BOARD_V2, "board: nothing built in, nothing (or junk) stored: a v2.2");
+  CHECK(boardOf(0, 3) == BOARD_V3 && boardOf(0, 2) == BOARD_V2, "board: nothing built in: what is stored");
+  CHECK(boardOf(3, 2) == BOARD_V3 && boardOf(2, 3) == BOARD_V2 && boardOf(3, 0) == BOARD_V3, "board: a build for one board wins");
+  CHECK(boardOf(7, 3) == BOARD_V3 && boardOf(7, 0) == BOARD_V2, "board: a build flag that names no board is ignored");
+  CHECK(enLevel(BOARD_V2, true) == 1 && enLevel(BOARD_V2, false) == 0, "v2.2: the EN pin high = sensor on");
+  CHECK(enLevel(BOARD_V3, true) == 0 && enLevel(BOARD_V3, false) == 1, "v3: the EN pin low = sensor on");
+  CHECK(enDropV(BOARD_V2) == 0.26f && enDropV(BOARD_V3) == 0.04f, "the sensor supply's drop under the rail, by board");
+  CHECK(vinScale(BOARD_V2) == 2.0f && fabsf(vinScale(BOARD_V3) * 2.2f - 6.88f) < 0.01f, "the input divider: v2.2 times 2; v3: 2.2 V at the pin is 6.9 V");
+  CHECK(portsOf(BOARD_V2, 0, 0) == 7, "v2.2: all three ports");
+  CHECK(portsOf(BOARD_V3, 0, 0) == 1 && portsOf(BOARD_V3, 960, 960) == 7, "v3: the section sawn off: port 1 only; with it: all three");
+  CHECK(portsOf(BOARD_V3, 250, 249) == 3 && portsOf(BOARD_V3, 0, 500) == 5, "v3: each port by its own marker, 250 mV and up");
+  CHECK(!strcmp(chargeStateOf(false, 4.2f, true), "battery"), "no input power: battery, whatever the chip says");
+  CHECK(!strcmp(chargeStateOf(true, 4.0f, false), "charging") && !strcmp(chargeStateOf(true, 4.12f, false), "full"), "input power: full from 4.12 V");
+  CHECK(!strcmp(chargeStateOf(true, 4.2f, true), "charging"), "the charger chip says charging: charging, even at 4.2 V");
+}
 // ---- value ranges (logic.h, wire.h): the one place for each, used by the set path, a restore and a start
 static void testValueRanges() {
   TuneNums lo = tuneInRange({-5, 0, 0, 0}), in = tuneInRange({8000, 2500, 10, 180}), hi = tuneInRange({65535, 65535, 65535, 65535});
@@ -1498,6 +1515,7 @@ int main() {
   }
 
   testSteadyRead();
+  testBoard();
   testValueRanges();
   hubSearchTests();
 

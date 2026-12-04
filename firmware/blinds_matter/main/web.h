@@ -363,7 +363,7 @@ esp_err_t restartNow(bool rollback, uint32_t waitMs) {
     for (int i = 0; i < PORTS; i++) {
       bs[i].queued = false;
       if (movingPort(i)) { Use u(i); stopNow(MVX, tilters[i], "stopped: restarting"); }
-      motorRaw(i, 0, 0); digitalWrite(P_EN[i], LOW);
+      motorRaw(i, 0, 0); sensorPower(i, false);
     }
   }
   xSemaphoreGive(mx);

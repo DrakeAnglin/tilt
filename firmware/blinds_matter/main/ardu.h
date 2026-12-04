@@ -31,6 +31,8 @@ using std::max;
 #define LOW 0
 #define INPUT 0
 #define OUTPUT 1
+#define INPUT_PULLDOWN 2                         // let go, with the pin's own pull-down on (the ADC reads it)
+#define INPUT_READ 3                             // a digital input, for digitalRead
 #define ADC_11db 0
 #ifndef PROGMEM
 #define PROGMEM
@@ -45,10 +47,12 @@ inline void delayMicroseconds(uint32_t us) { esp_rom_delay_us(us); }
 inline void pinMode(int pin, int mode) {
   gpio_config_t c = {};
   c.pin_bit_mask = 1ULL << pin;
-  c.mode = mode == OUTPUT ? GPIO_MODE_OUTPUT : GPIO_MODE_DISABLE;   // "input" here always means: let go, the ADC reads it
+  c.mode = mode == OUTPUT ? GPIO_MODE_OUTPUT : mode == INPUT_READ ? GPIO_MODE_INPUT : GPIO_MODE_DISABLE;   // INPUT: let go, the ADC reads it
+  c.pull_down_en = (gpio_pulldown_t)(mode == INPUT_PULLDOWN);
   gpio_config(&c);
 }
 inline void digitalWrite(int pin, int level) { gpio_set_level((gpio_num_t)pin, level); }
+inline int digitalRead(int pin) { return gpio_get_level((gpio_num_t)pin); }
 
 // ---- ADC, in millivolts (one unit, calibrated)
 inline adc_oneshot_unit_handle_t &adcUnit() { static adc_oneshot_unit_handle_t h = nullptr; return h; }

@@ -821,6 +821,109 @@ static void testMotionBegin() {
   CHECK(pwmSaved == 0x05, "motionBegin: the PWM ports are read back from flash");
 }
 
+// ---- the v3 board (logic.h boardOf; store.h, motion.h, power.h)
+static void asV2() { builtBoard = 0; board = BOARD_V2; portsThere = 7; host::setMilliVolts(P_EN[1], 0); host::setMilliVolts(P_EN[2], 0); host::setPinIn(PIN_CHG, 1); }
+static void testBoardKind() {
+  firstStart();
+  CHECK(board == BOARD_V2 && host::flashBlob("blinds", "board") == std::vector<uint8_t>{2}, "a first start of a plain build: a v2.2 board, and that is stored");
+  builtBoard = 3;
+  start();
+  CHECK(board == BOARD_V3 && host::flashBlob("blinds", "board") == std::vector<uint8_t>{3}, "a build for the v3 board: v3, stored");
+  builtBoard = 0;
+  start();
+  CHECK(board == BOARD_V3, "a plain build after it (an update): still v3");
+  bool restarted = false;
+  try { factoryWipe(); } catch (host::Restarted &) { restarted = true; }
+  CHECK(restarted && host::pinLevel(P_EN[0]) == 1 && host::pinLevel(P_EN[2]) == 1, "a factory reset on v3 leaves the sensors off: EN high");
+  CHECK(host::board().flash.size() == 1 && host::board().flash["blinds"].size() == 1, "the reset erased everything but the board's kind");
+  start();
+  CHECK(board == BOARD_V3, "a factory reset, then a plain build: still v3");
+  builtBoard = 2;
+  start();
+  CHECK(board == BOARD_V2 && host::flashBlob("blinds", "board") == std::vector<uint8_t>{2}, "a build for the v2.2 board puts it back");
+  asV2();
+}
+// A start on a v3 board with the motion code. mv2, mv3: what the EN pins of ports 2 and 3 read with their pull-downs on.
+static void v3Start(int mv2, int mv3) {
+  unplugAll();
+  host::wipeFlash();
+  host::setMilliVolts(PIN_VIN, 3300);
+  host::setMilliVolts(P_EN[1], mv2);
+  host::setMilliVolts(P_EN[2], mv3);
+  builtBoard = 3;
+  start(ESP_RST_POWERON, {}, true);
+  syncMode = 0;
+}
+static void testV3Ports() {
+  uint32_t seq = logSeq;
+  v3Start(960, 0);
+  CHECK(board == BOARD_V3 && portsThere == 3 && portThere(0) && portThere(1) && !portThere(2) && !portThere(3) && !portThere(-1),
+        "v3: port 2's marker at 0.96 V, port 3's at 0 V: ports 1 and 2 are there");
+  CHECK(has(logFrom(seq), "v3 board: port 2 there (960 mV), port 3 not there (0 mV)"), "v3: the start says what it read");
+  bool off = true;
+  for (int p = 0; p < PORTS; p++) off = off && host::pinLevel(P_EN[p]) == 1 && host::pinModeOf(P_EN[p]) == 1;
+  CHECK(off, "v3 motionBegin: every EN pin an output, high (sensors off)");
+  CHECK(has(host::pinTrace(P_EN[1]), "D") && has(host::pinTrace(P_EN[2]), "D") && !has(host::pinTrace(P_EN[0]), "D"),
+        "v3: the markers are read with the pull-down on, on ports 2 and 3 only");
+  host::clearTrace();
+  setMarks(2);
+  pulseRead(2);
+  CHECK(!bs[2].present && bs[2].seen && host::pinTrace(P_EN[2]).empty(), "v3: a port that is not there is never switched on");
+  const char *e = startTilt(2, 50);
+  CHECK(e && !strcmp(e, "no such blind"), "v3: a move on a port that is not there: no such blind");
+  CHECK(!strcmp(startAngle(2, 10), "no such blind"), "v3: nor a move to an angle");
+  v3Start(0, 0);
+  CHECK(portsThere == 1, "v3 with the end section sawn off: port 1 only");
+  v3Start(900, 1000);
+  CHECK(portsThere == 7, "v3 with the end section: all three");
+  asV2();
+}
+static void testV3Sensor() {
+  v3Start(960, 960);
+  host::plugAnalog(0, 120);
+  setMarks(0, 30, 120, 210);
+  host::clearTrace();
+  pulseRead(0);
+  CHECK(bs[0].present && near(bs[0].ang, 120, 1), "v3: an analog tilter at 120 degrees is read (the supply 0.04 V under the rail)");
+  CHECK(host::pinTrace(P_EN[0]) == "01", "v3: a read pulls EN low, then lets it high again");
+  host::HostTilter &t = blind(1, 290);
+  CHECK(bs[1].present, "v3: port 2's tilter is read");
+  float want = tiltOfMarks(marksOf(1), 250);
+  const char *e = nullptr;
+  lockedDo([&] { e = startTilt(1, want); });
+  CHECK(!e && host::pinLevel(P_EN[1]) == 0, "v3: a move starts with EN low (sensor on)");
+  CHECK(runUntil(settled, 20000) && near(t.rod, 250, 4), "v3: the move runs to its Target");
+  CHECK(host::pinLevel(P_EN[1]) == 1, "v3: after the move EN is high again (sensor off)");
+  host::clearTrace();
+  watchSync(0);
+  CHECK(host::pinLevel(P_EN[0]) == 0, "v3: the watch switches its sensor on: EN low");
+  watchSync(-1);
+  CHECK(host::pinLevel(P_EN[0]) == 1, "v3: and off again: EN high");
+  asV2();
+}
+static void testV3Power() {
+  v3Start(960, 960);
+  host::setMilliVolts(PIN_VBAT, 2100);
+  host::setMilliVolts(PIN_VIN, 1599);             // 5 V at the jack, behind 1 M / 470 k
+  host::setPinIn(PIN_CHG, 0);
+  powerBegin();
+  CHECK(near(vin, 5.0, 0.01) && powered, "v3: 1.6 V at the pin is 5 V at the jack: input power");
+  CHECK(host::pinTrace(PIN_CHG) == "R", "v3: the charge line is made a digital input");
+  CHECK(near(vbatRest, 4.2, 0.001) && chgLow() && !strcmp(chargeState(), "charging"), "v3: the chip's line low: charging, even at 4.2 V");
+  host::setPinIn(PIN_CHG, 1);
+  CHECK(!chgLow() && !strcmp(chargeState(), "full"), "v3: the line high at 4.2 V: full");
+  host::setMilliVolts(PIN_VIN, 0);
+  powerSample(true);
+  CHECK(!powered && !strcmp(chargeState(), "battery"), "v3: nothing in the jack: battery");
+  asV2();
+  host::clearTrace();
+  host::setPinIn(PIN_CHG, 0);
+  setVolts(4.2f, 4.3f);
+  powerBegin();
+  CHECK(!chgLow() && !strcmp(chargeState(), "full") && host::pinTrace(PIN_CHG).empty(), "v2.2: GPIO8 is left alone and never read");
+  asV2();
+}
+
 static void testEmptyPort() {
   motionStart();
   setMarks(0);
@@ -4344,7 +4447,8 @@ static void testFactory() {
   try { factoryWipe(); } catch (host::Restarted &) { restarted = true; }
   CHECK(restarted && host::restarts() == before + 1, "factoryWipe: a restart");
   int duty = 0;
-  CHECK(host::board().flash.empty(), "flash empty");
+  CHECK(host::board().flash.size() == 1 && host::board().flash["blinds"].size() == 1 && host::flashBlob("blinds", "board") == std::vector<uint8_t>{2},
+        "flash empty, but for the board's kind");
   CHECK(!host::enHigh(0) && !host::enHigh(1) && !host::enHigh(2) && host::motorDir(0, &duty) == 0, "every motor off, its driver asleep");
 
   Linked m;
@@ -4851,6 +4955,10 @@ int main(int argc, char **argv) {
   testUnlocked();
   testStopAtStart();
   testMotionBegin();
+  testBoardKind();
+  testV3Ports();
+  testV3Sensor();
+  testV3Power();
   testEmptyPort();
   testAnalogRead();
   testPwmRead();
