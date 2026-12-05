@@ -2484,15 +2484,15 @@ def bare_acts(text):
     XCUITest's own (a tap() with nothing in it, a swipe…(), …), not a step from app/Tilt/Tests/UI/Steps.swift; a
     line whose comment says `bare on purpose: <why>` is excused."""
     import re
-    act = re.compile(r'\.tap\(\s*\)|\.tap\(\s*withNumberOfTaps:|'
-                     r'\.(?:doubleTap|twoFingerTap|swipe\w*|press|adjust|typeText|pinch|rotate|coordinate)\(|'
-                     r'^\s*extension\s+XCUI')
+    act = re.compile(r'\.tap\s*\(\s*\)|\.tap\s*\(\s*withNumberOfTaps:|'
+                     r'\.(?:doubleTap|twoFingerTap|swipe\w*|press|adjust|typeText|pinch|rotate|coordinate|'
+                     r'click|doubleClick|rightClick|typeKey|hover|scroll)\s*\(|'
+                     r'\bextension\s+XCUI')
     found, excused = [], []
     for number, line in enumerate(text.splitlines(), 1):
         code, comment = _code_and_comment(line)
         for m in act.finditer(code):
-            name = re.sub(r'\s+', ' ', m.group(0).strip())
-            name = re.sub(r'\(\s+', '(', name)
+            name = re.sub(r'\s+', '', m.group(0))
             if name.startswith('extension'):
                 name = 'extension XCUI'
             (excused if re.search(r'bare on purpose:\s*\S', comment) else found).append((number, name))
@@ -2526,17 +2526,25 @@ class UITestSteps(unittest.TestCase):
                            ('f.typeText("x")', '.typeText('), ('e.pinch(withScale: 2, velocity: 1)', '.pinch('),
                            ('e.rotate(1, withVelocity: 1)', '.rotate('),
                            ('e.coordinate(withNormalizedOffset: .zero)', '.coordinate('),
-                           ('extension XCUIApplication {', 'extension XCUI')]:
+                           ('e.click()', '.click('), ('e.doubleClick()', '.doubleClick('),
+                           ('e.rightClick()', '.rightClick('), ('e.typeKey("a", modifierFlags: [])', '.typeKey('),
+                           ('e.hover()', '.hover('), ('e.scroll(byDeltaX: 0, deltaY: 10)', '.scroll('),
+                           ('e.click(forDuration: 1, thenDragTo: f)', '.click('),
+                           ('e.tap ()', '.tap()'), ('e.swipeUp ()', '.swipeUp('),
+                           ('extension XCUIApplication {', 'extension XCUI'),
+                           ('private extension XCUIApplication {', 'extension XCUI'),
+                           ('fileprivate extension XCUIElement {', 'extension XCUI'),
+                           ('@MainActor extension XCUIApplication {', 'extension XCUI')]:
             self.assertFinds('        ' + swift, act)
 
     def test_a_step_call_passes(self):
         for swift in ['app.tap(app.button("Close"), "Close")',
                       'app.tap(app.button("Open"), "Open", shows: says(app, "Open"), timeout: 20)',
                       'app.tap(app.button("Done"), "Done", closes: app.text("Sheet"))',
-                      'app.hold(card, "the card", shows: menu)', 'app.slide(s, to: 0.5, "the tilt")',
+                      'app.hold(card, "the card", opens: menu)', 'app.slide(s, to: 0.5, "the tilt")',
                       'app.retype(field, "Kitchen", "the name")', 'app.pick(row, "Sunrise")',
-                      'app.flip(toggle, "Close at sunset")', 'app.tab("Schedules")', 'app.reach(row, "the row")',
-                      'app.wait(app.text("Hi"), "the hello")', 'app.closeDrawer(grabber, "the drawer")',
+                      'app.flip("Close at sunset")', 'app.tab("Schedules")', 'app.reach(row, "the row")',
+                      'app.wait(app.text("Hi"), "the hello")', 'app.closeDrawer("the drawer")',
                       'app.stopIfMoving()']:
             self.assertClean(swift)
 
