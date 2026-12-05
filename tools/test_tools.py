@@ -2449,6 +2449,144 @@ class HubPeopleLock(unittest.TestCase):
         self.assertGreaterEqual(calls, 6)        # helloJson, hInfo, announceHub's own read, three announceHub calls
 
 
+UI_TESTS = 'app/Tilt/Tests/UI'
+UI_STEPS = UI_TESTS + '/Steps.swift'
+
+
+def _code_and_comment(line):
+    """A Swift line's code, with the inside of each "…" string blanked, and its // comment."""
+    code, quoted, i = [], False, 0
+    while i < len(line):
+        c = line[i]
+        if quoted:
+            if c == '\\':
+                code.append('  ')
+                i += 2
+                continue
+            if c == '"':
+                quoted = False
+                code.append(c)
+            else:
+                code.append(' ')
+        elif c == '"':
+            quoted = True
+            code.append(c)
+        elif line.startswith('//', i):
+            return ''.join(code), line[i:]
+        else:
+            code.append(c)
+        i += 1
+    return ''.join(code), ''
+
+
+def bare_acts(text):
+    """One Swift file's bare acts: (found, excused), each a list of (line number, act). An act is bare when it is
+    XCUITest's own (a tap() with nothing in it, a swipe…(), …), not a step from app/Tilt/Tests/UI/Steps.swift; a
+    line whose comment says `bare on purpose: <why>` is excused."""
+    import re
+    act = re.compile(r'\.tap\(\s*\)|\.tap\(\s*withNumberOfTaps:|'
+                     r'\.(?:doubleTap|twoFingerTap|swipe\w*|press|adjust|typeText|pinch|rotate|coordinate)\(|'
+                     r'^\s*extension\s+XCUI')
+    found, excused = [], []
+    for number, line in enumerate(text.splitlines(), 1):
+        code, comment = _code_and_comment(line)
+        for m in act.finditer(code):
+            name = re.sub(r'\s+', ' ', m.group(0).strip())
+            name = re.sub(r'\(\s+', '(', name)
+            if name.startswith('extension'):
+                name = 'extension XCUI'
+            (excused if re.search(r'bare on purpose:\s*\S', comment) else found).append((number, name))
+    return found, excused
+
+
+def bare_act_message(path, line, act):
+    return '%s:%d: bare %s : use a step from %s, or add one there' % (path, line, act, UI_STEPS)
+
+
+class UITestSteps(unittest.TestCase):
+    """A UI test acts on the screen only through a step in app/Tilt/Tests/UI/Steps.swift, which checks that the act
+    took: a bare tap or swipe is sometimes lost on a slow CI runner (#388, #390)."""
+
+    def assertFinds(self, swift, act, line=1):
+        found, excused = bare_acts(swift)
+        self.assertEqual(found, [(line, act)], swift)
+        self.assertEqual(excused, [], swift)
+
+    def assertClean(self, swift):
+        self.assertEqual(bare_acts(swift), ([], []), swift)
+
+    def test_each_bare_act_fails(self):
+        for swift, act in [('e.tap()', '.tap()'),
+                           ('e.tap(withNumberOfTaps: 2, numberOfTouches: 1)', '.tap(withNumberOfTaps:'),
+                           ('e.doubleTap()', '.doubleTap('), ('e.twoFingerTap()', '.twoFingerTap('),
+                           ('e.swipeUp()', '.swipeUp('), ('e.swipeDown(velocity: .slow)', '.swipeDown('),
+                           ('e.swipeLeft()', '.swipeLeft('), ('e.swipeRight()', '.swipeRight('),
+                           ('e.press(forDuration: 2)', '.press('),
+                           ('s.adjust(toNormalizedSliderPosition: 0.5)', '.adjust('),
+                           ('f.typeText("x")', '.typeText('), ('e.pinch(withScale: 2, velocity: 1)', '.pinch('),
+                           ('e.rotate(1, withVelocity: 1)', '.rotate('),
+                           ('e.coordinate(withNormalizedOffset: .zero)', '.coordinate('),
+                           ('extension XCUIApplication {', 'extension XCUI')]:
+            self.assertFinds('        ' + swift, act)
+
+    def test_a_step_call_passes(self):
+        for swift in ['app.tap(app.button("Close"), "Close")',
+                      'app.tap(app.button("Open"), "Open", shows: says(app, "Open"), timeout: 20)',
+                      'app.tap(app.button("Done"), "Done", closes: app.text("Sheet"))',
+                      'app.hold(card, "the card", shows: menu)', 'app.slide(s, to: 0.5, "the tilt")',
+                      'app.retype(field, "Kitchen", "the name")', 'app.pick(row, "Sunrise")',
+                      'app.flip(toggle, "Close at sunset")', 'app.tab("Schedules")', 'app.reach(row, "the row")',
+                      'app.wait(app.text("Hi"), "the hello")', 'app.closeDrawer(grabber, "the drawer")',
+                      'app.stopIfMoving()']:
+            self.assertClean(swift)
+
+    def test_a_chain_broken_over_lines_is_caught(self):
+        self.assertFinds('grabber\n    .tap()', '.tap()', line=2)
+
+    def test_a_marked_line_is_excused(self):
+        found, excused = bare_acts('room(app).swipeDown(velocity: .slow)     // bare on purpose: why')
+        self.assertEqual((found, excused), ([], [(1, '.swipeDown(')]))
+
+    def test_the_marker_covers_only_its_own_line(self):
+        self.assertFinds('// bare on purpose: why\ne.swipeDown()', '.swipeDown(', line=2)
+        found, excused = bare_acts('e.swipeDown()   // bare on purpose: why\ne.tap()')
+        self.assertEqual((found, excused), ([(2, '.tap()')], [(1, '.swipeDown(')]))
+
+    def test_a_marker_with_no_reason_excuses_nothing(self):
+        self.assertFinds('e.swipeDown()   // bare on purpose:', '.swipeDown(')
+        self.assertFinds('e.swipeDown()   // bare on purpose:   ', '.swipeDown(')
+
+    def test_words_are_not_acts(self):
+        self.assertClean('// no bare tap() here')
+        self.assertClean('let x = 1   // then e.tap() and e.swipeUp()')
+        self.assertClean('app.wait(x, "after .tap() and .press(")')
+        self.assertClean('app.wait(x, "say \\"e.tap()\\" here")')
+        self.assertFinds('app.wait(x, "https://example.com"); e.tap()', '.tap()')
+
+    def test_the_failure_reads_right(self):
+        text = bare_act_message('app/Tilt/Tests/UI/DemoFlowsUITests.swift', 12, '.swipeDown(')
+        for part in ['app/Tilt/Tests/UI/DemoFlowsUITests.swift:12:', 'bare .swipeDown(', UI_STEPS]:
+            self.assertIn(part, text)
+
+    def test_test_files_act_only_through_the_steps(self):
+        root = os.path.normpath(os.path.join(HERE, '..'))
+        hits, kept, files = [], [], 0
+        for folder, _, names in os.walk(os.path.join(root, UI_TESTS)):
+            for name in sorted(names):
+                path = os.path.relpath(os.path.join(folder, name), root).replace(os.sep, '/')
+                if not name.endswith('.swift') or path == UI_STEPS:
+                    continue
+                files += 1
+                with open(os.path.join(root, path)) as f:
+                    found, excused = bare_acts(f.read())
+                hits += [bare_act_message(path, line, act) for line, act in found]
+                kept += [(path, act) for _, act in excused]
+        self.assertGreaterEqual(files, 2, 'read too few UI test files: has %s moved?' % UI_TESTS)
+        self.assertEqual(hits, [], '\n' + '\n'.join(hits))
+        # The one act kept bare on purpose. Another one is a choice a reviewer should see: add it here.
+        self.assertEqual(kept, [(UI_TESTS + '/DemoRoomUITests.swift', '.swipeDown(')])
+
+
 def _has(*mods):
     import importlib.util
     return all(importlib.util.find_spec(m) for m in mods)
