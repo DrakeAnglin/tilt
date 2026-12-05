@@ -1,6 +1,10 @@
 // The steps the UI tests share. Each one looks first, acts, and checks that the act took: on a slow CI runner a tap or
 // a hold is sometimes lost, and a step that tries again (and still checks the result) hides nothing (#336).
-// So a test file calls no bare tap(), swipe…(), press or adjust of its own: it uses a step from here (#388).
+// So a test file acts on the screen only through a step from here (#388), never by itself: no tap() with nothing in
+// it, tap(withNumberOfTaps:), doubleTap(), twoFingerTap(), swipe…(), press(), adjust(), typeText(), pinch(), rotate(),
+// coordinate(), click(), doubleClick(), rightClick(), typeKey(), hover() or scroll(), and no extension XCUI… of its own
+// (private or not). UITestSteps in tools/test_tools.py checks it (#390). A line kept
+// bare on purpose says why in its comment: // bare on purpose: <why>, and is listed in that test.
 import XCTest
 
 extension XCUIApplication {

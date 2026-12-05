@@ -17,7 +17,8 @@ Bluetooth.
   On `Tilt tests` the script tries to turn off `intelligencetasksd`, which crashes over and over on the simulator, and prints whether it is off.
 - The Xcode tests: unit tests in `Tilt/Tests/Unit` (the `TiltTests` target) and UI tests in `Tilt/Tests/UI`
   (`TiltUITests`). A new file in either folder is picked up with no project or script edit. In Xcode: pick a
-  simulator and choose Product, Test.
+  simulator and choose Product, Test. A UI test acts on the screen only through the steps in `Tilt/Tests/UI/Steps.swift`,
+  and `tools/test_tools.py` checks it.
 - A test run starts the app with `-testrun` (`Tilt/Tilt/Launch.swift`): it clears the app's saved settings on that
   simulator and keeps keys only in memory, and asks nothing of iCloud, the network, Bonjour or Bluetooth. Only in a
   developer build, only in a simulator.
